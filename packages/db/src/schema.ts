@@ -69,6 +69,9 @@ export const shops = pgTable('shops', {
   logoUpdatedAt: timestamp('logo_updated_at', { withTimezone: true }),
   latitude: doublePrecision('latitude'),
   longitude: doublePrecision('longitude'),
+  defaultCurrency: text('default_currency').notNull().default('USD'),
+  bayLabelsJsonb: jsonb('bay_labels_jsonb').notNull().default(['Bay 1', 'Bay 2', 'Bay 3', 'Bay 4']),
+  repairDataUrlTemplate: text('repair_data_url_template'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
@@ -219,6 +222,11 @@ export const customers = pgTable('customers', {
   feeExempt: boolean('fee_exempt').notNull().default(false),
   fleetCreditLimitCents: bigint('fleet_credit_limit_cents', { mode: 'bigint' }).notNull().default(0n),
   paymentTermsDays: integer('payment_terms_days').notNull().default(0),
+  isFleet: boolean('is_fleet').notNull().default(false),
+  netTermsDays: integer('net_terms_days').notNull().default(30),
+  creditLimitCents: bigint('credit_limit_cents', { mode: 'bigint' }),
+  billingEmail: text('billing_email'),
+  accountCode: text('account_code'),
   defaultLaborMatrixId: uuid('default_labor_matrix_id').references(() => laborMatrices.id),
   defaultPartsMatrixId: uuid('default_parts_matrix_id').references(() => partsMatrices.id),
   version: integer('version').notNull().default(1),
@@ -1155,6 +1163,32 @@ export const jobIntelPlaybooks = pgTable('job_intel_playbooks', {
   lastVerifiedAt: timestamp('last_verified_at', { withTimezone: true }),
   lastVerifiedByUserId: uuid('last_verified_by_user_id').references(() => users.id),
   createdByUserId: uuid('created_by_user_id').references(() => users.id),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+// ============================================================================
+// 16. Objective Vehicle Mechanical Quick-Specs (V1.8)
+// ============================================================================
+
+export const vehicleServiceSpecs = pgTable('vehicle_service_specs', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  yearFrom: integer('year_from'),
+  yearTo: integer('year_to'),
+  make: text('make').notNull(),
+  model: text('model').notNull(),
+  engine: text('engine'),
+  oilViscosity: text('oil_viscosity'),
+  oilCapacityQuarts: text('oil_capacity_quarts'),
+  oilFilterPart: text('oil_filter_part'),
+  drainPlugTorqueFtLb: integer('drain_plug_torque_ft_lb'),
+  lugNutTorqueFtLb: integer('lug_nut_torque_ft_lb'),
+  tirePsiFront: integer('tire_psi_front'),
+  tirePsiRear: integer('tire_psi_rear'),
+  coolantSpec: text('coolant_spec'),
+  sparkPlugGapIn: text('spark_plug_gap_in'),
+  batteryBciGroup: text('battery_bci_group'),
+  notes: text('notes'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });

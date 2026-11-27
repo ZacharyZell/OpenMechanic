@@ -90,6 +90,8 @@ export function loadConfig(
     env['MEDIA_STORAGE_DIR']?.trim() || `${tmpdir()}/openmechanic-media`,
   );
 
+  const demoFlag = env['OPENMECHANIC_DEMO_ENABLED'] ?? env['ENABLE_DEMO_LOGIN'];
+
   return {
     port: Number.parseInt(env['PORT'] ?? '4100', 10),
     host: env['HOST'] ?? '0.0.0.0',
@@ -110,7 +112,7 @@ export function loadConfig(
     valkeyUrl: env['VALKEY_URL']?.trim() || null,
     keyring,
     allowDemoPasswordAuth:
-      env['ENABLE_DEMO_LOGIN'] === 'true' || !isProd,
+      demoFlag === 'true' || (demoFlag !== 'false' && !isProd),
     demoPassword: env['DEMO_PASSWORD'] ?? 'demo1234',
   };
 }

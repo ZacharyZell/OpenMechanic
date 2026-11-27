@@ -29,7 +29,9 @@ import {
 import {
   ApiError,
   authApi,
+  setupApi,
   type AuthSessionResponse,
+  type BootstrapStatusResponse,
 } from '@/lib/api-client';
 import {
   detectPlatform,
@@ -42,6 +44,9 @@ const DEMO_PASSWORD = 'demo1234';
 export default function HomePage() {
   const router = useRouter();
   const [session, setSession] = useState<AuthSessionResponse | null>(null);
+  const [bootstrap, setBootstrap] = useState<BootstrapStatusResponse | null>(
+    null,
+  );
   const [checkingSession, setCheckingSession] = useState(true);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -52,13 +57,17 @@ export default function HomePage() {
   useEffect(() => {
     setPlatform(detectPlatform());
     let cancelled = false;
-    authApi
-      .me()
-      .then((res) => {
-        if (!cancelled) setSession(res);
-      })
-      .catch(() => {
-        if (!cancelled) setSession(null);
+    Promise.allSettled([authApi.me(), setupApi.bootstrapStatus()])
+      .then(([meResult, bootstrapResult]) => {
+        if (cancelled) return;
+        if (meResult.status === 'fulfilled') {
+          setSession(meResult.value);
+        } else {
+          setSession(null);
+        }
+        if (bootstrapResult.status === 'fulfilled') {
+          setBootstrap(bootstrapResult.value);
+        }
       })
       .finally(() => {
         if (!cancelled) setCheckingSession(false);
@@ -125,17 +134,28 @@ export default function HomePage() {
   }
 
   const cmdShortcut = getShortcutLabel('K', platform);
+  const isInitialized = bootstrap ? bootstrap.initialized : true;
+  const displayShopName =
+    session?.activeShop.shop_name ??
+    bootstrap?.shopName ??
+    bootstrap?.shop_name ??
+    null;
+  const publicSlug = bootstrap?.publicSlug ?? bootstrap?.public_slug ?? null;
+  const demoEnabled = bootstrap?.demo_enabled ?? false;
 
   return (
     <div className="min-h-safe-screen flex flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)]">
       <AppTopBar
         activeSurface="home"
+        shopName={displayShopName ?? undefined}
+        logoUrl={session?.activeShop.logo_url}
         user={
           session
             ? {
                 fullName: session.user.full_name,
                 roleCode: session.activeShop.role_code,
                 shopName: session.activeShop.shop_name,
+                logoUrl: session.activeShop.logo_url,
               }
             : null
         }
@@ -146,32 +166,83 @@ export default function HomePage() {
         {/* Hero Header */}
         <section className="flex flex-col gap-2">
           <div className="flex flex-wrap items-center gap-2">
-            <Badge variant="accent">Genuine Motors · Novato, CA</Badge>
-            <Badge variant="pass">CA BAR Compliant</Badge>
-            <Badge variant="neutral">ACDelco &amp; ASE Demo</Badge>
+            <Badge variant="accent">
+              {displayShopName ?? 'OpenMechanic Shop OS'}
+            </Badge>
+            <Badge variant="pass">State-Compliant Estimates &amp; DVI</Badge>
+            <Badge variant="neutral">Offline-Ready PWA</Badge>
           </div>
           <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-[var(--text-primary)]">
-            OpenMechanic — Genuine Motors
+            {displayShopName
+              ? `OpenMechanic — ${displayShopName}`
+              : 'OpenMechanic — Independent Auto Shop OS'}
           </h1>
           <div className="flex flex-wrap items-center justify-between gap-3">
             <p className="text-sm sm:text-base text-[var(--text-secondary)] max-w-2xl">
-              68 Hamilton Dr, Suite H, Novato, CA 94949 · (415) 382-0368 · Unified
-              counter estimating, offline bay DVI, parts &amp; core tracking, and
-              zero-login customer approvals.
+              Unified counter estimating, offline bay DVI, parts &amp; core
+              tracking, fleet Net-30 A/R, and zero-login customer approvals.
             </p>
-            <Link href="/book/genuine-motors" className="shrink-0">
-              <Button
-                variant="primary"
-                size="touch"
-                leftIcon={<CalendarClock className="h-4 w-4" />}
-                rightIcon={<ArrowRight className="h-4 w-4" />}
-                data-testid="book-service-online-cta"
+            {!isInitialized ? (
+              <Link href="/setup" className="shrink-0">
+                <Button
+                  variant="primary"
+                  size="touch"
+                  leftIcon={<Wrench className="h-4 w-4" />}
+                  rightIcon={<ArrowRight className="h-4 w-4" />}
+                  data-testid="setup-shop-cta"
+                >
+                  Set Up Your Shop
+                </Button>
+              </Link>
+            ) : publicSlug ? (
+              <Link
+                href={`/book/${encodeURIComponent(publicSlug)}`}
+                className="shrink-0"
               >
-                Book Service Online
-              </Button>
-            </Link>
+                <Button
+                  variant="primary"
+                  size="touch"
+                  leftIcon={<CalendarClock className="h-4 w-4" />}
+                  rightIcon={<ArrowRight className="h-4 w-4" />}
+                  data-testid="book-service-online-cta"
+                >
+                  Book Service Online
+                </Button>
+              </Link>
+            ) : null}
           </div>
         </section>
+
+        {!isInitialized && (
+          <Card
+            density="portal"
+            padding="md"
+            className="border-2 border-[var(--accent-primary)] bg-[var(--bg-surface)]"
+            data-testid="setup-wizard-banner"
+          >
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex flex-col gap-1">
+                <span className="text-sm font-bold text-[var(--text-primary)]">
+                  First-Run Setup Required
+                </span>
+                <p className="text-xs sm:text-sm text-[var(--text-secondary)]">
+                  No shop is configured on this instance yet. Launch the guided
+                  setup wizard to create your owner account, labor rate, tax
+                  profile, and public booking link.
+                </p>
+              </div>
+              <Link href="/setup" className="shrink-0">
+                <Button
+                  variant="primary"
+                  size="touch"
+                  rightIcon={<ArrowRight className="h-4 w-4" />}
+                >
+                  Launch Setup Wizard
+                </Button>
+              </Link>
+            </div>
+          </Card>
+        )}
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
           {/* Login / Active Session Card */}
@@ -184,7 +255,9 @@ export default function HomePage() {
                 <p className="text-xs sm:text-sm text-[var(--text-secondary)] mt-1">
                   {session
                     ? `Signed in as ${session.user.full_name} (${session.activeShop.role_code})`
-                    : 'Use your shop credentials or 1-click demo accounts.'}
+                    : demoEnabled
+                      ? 'Use your shop credentials or 1-click demo accounts.'
+                      : 'Sign in with your shop advisor, technician, or owner account.'}
                 </p>
               </div>
             </CardHeader>
@@ -312,41 +385,76 @@ export default function HomePage() {
                   </Button>
                 </form>
 
-                <div className="border-t border-[var(--border-subtle)] pt-3.5 flex flex-col gap-2">
-                  <div className="text-xs font-semibold uppercase tracking-wide text-[var(--text-muted)]">
-                    1-Click Demo Quick Sign-In
+                {!isInitialized && (
+                  <div className="border-t border-[var(--border-subtle)] pt-3.5 flex flex-col gap-2">
+                    <Link href="/setup">
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="touch"
+                        fullWidth
+                        rightIcon={<ArrowRight className="h-4 w-4" />}
+                      >
+                        First Time? Initialize Shop (/setup)
+                      </Button>
+                    </Link>
                   </div>
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="touch"
-                    fullWidth
-                    disabled={loading}
-                    onClick={() =>
-                      void handleSignIn(
-                        'advisor@shopa.local',
-                        DEMO_PASSWORD,
-                        '/counter',
-                      )
-                    }
-                    data-testid="demo-advisor-login"
-                  >
-                    Sign in as Genuine Motors Advisor
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="touch"
-                    fullWidth
-                    disabled={loading}
-                    onClick={() =>
-                      void handleSignIn('tech@shopa.local', DEMO_PASSWORD, '/bay')
-                    }
-                    data-testid="demo-tech-login"
-                  >
-                    Sign in as Genuine Motors Bay Tech
-                  </Button>
-                </div>
+                )}
+
+                {demoEnabled && (
+                  <div className="border-t border-[var(--border-subtle)] pt-3.5 flex flex-col gap-2">
+                    <div className="text-xs font-semibold uppercase tracking-wide text-[var(--text-muted)]">
+                      1-Click Demo Quick Sign-In
+                    </div>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="touch"
+                      fullWidth
+                      disabled={loading}
+                      onClick={() =>
+                        void handleSignIn(
+                          'advisor@shopa.local',
+                          DEMO_PASSWORD,
+                          '/counter',
+                        )
+                      }
+                      data-testid="demo-advisor-login"
+                    >
+                      Sign in as Demo Service Advisor
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="touch"
+                      fullWidth
+                      disabled={loading}
+                      onClick={() =>
+                        void handleSignIn('tech@shopa.local', DEMO_PASSWORD, '/bay')
+                      }
+                      data-testid="demo-tech-login"
+                    >
+                      Sign in as Demo Bay Tech
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="touch"
+                      fullWidth
+                      disabled={loading}
+                      onClick={() =>
+                        void handleSignIn(
+                          'owner@multishop.local',
+                          DEMO_PASSWORD,
+                          '/counter',
+                        )
+                      }
+                      data-testid="demo-owner-login"
+                    >
+                      Sign in as Demo Multi-Shop Owner
+                    </Button>
+                  </div>
+                )}
               </div>
             )}
           </Card>
@@ -503,11 +611,21 @@ export default function HomePage() {
                     e-signature via <span className="mono-code">/approve/:token</span>.
                   </p>
                 </div>
-                <Link href="/approve/shopA_valid_portal_token_256bit_entropy_seed_value">
-                  <Button variant="secondary" size="touch" fullWidth>
-                    Preview Genuine Motors Portal
-                  </Button>
-                </Link>
+                {demoEnabled ? (
+                  <Link href="/approve/shopA_valid_portal_token_256bit_entropy_seed_value">
+                    <Button variant="secondary" size="touch" fullWidth>
+                      Preview Customer Approval Portal
+                    </Button>
+                  </Link>
+                ) : (
+                  <Link href={isInitialized ? '/counter' : '/setup'}>
+                    <Button variant="secondary" size="touch" fullWidth>
+                      {isInitialized
+                        ? 'Send Portal Links from Counter'
+                        : 'Set Up Shop First'}
+                    </Button>
+                  </Link>
+                )}
               </Card>
             </div>
 

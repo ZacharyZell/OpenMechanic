@@ -31,10 +31,12 @@ import {
   apiFetch,
   getEventsStreamUrl,
   roApi,
+  settingsApi,
   type CannedJobSummary,
   type CreateRevisionResponse,
   type InventoryItemSummary,
 } from '@/lib/api-client';
+import { VehicleQuickSpecsCard } from '@/components/counter/VehicleQuickSpecsCard';
 import { useCounterShell } from '@/components/counter/CounterShell';
 import {
   ALL_DISPATCH_LANES,
@@ -76,6 +78,9 @@ export default function RoBuilderPage() {
   const [latestRevisionResult, setLatestRevisionResult] =
     useState<CreateRevisionResponse | null>(null);
   const [finalizeModalOpen, setFinalizeModalOpen] = useState(false);
+  const [repairDataTemplate, setRepairDataTemplate] = useState<string | null>(
+    null,
+  );
 
   const loadRo = useCallback(
     async (silent = false) => {
@@ -106,6 +111,12 @@ export default function RoBuilderPage() {
     roApi
       .listCannedJobs()
       .then((res) => setCannedJobs(res.canned_jobs))
+      .catch(() => undefined);
+    settingsApi
+      .getSettings()
+      .then((res) =>
+        setRepairDataTemplate(res.shop.repair_data_url_template ?? null),
+      )
       .catch(() => undefined);
   }, [loadRo]);
 
@@ -740,6 +751,18 @@ export default function RoBuilderPage() {
             onUpdateLineItem={handleUpdateLineItem}
             onDeleteLineItem={handleDeleteLineItem}
           />
+          <div className="mt-4">
+            <VehicleQuickSpecsCard
+              year={vehicle.year}
+              make={vehicle.make}
+              model={vehicle.model}
+              engine={vehicle.engine}
+              vin={vehicle.vin}
+              repairLinks={detail.repair_links}
+              repairDataUrlTemplate={repairDataTemplate}
+              compact
+            />
+          </div>
         </div>
 
         {splitPaneOpen && (

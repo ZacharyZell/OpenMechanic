@@ -323,8 +323,10 @@ async function loadFollowupsPayload(
     countsByKind[k] = v.count;
   }
 
-  const bookingSlug = shop?.public_slug || 'genuine-motors';
-  const bookingUrl = `${appOrigin}/book/${encodeURIComponent(bookingSlug)}`;
+  const bookingSlug = shop?.public_slug?.trim() || '';
+  const bookingUrl = bookingSlug
+    ? `${appOrigin}/book/${encodeURIComponent(bookingSlug)}`
+    : `${appOrigin}/book`;
 
   return {
     booking_url: bookingUrl,
@@ -434,7 +436,10 @@ export function registerRetentionRoutes(app: FastifyInstance, ctx: AppContext): 
         public_slug: string | null;
       }>('SELECT name, phone, public_slug FROM shops WHERE id = $1', [session.shopId]);
       const shop = shopRes.rows[0]!;
-      const bookingUrl = `${ctx.config.appOrigin}/book/${encodeURIComponent(shop.public_slug || 'genuine-motors')}`;
+      const slug = shop.public_slug?.trim() || '';
+      const bookingUrl = slug
+        ? `${ctx.config.appOrigin}/book/${encodeURIComponent(slug)}`
+        : `${ctx.config.appOrigin}/book`;
       const vehicleLabel = [rf.year, rf.make, rf.model].filter(Boolean).join(' ') || 'Vehicle';
       const customerName =
         (rf.company_name as string | null) ||

@@ -13,6 +13,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import {
   BarChart3,
   BellRing,
+  Building2,
   CalendarClock,
   ChevronDown,
   ChevronLeft,
@@ -32,12 +33,14 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
-import { Badge, ThemeToggle } from '@/components/ui';
+import { Badge, Button, Input, ModalSheet, ThemeToggle } from '@/components/ui';
 import {
+  ApiError,
   authApi,
   dispatchApi,
   exportApi,
   resolveApiAssetUrl,
+  setupApi,
   type AuthSessionResponse,
 } from '@/lib/api-client';
 import { useTheme } from '@/lib/theme';
@@ -97,6 +100,11 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
   const [roContext, setRoContext] = useState<ScopedRoCommandContext | null>(null);
   const [slashHandler, setSlashHandlerState] = useState<(() => void) | null>(null);
   const [exportStatus, setExportStatus] = useState<string | null>(null);
+  const [addShopOpen, setAddShopOpen] = useState(false);
+  const [newShopName, setNewShopName] = useState('');
+  const [newShopSlug, setNewShopSlug] = useState('');
+  const [addingShop, setAddingShop] = useState(false);
+  const [addShopError, setAddShopError] = useState<string | null>(null);
 
   const setSlashHandler = useCallback((fn: (() => void) | null) => {
     setSlashHandlerState(() => fn);
@@ -255,6 +263,31 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
     await authApi.logout().catch(() => undefined);
     setSession(null);
     router.push('/');
+  }
+
+  async function handleCreateShopFromShell(e: React.FormEvent) {
+    e.preventDefault();
+    if (!newShopName.trim()) return;
+    setAddingShop(true);
+    setAddShopError(null);
+    try {
+      const res = await setupApi.createShop({
+        name: newShopName.trim(),
+        public_slug: newShopSlug.trim() || undefined,
+      });
+      setAddShopOpen(false);
+      setNewShopName('');
+      setNewShopSlug('');
+      setExportStatus(`Added shop: ${res.shop.name}`);
+      setTimeout(() => setExportStatus(null), 3500);
+      await refreshSession();
+    } catch (err) {
+      setAddShopError(
+        err instanceof ApiError ? err.message : 'Unable to create shop location.',
+      );
+    } finally {
+      setAddingShop(false);
+    }
   }
 
   const contextValue = useMemo<CounterShellContextValue>(
@@ -503,6 +536,22 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
                 {!isCollapsed && <span className="truncate">{label}</span>}
               </Link>
             ))}
+
+            {session?.activeShop.role_code === 'OWNER' && (
+              <button
+                type="button"
+                onClick={() => setAddShopOpen(true)}
+                data-testid="sidebar-add-shop-btn"
+                title={isCollapsed ? 'Add Shop Location' : undefined}
+                className={[
+                  'w-full min-h-[36px] rounded-md px-2.5 py-1.5 text-xs font-semibold flex items-center gap-2 text-[var(--text-primary)] hover:bg-[var(--bg-surface-alt)] cursor-pointer transition-colors',
+                  isCollapsed ? 'justify-center px-1' : 'justify-start',
+                ].join(' ')}
+              >
+                <Building2 className="h-4 w-4 shrink-0 text-[var(--accent-primary)]" aria-hidden="true" />
+                {!isCollapsed && <span className="truncate">+ Add Shop</span>}
+              </button>
+            )}
           </div>
 
           <div className="flex flex-col gap-1">
@@ -816,6 +865,66 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
           onToggleTheme={toggleTheme}
           onDownloadExport={(kind) => void triggerExport(kind)}
         />
+
+        <ModalSheet
+          open={addShopOpen}
+          onClose={() => setAddShopOpen(false)}
+          title="Add New Shop Location"
+          description="Create another shop location under your organization."
+        >
+          <form
+            onSubmit={(e) => void handleCreateShopFromShell(e)}
+            className="flex flex-col gap-3"
+          >
+            {addShopError && (
+              <div
+                role="alert"
+                className="rounded border-2 border-[var(--urgent-solid)] bg-[var(--urgent-bg)] text-[var(--urgent-fg)] px-2.5 py-1.5 text-xs font-semibold"
+              >
+                {addShopError}
+              </div>
+            )}
+            <Input
+              label="Shop Name *"
+              required
+              value={newShopName}
+              onChange={(e) => setNewShopName(e.target.value)}
+              placeholder="Westside Tire & Auto"
+            />
+            <Input
+              label="Public Booking Slug (optional)"
+              mono
+              value={newShopSlug}
+              onChange={(e) =>
+                setNewShopSlug(
+                  e.target.value
+                    .toLowerCase()
+                    .replace(/[^a-z0-9-]+/g, '-')
+                    .replace(/^-+|-+$/g, ''),
+                )
+              }
+              placeholder="westside-auto"
+            />
+            <div className="flex justify-end gap-2 pt-2">
+              <Button
+                type="button"
+                variant="secondary"
+                size="md"
+                onClick={() => setAddShopOpen(false)}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                variant="primary"
+                size="md"
+                loading={addingShop}
+              >
+                Create Shop
+              </Button>
+            </div>
+          </form>
+        </ModalSheet>
       </div>
     </CounterShellContext.Provider>
   );

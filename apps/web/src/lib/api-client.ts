@@ -419,6 +419,9 @@ export interface ShopProfileSettings {
   ro_number_offset?: number;
   invoice_number_offset?: number;
   logo_url?: string | null;
+  default_currency?: string;
+  bay_labels_jsonb?: string[];
+  repair_data_url_template?: string | null;
 }
 
 export interface TaxProfileSettings {
@@ -593,6 +596,9 @@ export interface UpdateShopSettingsInput {
     timezone: string;
     ro_number_offset: number;
     invoice_number_offset: number;
+    default_currency: string;
+    bay_labels_jsonb: string[];
+    repair_data_url_template: string | null;
   }>;
   tax_profile?: Partial<{
     name: string;
@@ -1178,6 +1184,245 @@ export interface CustomerMessageRecord {
   provider_message_sid: string | null;
   read_at: string | null;
   created_at: string;
+}
+
+// ---------------------------------------------------------------------------
+// V1.8 First-Run Setup, Multi-Shop Rollup, Fleet AR & Vehicle Specs DTOs
+// ---------------------------------------------------------------------------
+
+export interface BootstrapStatusResponse {
+  initialized: boolean;
+  shopCount: number;
+  shopName: string | null;
+  publicSlug: string | null;
+  demo_enabled: boolean;
+  shop_count?: number;
+  shop_name?: string | null;
+  public_slug?: string | null;
+}
+
+export interface BootstrapFirstShopInput {
+  shop_name: string;
+  public_slug?: string;
+  phone?: string;
+  address?: string;
+  state_code?: string;
+  compliance_profile?: ComplianceProfile;
+  timezone?: string;
+  labor_rate_cents?: number;
+  tax_rate_bps?: number;
+  default_currency?: string;
+  bay_labels?: string[];
+  owner_email: string;
+  owner_full_name: string;
+  owner_password: string;
+}
+
+export interface BootstrapFirstShopResponse {
+  org_id: string;
+  shop_id: string;
+  user_id: string;
+  public_slug: string;
+  shop_name?: string;
+}
+
+export interface CreateShopInput {
+  name: string;
+  public_slug?: string;
+  phone?: string;
+  address?: string;
+  state_code?: string;
+  compliance_profile?: ComplianceProfile;
+  timezone?: string;
+  labor_rate_cents?: number;
+  tax_rate_bps?: number;
+  default_currency?: string;
+  bay_labels_jsonb?: string[];
+}
+
+export interface OrgRollupShopRow {
+  shop_id: string;
+  shop_name: string;
+  public_slug?: string | null;
+  ro_count: number;
+  open_ro_count?: number;
+  invoiced_ro_count?: number;
+  revenue_cents: number;
+  avg_ticket_cents: number;
+  unpaid_ar_cents: number;
+  bay_utilization_pct?: number;
+}
+
+export interface OrgRollupResponse {
+  organization_id?: string;
+  org_name?: string;
+  from?: string;
+  to?: string;
+  totals: {
+    shop_count: number;
+    ro_count: number;
+    revenue_cents: number;
+    avg_ticket_cents: number;
+    unpaid_ar_cents: number;
+  };
+  shops: OrgRollupShopRow[];
+}
+
+export interface SalesTaxCategoryBreakdown {
+  category: string;
+  taxable_cents: number;
+  exempt_cents: number;
+  tax_cents: number;
+}
+
+export interface SalesTaxReportResponse {
+  from: string;
+  to: string;
+  invoice_count: number;
+  taxable_sales_cents: number;
+  exempt_sales_cents: number;
+  non_taxable_labor_cents?: number;
+  collected_tax_cents: number;
+  effective_tax_rate_bps?: number;
+  breakdown?: SalesTaxCategoryBreakdown[];
+}
+
+export interface AdvisorPerformanceRow {
+  advisor_user_id: string;
+  advisor_name: string;
+  ro_count: number;
+  invoiced_ro_count: number;
+  billed_hours: number;
+  total_revenue_cents: number;
+  avg_ticket_cents?: number;
+  effective_labor_rate_cents: number;
+  sent_count: number;
+  authorized_count: number;
+  approval_conversion_pct: number;
+}
+
+export interface AdvisorPerformanceResponse {
+  from: string;
+  to: string;
+  advisors: AdvisorPerformanceRow[];
+}
+
+export interface CustomerStatementInvoiceRow {
+  invoice_id: string;
+  invoice_number: number;
+  ro_id: string;
+  ro_number: number;
+  finalized_at: string;
+  due_date?: string | null;
+  days_past_due: number;
+  grand_total_cents: number;
+  amount_paid_cents: number;
+  balance_due_cents: number;
+  status: string;
+}
+
+export interface CustomerStatementResponse {
+  customer: Customer & {
+    display_name: string;
+    is_fleet?: boolean;
+    net_terms_days?: number;
+    credit_limit_cents?: number | null;
+    billing_email?: string | null;
+    account_code?: string | null;
+  };
+  as_of: string;
+  total_ar_cents: number;
+  aging: {
+    current_cents: number;
+    days_1_30_cents: number;
+    days_31_60_cents: number;
+    days_61_90_cents: number;
+    days_90_plus_cents: number;
+  };
+  open_invoices: CustomerStatementInvoiceRow[];
+  recent_payments: Array<{
+    id: string;
+    invoice_id: string;
+    invoice_number?: number;
+    tender_type: TenderType;
+    amount_cents: number;
+    settled_at: string | null;
+    auth_code?: string | null;
+  }>;
+}
+
+export interface BatchPaymentInput {
+  amount_cents: number;
+  provider?: PaymentProviderType;
+  tender_type?: TenderType;
+  card_last4?: string | null;
+  auth_code?: string | null;
+  reference?: string | null;
+  invoice_ids?: string[];
+}
+
+export interface BatchPaymentAllocation {
+  invoice_id: string;
+  invoice_number: number;
+  applied_cents: number;
+  remaining_balance_cents: number;
+  status: string;
+}
+
+export interface BatchPaymentResponse {
+  batch_id?: string;
+  total_applied_cents: number;
+  unapplied_cents?: number;
+  allocations: BatchPaymentAllocation[];
+  payments?: Payment[];
+  idempotent_replay?: boolean;
+}
+
+export interface VehicleServiceSpecRecord {
+  id: string;
+  year_from: number;
+  year_to: number;
+  make: string;
+  model: string;
+  engine: string | null;
+  oil_viscosity: string | null;
+  oil_capacity_quarts: number | null;
+  oil_filter_part: string | null;
+  drain_plug_torque_ft_lb: number | null;
+  lug_nut_torque_ft_lb: number | null;
+  tire_psi_front: number | null;
+  tire_psi_rear: number | null;
+  coolant_spec: string | null;
+  spark_plug_gap_in: string | null;
+  battery_bci_group: string | null;
+  notes: string | null;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface VehicleSpecsLookupResponse {
+  matched: boolean;
+  spec: VehicleServiceSpecRecord | null;
+  candidates?: VehicleServiceSpecRecord[];
+}
+
+export interface UpsertVehicleSpecsInput {
+  year_from: number;
+  year_to?: number;
+  make: string;
+  model: string;
+  engine?: string | null;
+  oil_viscosity?: string | null;
+  oil_capacity_quarts?: number | null;
+  oil_filter_part?: string | null;
+  drain_plug_torque_ft_lb?: number | null;
+  lug_nut_torque_ft_lb?: number | null;
+  tire_psi_front?: number | null;
+  tire_psi_rear?: number | null;
+  coolant_spec?: string | null;
+  spark_plug_gap_in?: string | null;
+  battery_bci_group?: string | null;
+  notes?: string | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -1900,6 +2145,36 @@ export const reportsApi = {
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
     return apiFetch<ReportTrendsResponse>(`/v1/reports/trends${suffix}`);
   },
+  orgRollup: (params?: { from?: string; to?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.from) qs.set('from', params.from);
+    if (params?.to) qs.set('to', params.to);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return apiFetch<OrgRollupResponse>(`/v1/reports/org-rollup${suffix}`);
+  },
+  salesTax: (params?: { from?: string; to?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.from) qs.set('from', params.from);
+    if (params?.to) qs.set('to', params.to);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return apiFetch<SalesTaxReportResponse>(`/v1/reports/sales-tax${suffix}`);
+  },
+  salesTaxCsvUrl: (params?: { from?: string; to?: string }) => {
+    const qs = new URLSearchParams();
+    qs.set('format', 'csv');
+    if (params?.from) qs.set('from', params.from);
+    if (params?.to) qs.set('to', params.to);
+    return buildApiUrl(`/v1/reports/sales-tax?${qs.toString()}`);
+  },
+  advisorPerformance: (params?: { from?: string; to?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.from) qs.set('from', params.from);
+    if (params?.to) qs.set('to', params.to);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return apiFetch<AdvisorPerformanceResponse>(
+      `/v1/reports/advisor-performance${suffix}`,
+    );
+  },
 };
 
 export const crmApi = {
@@ -1942,6 +2217,23 @@ export const crmApi = {
     apiFetch<{ ro: RepairOrder; job: Job; created_new_ro?: boolean }>(
       `/v1/repair-orders/${encodeURIComponent(roId)}/requote-declined`,
       { method: 'POST', body: input },
+    ),
+  customerStatement: (customerId: string) =>
+    apiFetch<CustomerStatementResponse>(
+      `/v1/customers/${encodeURIComponent(customerId)}/statement`,
+    ),
+  batchPayment: (
+    customerId: string,
+    input: BatchPaymentInput,
+    idempotencyKey: string = generateIdempotencyKey(),
+  ) =>
+    apiFetch<BatchPaymentResponse>(
+      `/v1/customers/${encodeURIComponent(customerId)}/batch-payment`,
+      {
+        method: 'POST',
+        body: input,
+        idempotencyKey,
+      },
     ),
 };
 
@@ -2623,6 +2915,56 @@ export const jobIntelApi = {
     ),
 };
 
+export const setupApi = {
+  bootstrapStatus: () =>
+    apiFetch<BootstrapStatusResponse>('/v1/public/bootstrap-status'),
+  bootstrapShop: (input: BootstrapFirstShopInput) =>
+    apiFetch<BootstrapFirstShopResponse>('/v1/public/bootstrap', {
+      method: 'POST',
+      body: input,
+    }),
+  createShop: (input: CreateShopInput) =>
+    apiFetch<{ shop: ShopProfileSettings }>('/v1/shops', {
+      method: 'POST',
+      body: input,
+    }),
+};
+
+export const vehicleSpecsApi = {
+  lookup: (params: {
+    year?: number;
+    make?: string;
+    model?: string;
+    engine?: string;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params.year !== undefined) qs.set('year', String(params.year));
+    if (params.make) qs.set('make', params.make);
+    if (params.model) qs.set('model', params.model);
+    if (params.engine) qs.set('engine', params.engine);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return apiFetch<VehicleSpecsLookupResponse>(
+      `/v1/vehicle-specs/lookup${suffix}`,
+    );
+  },
+  upsert: (input: UpsertVehicleSpecsInput) =>
+    apiFetch<{ spec: VehicleServiceSpecRecord }>('/v1/vehicle-specs', {
+      method: 'POST',
+      body: input,
+    }),
+};
+
+export const bootstrapStatus = setupApi.bootstrapStatus;
+export const bootstrapShop = setupApi.bootstrapShop;
+export const createShop = setupApi.createShop;
+export const orgRollup = reportsApi.orgRollup;
+export const salesTax = reportsApi.salesTax;
+export const advisorPerformance = reportsApi.advisorPerformance;
+export const customerStatement = crmApi.customerStatement;
+export const batchPayment = crmApi.batchPayment;
+export const lookupVehicleSpecs = vehicleSpecsApi.lookup;
+export const upsertVehicleSpecs = vehicleSpecsApi.upsert;
+
 export const apiClient = {
   auth: authApi,
   intake: intakeApi,
@@ -2652,4 +2994,6 @@ export const apiClient = {
   backups: backupsApi,
   marketplace: marketplaceApi,
   jobIntel: jobIntelApi,
+  setup: setupApi,
+  vehicleSpecs: vehicleSpecsApi,
 };

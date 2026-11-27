@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import type { RoleCode } from '@openmechanic/contracts';
 import {
   BPS_SCALE,
   calculatePartsGpBps,
@@ -6,7 +7,7 @@ import {
   mulDivHalfUp,
   qtyToMicro,
 } from '@openmechanic/finance';
-import { requireAuth } from '../auth.js';
+import { requireAuth, requireRoles } from '../auth.js';
 import { runTenantTx, type AppContext } from '../db.js';
 import { toBigInt, toSafeNumber } from '../financial-service.js';
 
@@ -28,8 +29,9 @@ function parseDateRange(query: { from?: string; to?: string }): {
 }
 
 function escapeCsvCell(val: unknown): string {
-  const str = val === null || val === undefined ? '' : String(val);
-  if (str.includes(',') || str.includes('"') || str.includes('\n')) {
+  const raw = val === null || val === undefined ? '' : String(val);
+  const str = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  if (str.includes(',') || str.includes('"') || str.includes('\n') || str.includes('\r')) {
     return `"${str.replace(/"/g, '""')}"`;
   }
   return str;
@@ -789,5 +791,673 @@ export function registerReportsRoutes(app: FastifyInstance, ctx: AppContext): vo
     });
 
     return reply.send(trends);
+  });
+
+  app.get('/v1/reports/org-rollup', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+    requireRoles(session, ['OWNER']);
+    const { fromIso, toIso } = parseDateRange(request.query as { from?: string; to?: string });
+
+    const userShopsRes = await ctx.appPool.query<{
+      shop_id: string;
+      organization_id: string;
+      shop_name: string;
+      role_code: RoleCode;
+    }>('SELECT shop_id, organization_id, shop_name, role_code FROM public.list_user_shops($1)', [
+      session.userId,
+    ]);
+
+    const authorizedShops = userShopsRes.rows.filter(
+      (s) => s.organization_id === session.organizationId && s.role_code === 'OWNER',
+    );
+
+    const shopRows: Array<{
+      shop_id: string;
+      shop_name: string;
+      public_slug: string | null;
+      state_code: string;
+      default_currency: string;
+      ro_count: number;
+      open_ro_count: number;
+      invoiced_ro_count: number;
+      invoice_count: number;
+      revenue_cents: number;
+      avg_ticket_cents: number;
+      tax_cents: number;
+      unpaid_ar_cents: number;
+      bay_count: number;
+      active_bay_count: number;
+      bay_utilization_pct: number;
+    }> = [];
+
+    let totalRoCount = 0;
+    let totalInvoiceCount = 0;
+    let totalRevenueCents = 0n;
+    let totalTaxCents = 0n;
+    let totalUnpaidArCents = 0n;
+    let totalBays = 0;
+    let totalActiveBays = 0;
+
+    for (const entry of authorizedShops) {
+      const shopMetric = await runTenantTx(ctx, entry.shop_id, session.userId, async (client) => {
+        const metaRes = await client.query<{
+          name: string;
+          public_slug: string | null;
+          state_code: string;
+          default_currency: string | null;
+          bay_labels_jsonb: unknown;
+        }>(
+          `SELECT name, public_slug, state_code, default_currency, bay_labels_jsonb
+           FROM shops WHERE id = $1`,
+          [entry.shop_id],
+        );
+        const meta = metaRes.rows[0];
+        const bayCount = Array.isArray(meta?.bay_labels_jsonb) && meta.bay_labels_jsonb.length > 0
+          ? meta.bay_labels_jsonb.length
+          : 4;
+
+        const roAgg = await client.query<{
+          ro_cnt: string;
+          open_ro_cnt: string;
+          invoiced_ro_cnt: string;
+          active_bay_cnt: string;
+        }>(
+          `SELECT count(*) FILTER (
+                    WHERE lane_status <> 'VOIDED'
+                      AND created_at >= $1::timestamptz
+                      AND created_at <= $2::timestamptz
+                  ) AS ro_cnt,
+                  count(*) FILTER (
+                    WHERE lane_status NOT IN ('INVOICED', 'CLOSED', 'VOIDED')
+                  ) AS open_ro_cnt,
+                  count(*) FILTER (
+                    WHERE lane_status IN ('INVOICED', 'CLOSED')
+                      AND created_at >= $1::timestamptz
+                      AND created_at <= $2::timestamptz
+                  ) AS invoiced_ro_cnt,
+                  count(*) FILTER (
+                    WHERE lane_status IN ('IN_BAY', 'QC_ROAD_TEST')
+                  ) AS active_bay_cnt
+           FROM repair_orders`,
+          [fromIso, toIso],
+        );
+        const roCount = Number(roAgg.rows[0]?.ro_cnt ?? '0');
+        const openRoCount = Number(roAgg.rows[0]?.open_ro_cnt ?? '0');
+        const invoicedRoCount = Number(roAgg.rows[0]?.invoiced_ro_cnt ?? '0');
+        const activeBayCount = Number(roAgg.rows[0]?.active_bay_cnt ?? '0');
+
+        const invAgg = await client.query<{
+          inv_cnt: string;
+          rev_cents: string | null;
+          tax_cents: string | null;
+        }>(
+          `SELECT count(*) AS inv_cnt,
+                  COALESCE(SUM(grand_total_cents), 0) AS rev_cents,
+                  COALESCE(SUM(tax_cents), 0) AS tax_cents
+           FROM invoices
+           WHERE status <> 'VOIDED'
+             AND finalized_at >= $1::timestamptz
+             AND finalized_at <= $2::timestamptz`,
+          [fromIso, toIso],
+        );
+        const invCount = Number(invAgg.rows[0]?.inv_cnt ?? '0');
+        const revCents = toBigInt(invAgg.rows[0]?.rev_cents);
+        const taxCents = toBigInt(invAgg.rows[0]?.tax_cents);
+        const avgTicketCents = invCount > 0 ? mulDivHalfUp(revCents, 1n, BigInt(invCount)) : 0n;
+
+        const arAgg = await client.query<{ ar_cents: string | null }>(
+          `SELECT COALESCE(SUM(balance_due_cents), 0) AS ar_cents
+           FROM invoices
+           WHERE status IN ('OPEN', 'PARTIALLY_PAID')
+             AND balance_due_cents > 0`,
+        );
+        const unpaidArCents = toBigInt(arAgg.rows[0]?.ar_cents);
+        const utilPct =
+          bayCount > 0 ? Math.min(100, Number(((activeBayCount / bayCount) * 100).toFixed(1))) : 0;
+
+        return {
+          shop_id: entry.shop_id,
+          shop_name: meta?.name ?? entry.shop_name,
+          public_slug: meta?.public_slug ?? null,
+          state_code: meta?.state_code ?? 'CA',
+          default_currency: meta?.default_currency ?? 'USD',
+          ro_count: roCount,
+          open_ro_count: openRoCount,
+          invoiced_ro_count: invoicedRoCount,
+          invoice_count: invCount,
+          revenueCents: revCents,
+          avgTicketCents,
+          taxCents,
+          unpaidArCents,
+          bay_count: bayCount,
+          active_bay_count: activeBayCount,
+          bay_utilization_pct: utilPct,
+        };
+      });
+
+      totalRoCount += shopMetric.ro_count;
+      totalInvoiceCount += shopMetric.invoice_count;
+      totalRevenueCents += shopMetric.revenueCents;
+      totalTaxCents += shopMetric.taxCents;
+      totalUnpaidArCents += shopMetric.unpaidArCents;
+      totalBays += shopMetric.bay_count;
+      totalActiveBays += shopMetric.active_bay_count;
+
+      shopRows.push({
+        shop_id: shopMetric.shop_id,
+        shop_name: shopMetric.shop_name,
+        public_slug: shopMetric.public_slug,
+        state_code: shopMetric.state_code,
+        default_currency: shopMetric.default_currency,
+        ro_count: shopMetric.ro_count,
+        open_ro_count: shopMetric.open_ro_count,
+        invoiced_ro_count: shopMetric.invoiced_ro_count,
+        invoice_count: shopMetric.invoice_count,
+        revenue_cents: Number(shopMetric.revenueCents),
+        avg_ticket_cents: Number(shopMetric.avgTicketCents),
+        tax_cents: Number(shopMetric.taxCents),
+        unpaid_ar_cents: Number(shopMetric.unpaidArCents),
+        bay_count: shopMetric.bay_count,
+        active_bay_count: shopMetric.active_bay_count,
+        bay_utilization_pct: shopMetric.bay_utilization_pct,
+      });
+    }
+
+    const totalAvgTicketCents =
+      totalInvoiceCount > 0 ? mulDivHalfUp(totalRevenueCents, 1n, BigInt(totalInvoiceCount)) : 0n;
+    const totalBayUtilPct =
+      totalBays > 0 ? Math.min(100, Number(((totalActiveBays / totalBays) * 100).toFixed(1))) : 0;
+
+    return reply.send({
+      from: fromIso,
+      to: toIso,
+      organization_id: session.organizationId,
+      totals: {
+        shop_count: shopRows.length,
+        ro_count: totalRoCount,
+        invoice_count: totalInvoiceCount,
+        revenue_cents: Number(totalRevenueCents),
+        avg_ticket_cents: Number(totalAvgTicketCents),
+        tax_cents: Number(totalTaxCents),
+        unpaid_ar_cents: Number(totalUnpaidArCents),
+        bay_count: totalBays,
+        active_bay_count: totalActiveBays,
+        bay_utilization_pct: totalBayUtilPct,
+      },
+      shops: shopRows,
+    });
+  });
+
+  app.get('/v1/reports/sales-tax', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+    const query = request.query as { from?: string; to?: string; format?: string };
+    const { fromIso, toIso } = parseDateRange(query);
+
+    const report = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const taxProfileRes = await client.query<{
+        name: string;
+        parts_taxable: boolean;
+        repair_labor_taxable: boolean;
+        diag_labor_taxable: boolean;
+        sublet_taxable: boolean;
+        shop_supply_taxable: boolean;
+        core_taxable: boolean;
+        combined_rate_ppm: number;
+      }>(
+        `SELECT name, parts_taxable, repair_labor_taxable, diag_labor_taxable,
+                sublet_taxable, shop_supply_taxable, core_taxable, combined_rate_ppm
+         FROM tax_jurisdiction_profiles
+         WHERE shop_id = $1
+         ORDER BY is_default DESC, created_at ASC
+         LIMIT 1`,
+        [session.shopId],
+      );
+      const profile = taxProfileRes.rows[0];
+
+      const invRes = await client.query<{
+        id: string;
+        invoice_number: number;
+        finalized_at: string;
+        parts_subtotal_cents: string;
+        labor_subtotal_cents: string;
+        sublet_subtotal_cents: string;
+        fees_subtotal_cents: string;
+        cores_subtotal_cents: string;
+        discount_cents: string;
+        tax_cents: string;
+        grand_total_cents: string;
+        tax_exempt: boolean;
+        tax_exempt_cert_no: string | null;
+        company_name: string | null;
+        first_name: string;
+        last_name: string;
+      }>(
+        `SELECT i.id, i.invoice_number, i.finalized_at,
+                i.parts_subtotal_cents, i.labor_subtotal_cents, i.sublet_subtotal_cents,
+                i.fees_subtotal_cents, i.cores_subtotal_cents, i.discount_cents,
+                i.tax_cents, i.grand_total_cents,
+                c.tax_exempt, c.tax_exempt_cert_no, c.company_name, c.first_name, c.last_name
+         FROM invoices i
+         JOIN repair_orders ro ON ro.id = i.ro_id
+         JOIN customers c ON c.id = ro.customer_id
+         WHERE i.status <> 'VOIDED'
+           AND i.finalized_at >= $1::timestamptz
+           AND i.finalized_at <= $2::timestamptz
+         ORDER BY i.finalized_at ASC`,
+        [fromIso, toIso],
+      );
+
+      let grossSalesCents = 0n;
+      let taxableSalesCents = 0n;
+      let exemptSalesCents = 0n;
+      let nonTaxableSalesCents = 0n;
+      let taxCollectedCents = 0n;
+      let exemptInvoiceCount = 0;
+
+      const periodMap = new Map<
+        string,
+        {
+          period: string;
+          invoice_count: number;
+          gross_sales_cents: bigint;
+          taxable_sales_cents: bigint;
+          exempt_sales_cents: bigint;
+          non_taxable_sales_cents: bigint;
+          tax_collected_cents: bigint;
+        }
+      >();
+
+      const invoiceRows: Array<{
+        invoice_id: string;
+        invoice_number: number;
+        finalized_at: string;
+        customer_name: string;
+        tax_exempt: boolean;
+        tax_exempt_cert_no: string | null;
+        gross_sales_cents: number;
+        taxable_sales_cents: number;
+        exempt_sales_cents: number;
+        non_taxable_sales_cents: number;
+        tax_collected_cents: number;
+      }> = [];
+
+      for (const inv of invRes.rows) {
+        const grandCents = toBigInt(inv.grand_total_cents);
+        const taxCents = toBigInt(inv.tax_cents);
+        const preTax = grandCents > taxCents ? grandCents - taxCents : 0n;
+        const partsCents = toBigInt(inv.parts_subtotal_cents);
+        const laborCents = toBigInt(inv.labor_subtotal_cents);
+        const subletCents = toBigInt(inv.sublet_subtotal_cents);
+        const feesCents = toBigInt(inv.fees_subtotal_cents);
+        const coresCents = toBigInt(inv.cores_subtotal_cents);
+        const discountCents = toBigInt(inv.discount_cents);
+
+        let invTaxable = 0n;
+        let invExempt = 0n;
+        let invNonTaxable = 0n;
+
+        if (inv.tax_exempt) {
+          invExempt = preTax;
+          exemptInvoiceCount += 1;
+        } else if (taxCents === 0n) {
+          invNonTaxable = preTax;
+        } else {
+          let estTaxable = 0n;
+          if (!profile || profile.parts_taxable) estTaxable += partsCents;
+          if (profile?.repair_labor_taxable) estTaxable += laborCents;
+          if (profile?.sublet_taxable) estTaxable += subletCents;
+          if (profile?.shop_supply_taxable) estTaxable += feesCents;
+          if (profile?.core_taxable) estTaxable += coresCents;
+          estTaxable = estTaxable > discountCents ? estTaxable - discountCents : 0n;
+          if (estTaxable === 0n && preTax > 0n) estTaxable = preTax;
+          invTaxable = estTaxable > preTax ? preTax : estTaxable;
+          invNonTaxable = preTax - invTaxable;
+        }
+
+        grossSalesCents += grandCents;
+        taxableSalesCents += invTaxable;
+        exemptSalesCents += invExempt;
+        nonTaxableSalesCents += invNonTaxable;
+        taxCollectedCents += taxCents;
+
+        const periodKey = new Date(inv.finalized_at).toISOString().slice(0, 7);
+        let p = periodMap.get(periodKey);
+        if (!p) {
+          p = {
+            period: periodKey,
+            invoice_count: 0,
+            gross_sales_cents: 0n,
+            taxable_sales_cents: 0n,
+            exempt_sales_cents: 0n,
+            non_taxable_sales_cents: 0n,
+            tax_collected_cents: 0n,
+          };
+          periodMap.set(periodKey, p);
+        }
+        p.invoice_count += 1;
+        p.gross_sales_cents += grandCents;
+        p.taxable_sales_cents += invTaxable;
+        p.exempt_sales_cents += invExempt;
+        p.non_taxable_sales_cents += invNonTaxable;
+        p.tax_collected_cents += taxCents;
+
+        const customerName =
+          inv.company_name || `${inv.first_name} ${inv.last_name}`.trim() || 'Customer';
+        invoiceRows.push({
+          invoice_id: inv.id,
+          invoice_number: inv.invoice_number,
+          finalized_at: inv.finalized_at,
+          customer_name: customerName,
+          tax_exempt: inv.tax_exempt,
+          tax_exempt_cert_no: inv.tax_exempt_cert_no,
+          gross_sales_cents: Number(grandCents),
+          taxable_sales_cents: Number(invTaxable),
+          exempt_sales_cents: Number(invExempt),
+          non_taxable_sales_cents: Number(invNonTaxable),
+          tax_collected_cents: Number(taxCents),
+        });
+      }
+
+      const effectiveRateBps =
+        taxableSalesCents > 0n
+          ? Number(mulDivHalfUp(taxCollectedCents, BPS_SCALE, taxableSalesCents))
+          : 0;
+
+      return {
+        from: fromIso,
+        to: toIso,
+        jurisdiction_name: profile?.name ?? 'Default Shop Tax',
+        configured_rate_ppm: profile?.combined_rate_ppm ?? 0,
+        invoice_count: invRes.rows.length,
+        taxable_sales_cents: Number(taxableSalesCents),
+        exempt_sales_cents: Number(exemptSalesCents),
+        non_taxable_labor_cents: Number(nonTaxableSalesCents),
+        collected_tax_cents: Number(taxCollectedCents),
+        effective_tax_rate_bps: effectiveRateBps,
+        breakdown: [
+          {
+            category: 'Taxable Sales',
+            taxable_cents: Number(taxableSalesCents),
+            exempt_cents: 0,
+            tax_cents: Number(taxCollectedCents),
+          },
+          {
+            category: 'Tax-Exempt Customers',
+            taxable_cents: 0,
+            exempt_cents: Number(exemptSalesCents),
+            tax_cents: 0,
+          },
+          {
+            category: 'Non-Taxable Labor & Services',
+            taxable_cents: 0,
+            exempt_cents: Number(nonTaxableSalesCents),
+            tax_cents: 0,
+          },
+        ],
+        summary: {
+          invoice_count: invRes.rows.length,
+          exempt_invoice_count: exemptInvoiceCount,
+          gross_sales_cents: Number(grossSalesCents),
+          taxable_sales_cents: Number(taxableSalesCents),
+          exempt_sales_cents: Number(exemptSalesCents),
+          non_taxable_sales_cents: Number(nonTaxableSalesCents),
+          tax_collected_cents: Number(taxCollectedCents),
+          collected_tax_cents: Number(taxCollectedCents),
+          effective_tax_rate_bps: effectiveRateBps,
+        },
+        periods: Array.from(periodMap.values())
+          .sort((a, b) => a.period.localeCompare(b.period))
+          .map((p) => ({
+            period: p.period,
+            invoice_count: p.invoice_count,
+            gross_sales_cents: Number(p.gross_sales_cents),
+            taxable_sales_cents: Number(p.taxable_sales_cents),
+            exempt_sales_cents: Number(p.exempt_sales_cents),
+            non_taxable_sales_cents: Number(p.non_taxable_sales_cents),
+            tax_collected_cents: Number(p.tax_collected_cents),
+          })),
+        invoices: invoiceRows,
+      };
+    });
+
+    if (query.format === 'csv') {
+      const lines: string[] = [
+        [
+          'period',
+          'invoice_number',
+          'finalized_at',
+          'customer_name',
+          'tax_exempt',
+          'tax_exempt_cert_no',
+          'gross_sales_dollars',
+          'taxable_sales_dollars',
+          'exempt_sales_dollars',
+          'non_taxable_sales_dollars',
+          'tax_collected_dollars',
+        ].join(','),
+      ];
+      for (const row of report.invoices) {
+        lines.push(
+          [
+            new Date(row.finalized_at).toISOString().slice(0, 7),
+            row.invoice_number,
+            row.finalized_at,
+            row.customer_name,
+            row.tax_exempt ? 'YES' : 'NO',
+            row.tax_exempt_cert_no ?? '',
+            (row.gross_sales_cents / 100).toFixed(2),
+            (row.taxable_sales_cents / 100).toFixed(2),
+            (row.exempt_sales_cents / 100).toFixed(2),
+            (row.non_taxable_sales_cents / 100).toFixed(2),
+            (row.tax_collected_cents / 100).toFixed(2),
+          ]
+            .map(escapeCsvCell)
+            .join(','),
+        );
+      }
+      return reply
+        .header('Content-Type', 'text/csv; charset=utf-8')
+        .header('Content-Disposition', 'attachment; filename="openmechanic-sales-tax.csv"')
+        .send(lines.join('\n'));
+    }
+
+    return reply.send(report);
+  });
+
+  app.get('/v1/reports/advisor-performance', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+    const { fromIso, toIso } = parseDateRange(request.query as { from?: string; to?: string });
+
+    const data = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const roRes = await client.query<{
+        ro_id: string;
+        advisor_user_id: string | null;
+        advisor_name: string | null;
+        advisor_email: string | null;
+        active_authorized_revision_id: string | null;
+        has_revision: boolean;
+        has_authorized_job: boolean;
+        has_invoice: boolean;
+        invoice_total_cents: string | null;
+      }>(
+        `SELECT ro.id AS ro_id,
+                ro.advisor_user_id,
+                u.full_name AS advisor_name,
+                u.email AS advisor_email,
+                ro.active_authorized_revision_id,
+                EXISTS (
+                  SELECT 1 FROM ro_revisions rev
+                  WHERE rev.ro_id = ro.id
+                ) AS has_revision,
+                EXISTS (
+                  SELECT 1 FROM jobs j
+                  WHERE j.ro_id = ro.id AND j.approval_status = 'AUTHORIZED'
+                ) AS has_authorized_job,
+                EXISTS (
+                  SELECT 1 FROM invoices i
+                  WHERE i.ro_id = ro.id AND i.status <> 'VOIDED'
+                ) AS has_invoice,
+                (
+                  SELECT i.grand_total_cents
+                  FROM invoices i
+                  WHERE i.ro_id = ro.id AND i.status <> 'VOIDED'
+                  LIMIT 1
+                ) AS invoice_total_cents
+         FROM repair_orders ro
+         LEFT JOIN users u ON u.id = ro.advisor_user_id
+         WHERE ro.lane_status <> 'VOIDED'
+           AND ro.created_at >= $1::timestamptz
+           AND ro.created_at <= $2::timestamptz`,
+        [fromIso, toIso],
+      );
+
+      const lineRes = await client.query<{
+        ro_id: string;
+        line_type: string;
+        billed_hours: string;
+        line_subtotal_cents: string;
+      }>(
+        `SELECT li.ro_id, li.line_type, li.billed_hours, li.line_subtotal_cents
+         FROM line_items li
+         JOIN repair_orders ro ON ro.id = li.ro_id
+         JOIN jobs j ON j.id = li.job_id
+         WHERE ro.lane_status <> 'VOIDED'
+           AND j.approval_status <> 'DECLINED'
+           AND ro.created_at >= $1::timestamptz
+           AND ro.created_at <= $2::timestamptz`,
+        [fromIso, toIso],
+      );
+
+      const roMetrics = new Map<
+        string,
+        {
+          billedHoursHundredths: bigint;
+          laborCents: bigint;
+          partsCents: bigint;
+          subtotalCents: bigint;
+        }
+      >();
+      for (const li of lineRes.rows) {
+        let entry = roMetrics.get(li.ro_id);
+        if (!entry) {
+          entry = { billedHoursHundredths: 0n, laborCents: 0n, partsCents: 0n, subtotalCents: 0n };
+          roMetrics.set(li.ro_id, entry);
+        }
+        const sub = toBigInt(li.line_subtotal_cents);
+        if (li.line_type === 'REPAIR_LABOR' || li.line_type === 'DIAGNOSTIC_LABOR') {
+          entry.billedHoursHundredths += hoursToHundredths(li.billed_hours);
+          entry.laborCents += sub;
+          entry.subtotalCents += sub;
+        } else if (li.line_type === 'PART') {
+          entry.partsCents += sub;
+          entry.subtotalCents += sub;
+        } else if (li.line_type === 'DISCOUNT') {
+          const disc = sub < 0n ? -sub : sub;
+          entry.subtotalCents -= disc;
+        } else if (li.line_type !== 'CORE_DEPOSIT') {
+          entry.subtotalCents += sub;
+        }
+      }
+
+      const byAdvisor = new Map<
+        string,
+        {
+          advisor_user_id: string;
+          full_name: string;
+          email: string;
+          ros_written: number;
+          sent_count: number;
+          ros_authorized: number;
+          ros_invoiced: number;
+          billedHoursHundredths: bigint;
+          laborRevenueCents: bigint;
+          partsRevenueCents: bigint;
+          totalRevenueCents: bigint;
+        }
+      >();
+
+      for (const ro of roRes.rows) {
+        const advId = ro.advisor_user_id ?? 'unassigned';
+        let adv = byAdvisor.get(advId);
+        if (!adv) {
+          adv = {
+            advisor_user_id: advId,
+            full_name: ro.advisor_name ?? 'Unassigned',
+            email: ro.advisor_email ?? '',
+            ros_written: 0,
+            sent_count: 0,
+            ros_authorized: 0,
+            ros_invoiced: 0,
+            billedHoursHundredths: 0n,
+            laborRevenueCents: 0n,
+            partsRevenueCents: 0n,
+            totalRevenueCents: 0n,
+          };
+          byAdvisor.set(advId, adv);
+        }
+        adv.ros_written += 1;
+        if (ro.has_revision || ro.active_authorized_revision_id) {
+          adv.sent_count += 1;
+        }
+        if (ro.active_authorized_revision_id || ro.has_authorized_job || ro.has_invoice) {
+          adv.ros_authorized += 1;
+        }
+        if (ro.has_invoice) {
+          adv.ros_invoiced += 1;
+        }
+        const m = roMetrics.get(ro.ro_id);
+        if (m) {
+          adv.billedHoursHundredths += m.billedHoursHundredths;
+          adv.laborRevenueCents += m.laborCents;
+          adv.partsRevenueCents += m.partsCents;
+        }
+        const roRevenue =
+          ro.invoice_total_cents !== null
+            ? toBigInt(ro.invoice_total_cents)
+            : m?.subtotalCents ?? 0n;
+        adv.totalRevenueCents += roRevenue;
+      }
+
+      const advisors = Array.from(byAdvisor.values())
+        .map((a) => {
+          const effectiveLaborRateCents =
+            a.billedHoursHundredths > 0n
+              ? mulDivHalfUp(a.laborRevenueCents, 100n, a.billedHoursHundredths)
+              : 0n;
+          const avgRoCents =
+            a.ros_written > 0
+              ? mulDivHalfUp(a.totalRevenueCents, 1n, BigInt(a.ros_written))
+              : 0n;
+          return {
+            advisor_user_id: a.advisor_user_id,
+            advisor_name: a.full_name,
+            full_name: a.full_name,
+            email: a.email,
+            ro_count: a.ros_written,
+            invoiced_ro_count: a.ros_invoiced,
+            sent_count: a.sent_count,
+            authorized_count: a.ros_authorized,
+            ros_written: a.ros_written,
+            ros_authorized: a.ros_authorized,
+            ros_invoiced: a.ros_invoiced,
+            approval_conversion_pct:
+              a.ros_written > 0
+                ? Number(((a.ros_authorized / a.ros_written) * 100).toFixed(1))
+                : 0,
+            billed_hours: Number(a.billedHoursHundredths) / 100,
+            labor_revenue_cents: Number(a.laborRevenueCents),
+            parts_revenue_cents: Number(a.partsRevenueCents),
+            total_revenue_cents: Number(a.totalRevenueCents),
+            effective_labor_rate_cents: Number(effectiveLaborRateCents),
+            avg_ticket_cents: Number(avgRoCents),
+            avg_ro_cents: Number(avgRoCents),
+          };
+        })
+        .sort((a, b) => b.total_revenue_cents - a.total_revenue_cents);
+
+      return { from: fromIso, to: toIso, advisors };
+    });
+
+    return reply.send(data);
   });
 }

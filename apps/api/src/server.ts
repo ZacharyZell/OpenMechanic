@@ -37,6 +37,8 @@ import { registerReportsRoutes } from './routes/reports.js';
 import { registerRetentionRoutes } from './routes/retention.js';
 import { registerScheduleCommsRoutes } from './routes/schedule-comms.js';
 import { registerSettingsRoutes } from './routes/settings.js';
+import { registerSetupRoutes } from './routes/setup.js';
+import { registerVehicleSpecsRoutes } from './routes/vehicle-specs.js';
 import { registerWebhookRoutes } from './routes/webhooks.js';
 
 export interface BuildAppOptions {
@@ -231,6 +233,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<{
   });
 
   registerAuthRoutes(app, ctx);
+  registerSetupRoutes(app, ctx);
+  registerVehicleSpecsRoutes(app, ctx);
   registerIntakeRoutes(app, ctx, options.nhtsaProvider);
   registerRepairOrderRoutes(app, ctx);
   registerDviMediaRoutes(app, ctx);

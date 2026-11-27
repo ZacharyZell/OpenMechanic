@@ -495,6 +495,19 @@ export default function CrmCustomersPage() {
                       ) : null}
                     </div>
                   </div>
+                  <Link
+                    href={`/counter/customers/${timeline.customer.id}/statement`}
+                    data-testid="crm-open-statement-link"
+                  >
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="compact"
+                      leftIcon={<Receipt className="h-3.5 w-3.5" aria-hidden="true" />}
+                    >
+                      AR Statement →
+                    </Button>
+                  </Link>
                 </div>
               </Card>
 

@@ -440,6 +440,33 @@ Verified directly in [02-v17-marketplace-and-intel-plan.md](file:///Users/zachar
   - `@qa-security-verifier` (#145) verified `pnpm build` (9/9, 15/15 routes), `db` (5/5), `adapters` (8/8), `worker` (6/6), and `pnpm --filter @openmechanic/e2e test:e2e` (8/8 files, 28/28 tests incl. `stage9-v17.spec.ts` 3/3, 0 `axe-core` `color-contrast` violations, 0 horizontal overflow across `1440px`/`720px`/`344px` in Daylight & Under-Lift).
   - **1:1 Screenshot Visual Audit:** Directly inspected all 4 V1.7 cropped captures (`Z35-PARTS-MARKETPLACE`, `Z36-JOB-INTEL`, `Z37-COLOR-CODED-DISPATCH`, `Z38-SUPPLIER-SCORECARDS`) and 8 full V1.7 captures (`full-{counter,parts,scorecards}-v17-{daylight,underlift}`, `full-ro-v17-daylight`, `full-bay-v17-daylight`) — tier badges, geo-radius + hotshot ETA + attribution fees, PO-verified reviews, job-bidding gotchas, and tri-modal color/icon/text `PARTS LATE · +25m` alerts render cleanly in both themes.
 
+---
+
+## Part XIV: V1.8 Universal First-Run Setup, Demo De-Branding & Multi-Shop / Fleet AR / Vehicle Quick Specs (v0.8.0) Ship Audit
+
+### Final Verdict: `[V1.8 SHIP: APPROVED]` — Clean First-Run Bootstrap, Complete Demo De-Branding, Per-Tenant Org Rollup, Atomic FIFO Batch Payments, Objective Vehicle Quick-Specs & 14 V1.8 Visual QA Captures Pass
+
+**Verified Implementation, Security & Visual Evidence:**
+- **Clean First-Run Bootstrap & Migration `0009` (`packages/db/migrations/0009_setup_specs_and_fleet_ar.sql`, `apps/api/src/routes/setup.ts`):**
+  - `public.bootstrap_status()` returns `{ initialized, shop_count, default_shop_name, default_slug }` deterministically with zero user PII.
+  - `public.bootstrap_first_shop(...)` acquires `pg_advisory_xact_lock(hashtext('om:bootstrap_first_shop'))`, raises `'ALREADY_INITIALIZED'` (mapped to HTTP `409` on `POST /v1/public/bootstrap`) if any organization exists, hashes password via `hashPasswordScrypt`, atomically provisions organization/shop/matrices/OWNER user/Bay 1–4, writes `audit_logs`, and issues the OWNER session cookie.
+  - `idempotency_keys.scope` CHECK constraint preserves all existing scopes and adds `'BATCH_PAYMENT'`; `customers` adds Fleet AR columns (`is_fleet`, `net_terms_days`, `credit_limit_cents`, `billing_email`, `account_code`).
+- **Complete Demo De-Branding & Clean Installers (`scripts/setup-mac.sh`, `scripts/install-windows-app.ps1`, `apps/web/src`, `apps/api/src`):**
+  - `rg -rn -i "genuine" apps/web/src apps/api/src` returned `ZERO_GENUINE_MATCHES`.
+  - Verified `--clean` (`setup-mac.sh`, `bash -n` OK) and `-CleanInstall` (`install-windows-app.ps1`) disable demo login and skip demo seeding so fresh installs land on `/setup`.
+- **Multi-Shop Rollup, Sales Tax CSV & FIFO Batch Payments (`apps/api/src/routes/{reports,crm}.ts`):**
+  - `GET /v1/reports/org-rollup` enforces `OWNER` RBAC and iterates authorized shops strictly inside per-shop `runTenantTx` transactions (zero RLS bypass) using `BigInt` + `mulDivHalfUp`.
+  - `GET /v1/reports/sales-tax?format=csv` applies `escapeCsvCell` formula-injection protection.
+  - `POST /v1/customers/:id/batch-payment` serializes with `pg_advisory_xact_lock(hashtext('batchpay:' || $1 || ':' || $2))`, enforces `idempotency_keys` (`scope = 'BATCH_PAYMENT'`, `409 IDEMPOTENCY_KEY_REUSED`), rejects overpayments (`422`), allocates in `BigInt` cents strictly FIFO across `FOR UPDATE OF i` unpaid invoices via `calculateInvoiceBalance`, transitions `INVOICED -> CLOSED` when paid, and writes `audit_logs`.
+- **Objective Mechanical Quick-Specs (`vehicle_service_specs`, `apps/api/src/routes/vehicle-specs.ts`):**
+  - Stores strictly objective mechanical facts (oil viscosity/capacity, oil filter, drain plug & lug nut torque, tire PSI, coolant, spark plug gap, BCI group) — zero copyrighted OEM repair procedures/diagrams; enforces `ENABLE + FORCE ROW LEVEL SECURITY` (`om_app`, `REVOKE ALL FROM om_portal`) and `^https?:\/\/` protocol validation on BYO `repair_data_url_template`.
+- **Push Protection, Curated Screenshots & Executed Suites:**
+  - `NO_SECRET_LITERALS` scan clean; verified all 12 curated PNGs on disk in `docs/screenshots/`.
+  - `pnpm typecheck`: 9/9 workspace packages pass.
+  - Directly executed suites after final V1.8 edits: `@openmechanic/db` 5/5, `@openmechanic/api` 30/30 across 9 files (`v18.test.ts` 4/4), `@openmechanic/rls-tests` 15/15 (PG 17; EXPLAIN ANALYZE 0.070 ms Dispatch Board / 0.028 ms 50-line RO, 0 Seq Scan).
+  - `@qa-security-verifier` (#158) verified `pnpm build` (9/9, 16/16 routes), `contracts` 11/11, `finance` 20/20, `adapters` 8/8, `worker` 6/6, and `pnpm --filter @openmechanic/e2e test:e2e` (9/9 files, 32/32 tests incl. `stage10-v18.spec.ts` 4/4 across `stage3`–`stage10`, 0 `axe-core` `color-contrast` violations, `0px` horizontal overflow across `1440px`/`720px`/`344px` in Daylight & Under-Lift).
+  - **1:1 Screenshot Visual Audit:** Directly inspected all 4 V1.8 cropped captures (`Z39-SETUP-WIZARD`, `Z40-OWNER-REPORTS`, `Z41-FLEET-STATEMENT`, `Z42-VEHICLE-QUICK-SPECS`) and all 10 full V1.8 captures (`full-{home-uninitialized,setup,reports-v18,statement,ro-v18}-{daylight,underlift}`) — uninitialized `/` hides all demo logins cleanly, 3-step `/setup` is crisp, multi-shop org rollup / sales tax / advisor leaderboard align cleanly, Fleet AR statement + FIFO batch payment and Vehicle Quick-Specs + BYO repair links render with high contrast in both themes.
+
 
 
 

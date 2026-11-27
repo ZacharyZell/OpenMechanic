@@ -4,14 +4,17 @@ import React, { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import {
   AlertTriangle,
+  Award,
   BarChart3,
   Building2,
   Clock,
   FileDown,
+  Receipt,
   RefreshCw,
   ShieldAlert,
   Timer,
   TrendingUp,
+  Users,
 } from 'lucide-react';
 import {
   Badge,
@@ -25,11 +28,14 @@ import {
   ApiError,
   formatCents,
   reportsApi,
+  type AdvisorPerformanceRow,
   type ArAgingReportResponse,
   type ArAgingRow,
   type KpiReportResponse,
+  type OrgRollupResponse,
   type PayrollReportResponse,
   type ReportTrendsResponse,
+  type SalesTaxReportResponse,
   type TechEfficiencyReportResponse,
 } from '@/lib/api-client';
 
@@ -127,6 +133,9 @@ export default function ReportsPage() {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [totalArCents, setTotalArCents] = useState(0);
   const [arAccounts, setArAccounts] = useState<NormalizedArAccount[]>([]);
+  const [orgRollup, setOrgRollup] = useState<OrgRollupResponse | null>(null);
+  const [salesTax, setSalesTax] = useState<SalesTaxReportResponse | null>(null);
+  const [advisors, setAdvisors] = useState<AdvisorPerformanceRow[]>([]);
 
   const loadReports = useCallback(async () => {
     setLoading(true);
@@ -135,17 +144,32 @@ export default function ReportsPage() {
     const from = new Date(Date.now() - rangeDays * 86400_000).toISOString();
 
     try {
-      const [kpiRes, payRes, arRes, effRes, trendsRes] = await Promise.all([
+      const [
+        kpiRes,
+        payRes,
+        arRes,
+        effRes,
+        trendsRes,
+        rollupRes,
+        taxRes,
+        advRes,
+      ] = await Promise.all([
         reportsApi.getKpi({ from, to }) as Promise<KpiReportResponse & Record<string, unknown>>,
         reportsApi.getPayroll({ from, to }) as Promise<PayrollReportResponse & Record<string, unknown>>,
         reportsApi.getArAging() as Promise<ArAgingReportResponse & Record<string, unknown>>,
         reportsApi.getTechEfficiency({ from, to }).catch(() => null),
         reportsApi.getTrends({ from, to }).catch(() => null),
+        reportsApi.orgRollup({ from, to }).catch(() => null),
+        reportsApi.salesTax({ from, to }).catch(() => null),
+        reportsApi.advisorPerformance({ from, to }).catch(() => null),
       ]);
 
       setKpi(normalizeKpi(kpiRes));
       setTechEfficiency(effRes);
       setTrends(trendsRes);
+      setOrgRollup(rollupRes);
+      setSalesTax(taxRes);
+      setAdvisors(advRes?.advisors ?? []);
 
       const rawTechs = Array.isArray(payRes.technicians) ? payRes.technicians : [];
       setPayrollRows(
@@ -255,6 +279,27 @@ export default function ReportsPage() {
       const a = document.createElement('a');
       a.href = objUrl;
       a.download = 'openmechanic-tech-payroll.csv';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(objUrl);
+    } catch {
+      window.open(url, '_blank', 'noopener,noreferrer');
+    }
+  }
+
+  async function handleExportSalesTaxCsv() {
+    const to = new Date().toISOString();
+    const from = new Date(Date.now() - rangeDays * 86400_000).toISOString();
+    const url = reportsApi.salesTaxCsvUrl({ from, to });
+    try {
+      const res = await fetch(url, { credentials: 'include' });
+      if (!res.ok) return;
+      const blob = await res.blob();
+      const objUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = objUrl;
+      a.download = 'openmechanic-sales-tax.csv';
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
@@ -626,12 +671,21 @@ export default function ReportsPage() {
                       className="border-b border-[var(--border-subtle)] h-[42px]"
                     >
                       <td className="py-1.5 px-3">
-                        <Link
-                          href="/counter/customers"
-                          className="font-bold text-[var(--accent-primary)] hover:underline"
-                        >
-                          {acc.customer_name}
-                        </Link>
+                        <div className="flex items-center justify-between gap-2">
+                          <Link
+                            href="/counter/customers"
+                            className="font-bold text-[var(--accent-primary)] hover:underline"
+                          >
+                            {acc.customer_name}
+                          </Link>
+                          <Link
+                            href={`/counter/customers/${acc.customer_id}/statement`}
+                            className="text-[11px] font-semibold text-[var(--accent-primary)] hover:underline shrink-0"
+                            data-testid={`ar-statement-link-${acc.customer_id}`}
+                          >
+                            Statement →
+                          </Link>
+                        </div>
                         <div className="flex items-center gap-1.5 mt-0.5">
                           <Badge
                             variant={acc.customer_type === 'FLEET' ? 'accent' : 'neutral'}
@@ -704,6 +758,240 @@ export default function ReportsPage() {
           </table>
         </div>
       </Card>
+
+      {/* V1.8 Z40: Multi-Shop Central Office Rollup, Sales Tax Summary & Advisor Leaderboard */}
+      <section
+        data-testid="z40-owner-reports"
+        aria-label="Owner Multi-Shop Rollup, Sales Tax & Advisor Performance"
+        className="flex flex-col gap-4"
+      >
+        {orgRollup && (
+          <Card
+            density="compact"
+            padding="md"
+            data-testid="z40-org-rollup"
+            className="flex flex-col gap-3"
+          >
+            <CardHeader className="mb-0">
+              <div className="flex items-center gap-2">
+                <Building2
+                  className="h-4 w-4 text-[var(--accent-primary)]"
+                  aria-hidden="true"
+                />
+                <CardTitle>
+                  Central Office Multi-Shop Rollup (
+                  {orgRollup.totals.shop_count} Location
+                  {orgRollup.totals.shop_count === 1 ? '' : 's'})
+                </CardTitle>
+              </div>
+              <div className="flex flex-wrap gap-2 text-xs tabular-nums">
+                <Badge variant="accent" size="sm">
+                  Org Revenue: {formatCents(orgRollup.totals.revenue_cents)}
+                </Badge>
+                <Badge variant="outline" size="sm">
+                  {orgRollup.totals.ro_count} ROs · ARO{' '}
+                  {formatCents(orgRollup.totals.avg_ticket_cents)}
+                </Badge>
+                <Badge
+                  variant={orgRollup.totals.unpaid_ar_cents > 0 ? 'monitor' : 'pass'}
+                  size="sm"
+                >
+                  Open AR: {formatCents(orgRollup.totals.unpaid_ar_cents)}
+                </Badge>
+              </div>
+            </CardHeader>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface-alt)] text-[var(--text-secondary)]">
+                    <th className="py-2 px-3">Shop Location</th>
+                    <th className="py-2 px-3 text-right">ROs</th>
+                    <th className="py-2 px-3 text-right">Revenue</th>
+                    <th className="py-2 px-3 text-right">Avg Ticket</th>
+                    <th className="py-2 px-3 text-right">Unpaid A/R</th>
+                    <th className="py-2 px-3 text-right">Bay Util.</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {orgRollup.shops.map((shop) => (
+                    <tr
+                      key={shop.shop_id}
+                      data-testid={`org-rollup-shop-${shop.shop_id}`}
+                      className="border-b border-[var(--border-subtle)] h-[38px] tabular-nums"
+                    >
+                      <td className="py-1.5 px-3 font-bold text-[var(--text-primary)]">
+                        {shop.shop_name}
+                      </td>
+                      <td className="py-1.5 px-3 text-right">{shop.ro_count}</td>
+                      <td className="py-1.5 px-3 text-right font-bold">
+                        {formatCents(shop.revenue_cents)}
+                      </td>
+                      <td className="py-1.5 px-3 text-right">
+                        {formatCents(shop.avg_ticket_cents)}
+                      </td>
+                      <td className="py-1.5 px-3 text-right">
+                        {formatCents(shop.unpaid_ar_cents)}
+                      </td>
+                      <td className="py-1.5 px-3 text-right">
+                        {shop.bay_utilization_pct !== undefined
+                          ? `${shop.bay_utilization_pct.toFixed(1)}%`
+                          : '—'}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </Card>
+        )}
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+          {/* Sales Tax Filing Summary */}
+          <Card
+            density="compact"
+            padding="md"
+            data-testid="z40-sales-tax"
+            className="lg:col-span-5 flex flex-col gap-3"
+          >
+            <CardHeader className="mb-0">
+              <div className="flex items-center gap-2">
+                <Receipt
+                  className="h-4 w-4 text-[var(--accent-primary)]"
+                  aria-hidden="true"
+                />
+                <CardTitle>Sales Tax Filing Summary</CardTitle>
+              </div>
+              <Button
+                type="button"
+                variant="secondary"
+                size="compact"
+                onClick={() => void handleExportSalesTaxCsv()}
+                leftIcon={<FileDown className="h-3.5 w-3.5" aria-hidden="true" />}
+                data-testid="export-sales-tax-csv-btn"
+              >
+                Export Tax CSV
+              </Button>
+            </CardHeader>
+
+            {!salesTax ? (
+              <div className="py-4 text-xs text-[var(--text-muted)] text-center">
+                No finalized tax period data available yet.
+              </div>
+            ) : (
+              <div className="flex flex-col gap-2.5 text-xs tabular-nums">
+                <div className="grid grid-cols-3 gap-2">
+                  <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2">
+                    <div className="text-[10px] font-bold uppercase text-[var(--text-muted)]">
+                      Taxable Sales
+                    </div>
+                    <div className="text-sm font-bold text-[var(--text-primary)] mt-0.5">
+                      {formatCents(salesTax.taxable_sales_cents)}
+                    </div>
+                  </div>
+                  <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2">
+                    <div className="text-[10px] font-bold uppercase text-[var(--text-muted)]">
+                      Exempt Sales
+                    </div>
+                    <div className="text-sm font-bold text-[var(--text-primary)] mt-0.5">
+                      {formatCents(salesTax.exempt_sales_cents)}
+                    </div>
+                  </div>
+                  <div className="rounded border border-[var(--border-strong)] bg-[var(--bg-surface-alt)] p-2">
+                    <div className="text-[10px] font-bold uppercase text-[var(--text-muted)]">
+                      Tax Collected
+                    </div>
+                    <div className="text-sm font-bold text-[var(--accent-primary)] mt-0.5">
+                      {formatCents(salesTax.collected_tax_cents)}
+                    </div>
+                  </div>
+                </div>
+                <div className="text-[11px] text-[var(--text-muted)]">
+                  {salesTax.invoice_count} finalized invoice(s)
+                  {salesTax.effective_tax_rate_bps !== undefined &&
+                    ` · Effective ${(salesTax.effective_tax_rate_bps / 100).toFixed(2)}%`}
+                </div>
+              </div>
+            )}
+          </Card>
+
+          {/* Service Advisor Performance Leaderboard */}
+          <Card
+            density="compact"
+            padding="md"
+            data-testid="z40-advisor-leaderboard"
+            className="lg:col-span-7 flex flex-col gap-3"
+          >
+            <CardHeader className="mb-0">
+              <div className="flex items-center gap-2">
+                <Award
+                  className="h-4 w-4 text-[var(--accent-primary)]"
+                  aria-hidden="true"
+                />
+                <CardTitle>Service Advisor Leaderboard</CardTitle>
+              </div>
+              <Badge variant="outline" size="sm">
+                <Users className="h-3 w-3" aria-hidden="true" />
+                <span>{advisors.length} Advisor(s)</span>
+              </Badge>
+            </CardHeader>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface-alt)] text-[var(--text-secondary)]">
+                    <th className="py-2 px-3">Advisor</th>
+                    <th className="py-2 px-3 text-right">ROs</th>
+                    <th className="py-2 px-3 text-right">Billed Hrs</th>
+                    <th className="py-2 px-3 text-right">ELR</th>
+                    <th className="py-2 px-3 text-right">Auth %</th>
+                    <th className="py-2 px-3 text-right">Revenue</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {advisors.length === 0 ? (
+                    <tr>
+                      <td
+                        colSpan={6}
+                        className="py-5 text-center text-[var(--text-muted)]"
+                      >
+                        No advisor metrics recorded in this window.
+                      </td>
+                    </tr>
+                  ) : (
+                    advisors.map((adv) => (
+                      <tr
+                        key={adv.advisor_user_id}
+                        data-testid={`advisor-row-${adv.advisor_user_id}`}
+                        className="border-b border-[var(--border-subtle)] h-[38px] tabular-nums"
+                      >
+                        <td className="py-1.5 px-3 font-bold text-[var(--text-primary)]">
+                          {adv.advisor_name}
+                        </td>
+                        <td className="py-1.5 px-3 text-right">
+                          {adv.invoiced_ro_count}/{adv.ro_count}
+                        </td>
+                        <td className="py-1.5 px-3 text-right">
+                          {adv.billed_hours.toFixed(1)}h
+                        </td>
+                        <td className="py-1.5 px-3 text-right">
+                          {formatCents(adv.effective_labor_rate_cents)}/hr
+                        </td>
+                        <td className="py-1.5 px-3 text-right">
+                          {adv.approval_conversion_pct.toFixed(0)}%
+                        </td>
+                        <td className="py-1.5 px-3 text-right font-bold">
+                          {formatCents(adv.total_revenue_cents)}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </Card>
+        </div>
+      </section>
     </div>
   );
 }

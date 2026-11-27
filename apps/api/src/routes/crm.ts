@@ -1,6 +1,10 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { CustomerTypeSchema, type LineType } from '@openmechanic/contracts';
+import {
+  assertTransitionRepairOrder,
+  calculateInvoiceBalance,
+} from '@openmechanic/finance';
 import { appendAuditLog, ApiError, requireAuth } from '../auth.js';
 import { runTenantTx, type AppContext } from '../db.js';
 import {
@@ -8,9 +12,12 @@ import {
   loadCustomerAndVehiclePricing,
   loadShopPricingContext,
   resolveNewLineItemFinancials,
+  sha256Json,
+  toBigInt,
   toSafeNumber,
   type DbLineItemRow,
 } from '../financial-service.js';
+import { buildShopLogoUrl } from './settings.js';
 
 const PatchVehicleBodySchema = z.object({
   expected_version: z.number().int().positive().optional(),
@@ -30,6 +37,23 @@ const RequoteDeclinedBodySchema = z
   .refine((v) => Boolean(v.job_id || v.declined_job_id), {
     message: 'job_id or declined_job_id is required',
   });
+
+const BatchPaymentBodySchema = z.object({
+  amount_cents: z.number().int().positive(),
+  tender_type: z
+    .enum(['CARD', 'CASH', 'CHECK', 'ACH', 'WARRANTY_ESC', 'FLEET_ON_ACCOUNT'])
+    .optional()
+    .default('CHECK'),
+  provider: z
+    .enum(['STRIPE', 'SQUARE', 'HELCIM', 'MANUAL_TERMINAL', 'CASH', 'CHECK', 'ACH', 'FLEET_AR'])
+    .optional(),
+  card_last4: z.string().trim().max(4).nullable().optional(),
+  reference: z.string().trim().max(120).nullable().optional(),
+  reference_no: z.string().trim().max(120).nullable().optional(),
+  auth_code: z.string().trim().max(80).nullable().optional(),
+  invoice_ids: z.array(z.string().uuid()).optional(),
+  idempotency_key: z.string().trim().min(1).optional(),
+});
 
 function formatCustomerDisplayName(c: {
   company_name?: unknown;
@@ -81,7 +105,9 @@ export function registerCrmRoutes(app: FastifyInstance, ctx: AppContext): void {
       const res = await client.query(
         `SELECT c.id, c.shop_id, c.customer_type, c.first_name, c.last_name, c.company_name,
                 c.phone_e164, c.email, c.sms_opt_in, c.tax_exempt, c.tax_exempt_cert_no,
-                c.fee_exempt, c.fleet_credit_limit_cents, c.payment_terms_days, c.version,
+                c.fee_exempt, c.fleet_credit_limit_cents, c.payment_terms_days,
+                c.is_fleet, c.net_terms_days, c.credit_limit_cents, c.billing_email, c.account_code,
+                c.version,
                 (SELECT count(*) FROM vehicles v WHERE v.customer_id = c.id)::int AS vehicle_count,
                 (SELECT count(*) FROM repair_orders ro WHERE ro.customer_id = c.id)::int AS ro_count,
                 (SELECT COALESCE(SUM(i.balance_due_cents), 0)
@@ -124,6 +150,10 @@ export function registerCrmRoutes(app: FastifyInstance, ctx: AppContext): void {
       customers: customers.map((c) => ({
         ...c,
         fleet_credit_limit_cents: toSafeNumber(c.fleet_credit_limit_cents),
+        credit_limit_cents:
+          c.credit_limit_cents !== null && c.credit_limit_cents !== undefined
+            ? toSafeNumber(c.credit_limit_cents)
+            : null,
         open_ar_cents: toSafeNumber(c.open_ar_cents),
       })),
     });
@@ -651,5 +681,465 @@ export function registerCrmRoutes(app: FastifyInstance, ctx: AppContext): void {
 
     ctx.events.publish(session.shopId, 'ro.updated', { roId: out.target_ro_id });
     return reply.code(201).send(out);
+  });
+
+  app.get('/v1/customers/:id/statement', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+    const { id } = request.params as { id: string };
+
+    const statement = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const custRes = await client.query('SELECT * FROM customers WHERE id = $1', [id]);
+      const customer = custRes.rows[0];
+      if (!customer) {
+        throw new ApiError(404, 'CUSTOMER_NOT_FOUND', 'Customer not found');
+      }
+
+      const shopRes = await client.query<{
+        id: string;
+        name: string;
+        phone: string | null;
+        address: string | null;
+        default_currency: string | null;
+        logo_storage_key: string | null;
+        logo_updated_at: string | null;
+      }>(
+        `SELECT id, name, phone, address, default_currency, logo_storage_key, logo_updated_at
+         FROM shops WHERE id = $1`,
+        [session.shopId],
+      );
+      const shopRow = shopRes.rows[0];
+
+      const invRes = await client.query<{
+        invoice_id: string;
+        invoice_number: number;
+        ro_id: string;
+        ro_number: number;
+        fleet_po_number: string | null;
+        vehicle_year: number | null;
+        vehicle_make: string | null;
+        vehicle_model: string | null;
+        license_plate: string | null;
+        grand_total_cents: string;
+        amount_paid_cents: string;
+        balance_due_cents: string;
+        finalized_at: string;
+        ar_due_date: string | null;
+        status: string;
+      }>(
+        `SELECT i.id AS invoice_id, i.invoice_number, i.ro_id, ro.ro_number, ro.fleet_po_number,
+                v.year AS vehicle_year, v.make AS vehicle_make, v.model AS vehicle_model, v.license_plate,
+                i.grand_total_cents, i.amount_paid_cents, i.balance_due_cents,
+                i.finalized_at, i.ar_due_date, i.status
+         FROM invoices i
+         JOIN repair_orders ro ON ro.id = i.ro_id
+         LEFT JOIN vehicles v ON v.id = ro.vehicle_id
+         WHERE ro.customer_id = $1
+           AND i.status IN ('OPEN', 'PARTIALLY_PAID')
+           AND i.balance_due_cents > 0
+         ORDER BY COALESCE(i.ar_due_date, i.finalized_at) ASC, i.finalized_at ASC, i.invoice_number ASC`,
+        [id],
+      );
+
+      const nowMs = Date.now();
+      let currentCents = 0n;
+      let d130Cents = 0n;
+      let d3160Cents = 0n;
+      let d6190Cents = 0n;
+      let d90PlusCents = 0n;
+      let totalArCents = 0n;
+
+      const openInvoices = invRes.rows.map((row) => {
+        const balance = toBigInt(row.balance_due_cents);
+        const dueAnchorMs = row.ar_due_date
+          ? Date.parse(row.ar_due_date)
+          : Date.parse(row.finalized_at);
+        const daysPastDue = Math.floor((nowMs - dueAnchorMs) / 86400_000);
+        if (daysPastDue <= 0) currentCents += balance;
+        else if (daysPastDue <= 30) d130Cents += balance;
+        else if (daysPastDue <= 60) d3160Cents += balance;
+        else if (daysPastDue <= 90) d6190Cents += balance;
+        else d90PlusCents += balance;
+        totalArCents += balance;
+
+        return {
+          invoice_id: row.invoice_id,
+          invoice_number: row.invoice_number,
+          ro_id: row.ro_id,
+          ro_number: row.ro_number,
+          fleet_po_number: row.fleet_po_number,
+          vehicle_label:
+            [row.vehicle_year, row.vehicle_make, row.vehicle_model].filter(Boolean).join(' ') ||
+            'Vehicle',
+          license_plate: row.license_plate,
+          grand_total_cents: toSafeNumber(row.grand_total_cents),
+          amount_paid_cents: toSafeNumber(row.amount_paid_cents),
+          balance_due_cents: Number(balance),
+          finalized_at: row.finalized_at,
+          ar_due_date: row.ar_due_date,
+          due_date: row.ar_due_date,
+          days_past_due: Math.max(0, daysPastDue),
+          status: row.status,
+        };
+      });
+
+      const payRes = await client.query<{
+        id: string;
+        invoice_id: string | null;
+        invoice_number: number | null;
+        ro_id: string;
+        ro_number: number | null;
+        provider: string;
+        tender_type: string;
+        amount_cents: string;
+        auth_code: string | null;
+        provider_payment_id: string | null;
+        status: string;
+        settled_at: string | null;
+        created_at: string;
+      }>(
+        `SELECT p.id, p.invoice_id, i.invoice_number, p.ro_id, ro.ro_number,
+                p.provider, p.tender_type, p.amount_cents, p.auth_code,
+                p.provider_payment_id, p.status, p.settled_at, p.created_at
+         FROM payments p
+         LEFT JOIN invoices i ON i.id = p.invoice_id
+         LEFT JOIN repair_orders ro ON ro.id = p.ro_id
+         WHERE p.customer_id = $1
+         ORDER BY p.created_at DESC
+         LIMIT 50`,
+        [id],
+      );
+
+      const creditLimitRaw =
+        customer.credit_limit_cents ?? customer.fleet_credit_limit_cents ?? null;
+      const creditLimitCents = creditLimitRaw !== null ? toBigInt(creditLimitRaw) : 0n;
+      const availableCreditCents =
+        creditLimitCents > 0n
+          ? creditLimitCents > totalArCents
+            ? creditLimitCents - totalArCents
+            : 0n
+          : 0n;
+      const netTermsDays = Number(customer.net_terms_days ?? customer.payment_terms_days ?? 30);
+
+      const aging = {
+        current_cents: Number(currentCents),
+        days_1_30_cents: Number(d130Cents),
+        days_31_60_cents: Number(d3160Cents),
+        days_61_90_cents: Number(d6190Cents),
+        days_90_plus_cents: Number(d90PlusCents),
+        total_ar_cents: Number(totalArCents),
+        current: Number(currentCents),
+        '1_30': Number(d130Cents),
+        '31_60': Number(d3160Cents),
+        '61_90': Number(d6190Cents),
+        '90_plus': Number(d90PlusCents),
+      };
+
+      return {
+        as_of: new Date().toISOString(),
+        total_ar_cents: Number(totalArCents),
+        shop: shopRow
+          ? {
+              id: shopRow.id,
+              name: shopRow.name,
+              phone: shopRow.phone,
+              address: shopRow.address,
+              default_currency: shopRow.default_currency ?? 'USD',
+              logo_url: buildShopLogoUrl(
+                shopRow.id,
+                shopRow.logo_storage_key,
+                shopRow.logo_updated_at,
+              ),
+            }
+          : null,
+        customer: {
+          ...customer,
+          display_name: formatCustomerDisplayName(customer),
+          fleet_credit_limit_cents: toSafeNumber(customer.fleet_credit_limit_cents),
+          credit_limit_cents: creditLimitRaw !== null ? toSafeNumber(creditLimitRaw) : null,
+          net_terms_days: netTermsDays,
+        },
+        summary: {
+          total_ar_cents: Number(totalArCents),
+          open_invoice_count: openInvoices.length,
+          credit_limit_cents: Number(creditLimitCents),
+          available_credit_cents: Number(availableCreditCents),
+          net_terms_days: netTermsDays,
+        },
+        aging,
+        aging_buckets: aging,
+        open_invoices: openInvoices,
+        recent_payments: payRes.rows.map((p) => ({
+          ...p,
+          amount_cents: toSafeNumber(p.amount_cents),
+        })),
+      };
+    });
+
+    return reply.send(statement);
+  });
+
+  app.post('/v1/customers/:id/batch-payment', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+    const { id } = request.params as { id: string };
+    const body = BatchPaymentBodySchema.parse(request.body ?? {});
+
+    const headerKey = request.headers['idempotency-key'];
+    const idempotencyKey =
+      (typeof headerKey === 'string' && headerKey.trim()) || body.idempotency_key?.trim() || '';
+    if (!idempotencyKey) {
+      throw new ApiError(400, 'IDEMPOTENCY_KEY_REQUIRED', 'Idempotency-Key header is required');
+    }
+
+    const requestHash = sha256Json({ customerId: id, ...body });
+
+    const out = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      await client.query(
+        `SELECT pg_advisory_xact_lock(hashtext('batchpay:' || $1 || ':' || $2))`,
+        [session.shopId, idempotencyKey],
+      );
+
+      const existingIdem = await client.query<{
+        request_hash: string;
+        response_jsonb: Record<string, unknown>;
+      }>(
+        `SELECT request_hash, response_jsonb
+         FROM idempotency_keys
+         WHERE shop_id = $1 AND scope = 'BATCH_PAYMENT' AND idempotency_key = $2`,
+        [session.shopId, idempotencyKey],
+      );
+      if (existingIdem.rows[0]) {
+        if (existingIdem.rows[0].request_hash !== requestHash) {
+          throw new ApiError(
+            409,
+            'IDEMPOTENCY_KEY_REUSED',
+            'Idempotency-Key already used with a different batch payment payload',
+          );
+        }
+        return {
+          payload: existingIdem.rows[0].response_jsonb,
+          replayed: true,
+        };
+      }
+
+      const custRes = await client.query<{ id: string }>(
+        'SELECT id FROM customers WHERE id = $1 FOR UPDATE',
+        [id],
+      );
+      if (!custRes.rows[0]) {
+        throw new ApiError(404, 'CUSTOMER_NOT_FOUND', 'Customer not found');
+      }
+
+      const hasSubset = Boolean(body.invoice_ids && body.invoice_ids.length > 0);
+      const openInvRes = await client.query<{
+        id: string;
+        invoice_number: number;
+        ro_id: string;
+        grand_total_cents: string;
+        balance_due_cents: string;
+        lane_status: string;
+      }>(
+        `SELECT i.id, i.invoice_number, i.ro_id, i.grand_total_cents, i.balance_due_cents,
+                ro.lane_status
+         FROM invoices i
+         JOIN repair_orders ro ON ro.id = i.ro_id
+         WHERE ro.customer_id = $1
+           AND i.status IN ('OPEN', 'PARTIALLY_PAID')
+           AND i.balance_due_cents > 0
+           AND ($2::boolean = false OR i.id = ANY($3::uuid[]))
+         ORDER BY COALESCE(i.ar_due_date, i.finalized_at) ASC, i.finalized_at ASC, i.invoice_number ASC
+         FOR UPDATE OF i`,
+        [id, hasSubset, body.invoice_ids ?? []],
+      );
+
+      const eligibleInvoices = openInvRes.rows;
+      if (eligibleInvoices.length === 0) {
+        throw new ApiError(422, 'NO_OPEN_INVOICES', 'No unpaid open invoices found for customer');
+      }
+
+      const totalOpenCents = eligibleInvoices.reduce(
+        (acc, inv) => acc + toBigInt(inv.balance_due_cents),
+        0n,
+      );
+      let remainingCents = BigInt(body.amount_cents);
+      if (remainingCents > totalOpenCents) {
+        throw new ApiError(
+          422,
+          'OVERPAYMENT_NOT_ALLOWED',
+          `Batch payment (${remainingCents}) exceeds total open AR balance (${totalOpenCents})`,
+        );
+      }
+
+      const resolvedProvider =
+        body.provider ??
+        (body.tender_type === 'CHECK'
+          ? 'CHECK'
+          : body.tender_type === 'ACH'
+            ? 'ACH'
+            : body.tender_type === 'CASH'
+              ? 'CASH'
+              : body.tender_type === 'FLEET_ON_ACCOUNT'
+                ? 'FLEET_AR'
+                : 'MANUAL_TERMINAL');
+
+      const allocations: Array<{
+        invoice_id: string;
+        invoice_number: number;
+        ro_id: string;
+        payment_id: string;
+        applied_cents: number;
+        allocated_cents: number;
+        remaining_balance_cents: number;
+        new_balance_due_cents: number;
+        status: string;
+        new_status: string;
+      }> = [];
+
+      const refVal = body.reference ?? body.reference_no ?? null;
+      const last4Val = body.card_last4 ? body.card_last4.slice(-4) : null;
+
+      for (const inv of eligibleInvoices) {
+        if (remainingCents <= 0n) break;
+        const dueCents = toBigInt(inv.balance_due_cents);
+        if (dueCents <= 0n) continue;
+
+        const allocCents = remainingCents < dueCents ? remainingCents : dueCents;
+        remainingCents -= allocCents;
+
+        const payInsert = await client.query<{ id: string }>(
+          `INSERT INTO payments (
+             shop_id, invoice_id, ro_id, customer_id, idempotency_key,
+             provider, tender_type, amount_cents, tip_cents,
+             provider_payment_id, card_last4, auth_code, status, settled_at, created_by_user_id
+           ) VALUES (
+             $1, $2, $3, $4, $5,
+             $6, $7, $8, 0,
+             $9, $10, $11, 'SETTLED', now(), $12
+           )
+           RETURNING id`,
+          [
+            session.shopId,
+            inv.id,
+            inv.ro_id,
+            id,
+            `batch:${idempotencyKey}:${inv.id}`,
+            resolvedProvider,
+            body.tender_type,
+            allocCents.toString(),
+            refVal,
+            last4Val,
+            body.auth_code ?? refVal,
+            session.userId,
+          ],
+        );
+
+        const payRows = await client.query<{ amount_cents: string; status: string }>(
+          'SELECT amount_cents, status FROM payments WHERE invoice_id = $1',
+          [inv.id],
+        );
+        const refRows = await client.query<{ amount_cents: string; status: string }>(
+          'SELECT amount_cents, status FROM refunds WHERE invoice_id = $1',
+          [inv.id],
+        );
+        const cmRows = await client.query<{ total_cents: string }>(
+          'SELECT total_cents FROM credit_memos WHERE invoice_id = $1',
+          [inv.id],
+        );
+
+        const bal = calculateInvoiceBalance({
+          grandTotalCents: toBigInt(inv.grand_total_cents),
+          payments: payRows.rows.map((p) => ({
+            amountCents: toBigInt(p.amount_cents),
+            status: p.status as 'PENDING' | 'SETTLED' | 'FAILED',
+          })),
+          refunds: refRows.rows.map((r) => ({
+            amountCents: toBigInt(r.amount_cents),
+            status: r.status as 'PENDING' | 'SETTLED' | 'FAILED',
+          })),
+          creditMemos: cmRows.rows.map((m) => ({
+            totalCents: toBigInt(m.total_cents),
+          })),
+        });
+
+        await client.query(
+          `UPDATE invoices
+           SET amount_paid_cents = $1, balance_due_cents = $2, status = $3
+           WHERE id = $4`,
+          [
+            bal.amountPaidCents.toString(),
+            bal.balanceDueCents.toString(),
+            bal.derivedStatus,
+            inv.id,
+          ],
+        );
+
+        if (bal.derivedStatus === 'PAID' && inv.lane_status === 'INVOICED') {
+          assertTransitionRepairOrder('INVOICED', 'CLOSED');
+          await client.query(
+            `UPDATE repair_orders
+             SET lane_status = 'CLOSED', version = version + 1, updated_at = now()
+             WHERE id = $1`,
+            [inv.ro_id],
+          );
+        }
+
+        allocations.push({
+          invoice_id: inv.id,
+          invoice_number: inv.invoice_number,
+          ro_id: inv.ro_id,
+          payment_id: payInsert.rows[0]!.id,
+          applied_cents: Number(allocCents),
+          allocated_cents: Number(allocCents),
+          remaining_balance_cents: Number(bal.balanceDueCents),
+          new_balance_due_cents: Number(bal.balanceDueCents),
+          status: bal.derivedStatus,
+          new_status: bal.derivedStatus,
+        });
+      }
+
+      const responsePayload = {
+        customer_id: id,
+        total_applied_cents: body.amount_cents,
+        unapplied_cents: 0,
+        remaining_open_ar_cents: Number(totalOpenCents - BigInt(body.amount_cents)),
+        allocations,
+      };
+
+      await client.query(
+        `INSERT INTO idempotency_keys (
+           shop_id, scope, idempotency_key, request_hash, response_status, response_jsonb
+         ) VALUES ($1, 'BATCH_PAYMENT', $2, $3, 201, $4::jsonb)`,
+        [session.shopId, idempotencyKey, requestHash, JSON.stringify(responsePayload)],
+      );
+
+      await appendAuditLog(client, {
+        shopId: session.shopId,
+        actorUserId: session.userId,
+        actorRole: session.roleCode,
+        entityType: 'customer',
+        entityId: id,
+        action: 'BATCH_PAYMENT_FIFO',
+        after: {
+          amount_cents: body.amount_cents,
+          tender_type: body.tender_type,
+          provider: resolvedProvider,
+          allocations,
+        },
+        ipAddress: request.ip,
+      });
+
+      return { payload: responsePayload, replayed: false };
+    });
+
+    for (const alloc of (out.payload.allocations as Array<{ invoice_id: string; ro_id: string }>) ?? []) {
+      ctx.events.publish(session.shopId, 'invoice.payment_recorded', {
+        invoiceId: alloc.invoice_id,
+        roId: alloc.ro_id,
+      });
+    }
+
+    return reply.code(out.replayed ? 200 : 201).send({
+      ...out.payload,
+      idempotent_replay: out.replayed,
+    });
   });
 }

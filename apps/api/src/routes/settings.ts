@@ -107,6 +107,9 @@ const UpdateSettingsBodySchema = z.object({
       timezone: z.string().trim().min(1).optional(),
       ro_number_offset: z.number().int().positive().optional(),
       invoice_number_offset: z.number().int().positive().optional(),
+      default_currency: z.string().trim().min(3).max(8).toUpperCase().optional(),
+      bay_labels_jsonb: z.array(z.string().trim().min(1).max(40)).min(1).max(32).optional(),
+      repair_data_url_template: z.string().trim().max(500).nullable().optional(),
     })
     .optional(),
   tax_profile: z
@@ -182,7 +185,9 @@ async function loadSettingsSnapshot(
   const shopRes = await client.query(
     `SELECT id, organization_id, name, phone, address, state_code, compliance_profile,
             state_reg_label, state_reg_number, epa_number, warranty_terms_text,
-            shop_supplies_disclosure_text, timezone, next_ro_number, next_invoice_number,
+            shop_supplies_disclosure_text, timezone, public_slug, online_booking_enabled,
+            default_currency, bay_labels_jsonb, repair_data_url_template,
+            next_ro_number, next_invoice_number,
             ro_number_offset, invoice_number_offset, logo_storage_key, logo_mime_type,
             logo_updated_at, created_at
      FROM shops WHERE id = $1`,
@@ -519,7 +524,7 @@ export function registerSettingsRoutes(app: FastifyInstance, ctx: AppContext): v
       return res.rows[0];
     });
 
-    const slug = shopMeta?.public_slug || 'genuine-motors';
+    const slug = shopMeta?.public_slug?.trim() || '';
     const appOrigin = ctx.config.appOrigin.replace(/\/+$/, '');
     let webPort = '3100';
     let scheme = 'http:';
@@ -651,8 +656,11 @@ export function registerSettingsRoutes(app: FastifyInstance, ctx: AppContext): v
                shop_supplies_disclosure_text = CASE WHEN $16::boolean THEN $17 ELSE shop_supplies_disclosure_text END,
                timezone = COALESCE($18, timezone),
                ro_number_offset = COALESCE($19, ro_number_offset),
-               invoice_number_offset = COALESCE($20, invoice_number_offset)
-           WHERE id = $21`,
+               invoice_number_offset = COALESCE($20, invoice_number_offset),
+               default_currency = COALESCE($21, default_currency),
+               bay_labels_jsonb = CASE WHEN $22::boolean THEN $23::jsonb ELSE bay_labels_jsonb END,
+               repair_data_url_template = CASE WHEN $24::boolean THEN $25 ELSE repair_data_url_template END
+           WHERE id = $26`,
           [
             s.name ?? null,
             s.phone !== undefined,
@@ -674,6 +682,11 @@ export function registerSettingsRoutes(app: FastifyInstance, ctx: AppContext): v
             s.timezone ?? null,
             s.ro_number_offset ?? null,
             s.invoice_number_offset ?? null,
+            s.default_currency ?? null,
+            s.bay_labels_jsonb !== undefined,
+            s.bay_labels_jsonb ? JSON.stringify(s.bay_labels_jsonb) : null,
+            s.repair_data_url_template !== undefined,
+            s.repair_data_url_template ?? null,
             session.shopId,
           ],
         );

@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   Native Windows 10/11 installer for OpenMechanic (PowerShell 5.1 & PowerShell 7+).
 
@@ -26,6 +26,9 @@
 
 .PARAMETER NoLaunch
   Install and start the server without opening the browser window at the end.
+
+.PARAMETER CleanInstall
+  Skip the demo database seed so first launch lands cleanly on the /setup wizard.
 #>
 [CmdletBinding()]
 param(
@@ -33,7 +36,8 @@ param(
     [int]$PgPort = 5432,
     [string]$PgUser = $(if ($env:PGUSER) { $env:PGUSER } else { 'postgres' }),
     [switch]$SkipBuild,
-    [switch]$NoLaunch
+    [switch]$NoLaunch,
+    [switch]$CleanInstall
 )
 
 $ErrorActionPreference = 'Stop'
@@ -278,6 +282,7 @@ if (-not (Test-Path -LiteralPath $EnvFile)) {
     }
     $migrationDbUrl = "postgresql://${migrationUserPart}${PgHost}:${PgPort}/openmechanic"
     $mediaDirEscaped = $MediaDir
+    $demoLoginFlag = if ($CleanInstall) { 'false' } else { 'true' }
 
     $envContent = @"
 NODE_ENV=production
@@ -290,7 +295,7 @@ DATABASE_URL=postgresql://om_app:om_app_local_dev@${PgHost}:${PgPort}/openmechan
 PORTAL_DATABASE_URL=postgresql://om_portal:om_portal_local_dev@${PgHost}:${PgPort}/openmechanic
 MIGRATION_DATABASE_URL=${migrationDbUrl}
 MEDIA_STORAGE_DIR=${mediaDirEscaped}
-ENABLE_DEMO_LOGIN=true
+ENABLE_DEMO_LOGIN=${demoLoginFlag}
 DEMO_PASSWORD=demo1234
 SESSION_SECRET=${sessionSecret}
 ENCRYPTION_MASTER_KEY=${masterKey}
@@ -318,8 +323,11 @@ if ($LASTEXITCODE -ne 0) {
     throw 'Database migration failed. Check MIGRATION_DATABASE_URL in .env.'
 }
 
-Write-Step 'Checking Genuine Motors demo seed status...'
-$seedScript = @'
+if ($CleanInstall) {
+    Write-Step 'Clean install (-CleanInstall): skipping demo seed — open http://localhost:3100/setup on first launch.'
+} else {
+    Write-Step 'Checking demo database seed status...'
+    $seedScript = @'
 (async () => {
   const { createDbPool, seedTwoShops, seedGenuineMotorsDemoExtras } = await import('./packages/db/src/index.ts');
   const dbUrl = process.env.MIGRATION_DATABASE_URL || process.env.DATABASE_URL;
@@ -329,7 +337,7 @@ $seedScript = @'
     if ((res.rows[0]?.cnt ?? 0) === 0) {
       const seeded = await seedTwoShops(pool);
       await seedGenuineMotorsDemoExtras(pool, seeded);
-      console.log('Seeded Genuine Motors demo. Portal URL: http://localhost:3100/approve/' + seeded.rawApprovalTokenA);
+      console.log('Seeded demo shop. Portal URL: http://localhost:3100/approve/' + seeded.rawApprovalTokenA);
     } else {
       const shops = await pool.query('SELECT count(*)::int AS cnt FROM shops');
       console.log('Database already seeded (' + (shops.rows[0]?.cnt ?? 0) + ' shops).');
@@ -339,9 +347,10 @@ $seedScript = @'
   }
 })().catch((err) => { console.error(err); process.exit(1); });
 '@
-& pnpm exec tsx -e $seedScript
-if ($LASTEXITCODE -ne 0) {
-    throw 'Database seed check failed.'
+    & pnpm exec tsx -e $seedScript
+    if ($LASTEXITCODE -ne 0) {
+        throw 'Database seed check failed.'
+    }
 }
 
 if (-not $SkipBuild) {
@@ -548,7 +557,7 @@ for ($i = 0; $i -lt 40; $i++) {
 
 Write-Host ''
 Write-Host '============================================================' -ForegroundColor Green
-Write-Host '  OpenMechanic V1.3 (v0.3.0) installed on Windows!' -ForegroundColor Green
+Write-Host '  OpenMechanic V1.8 (v0.8.0) installed on Windows!' -ForegroundColor Green
 Write-Host '============================================================' -ForegroundColor Green
 Write-Host "  Web App (PWA):     http://localhost:3100"
 Write-Host "  API Server:        http://127.0.0.1:4100"
@@ -559,9 +568,14 @@ Write-Host "  Desktop Shortcut:  $(Join-Path $desktopDir 'OpenMechanic.lnk')"
 Write-Host "  Start Menu:        $(Join-Path $startMenuDir 'OpenMechanic.lnk')"
 Write-Host "  Health Check:      $(if ($healthy) { 'PASS (http://127.0.0.1:3100/api/v1/health)' } else { 'STARTING (check logs in %LOCALAPPDATA%\OpenMechanic\logs)' })"
 Write-Host ''
-Write-Host '  Genuine Motors Demo Logins (if seeded):'
-Write-Host '    Service Advisor: advisor@shopa.local / demo1234'
-Write-Host '    Technician Bay:  tech@shopa.local    / demo1234'
+if ($CleanInstall) {
+    Write-Host '  First-Run Setup Wizard:'
+    Write-Host '    Open http://localhost:3100/setup to create your shop and Owner account.'
+} else {
+    Write-Host '  Demo Logins (if seeded):'
+    Write-Host '    Service Advisor: advisor@shopa.local / demo1234'
+    Write-Host '    Technician Bay:  tech@shopa.local    / demo1234'
+}
 Write-Host ''
 Write-Host '  To uninstall later (preserves PostgreSQL data by default):'
 Write-Host '    powershell -ExecutionPolicy Bypass -File scripts\uninstall-windows-app.ps1'

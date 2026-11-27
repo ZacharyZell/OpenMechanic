@@ -2,21 +2,21 @@
 
 An all-in-one, self-hostable and cloud-ready open-source **Shop Management System (SMS)**, **Bay Digital Vehicle Inspection (DVI) PWA**, **Customer Approval & Payment Portal**, and **Parts Procurement & Core-Return Ledger** for independent automotive repair shops.
 
-> **Release V1.7 (`v0.7.0`) — Local Parts Marketplace, Job-Bidding Intelligence & Color-Coded Dispatch** — Adds **Zero-Markup Local Parts Marketplace & Interchange Cross-Reference Search** (Haversine geo-radius, `OEM` / `OE_EQUIVALENT` / `PREMIUM` / `ECONOMY` tiers, hotshot van ETA, Parts Matrix pricing, and `BigInt` attribution fee ledger on `/counter/parts`), **Supplier Accountability Scorecards & PO-Verified Reviews** (90-day on-time SLA %, fitment rate, comeback tracking), **Job-Bidding Intelligence & Pre-Bid Gotchas** (shop historical labor median/IQR, NHTSA/CC-BY-SA playbooks, SAE J2012 DTC classification, and `[+ Save Tech Tip]`), and **Color-Coded Shop Dispatch** (`To Start`, `Waiting on Parts` + `PARTS LATE` alerts, `In Progress`, `Finished` across `/counter`, `/counter/schedule`, and `/bay`) — building on V1.6 Boomer-Proof UX, V1.5 installers/QR/DTCs, V1.4 retention/booking/backups, and V1.3 integrations.
+> **Release V1.8 (`v0.8.0`) — Universal First-Run `/setup` Wizard, Multi-Shop Rollup, Fleet AR & Quick-Specs** — Adds a zero-lock-in **3-Step First-Run Shop Setup Wizard** (`/setup` via `--clean` on macOS or `-CleanInstall` on Windows + full UI/API de-branding), **Multi-Shop Central Office Rollup, Sales Tax Filing CSV & Advisor Leaderboard** (`/counter/reports`), **Printable Fleet AR Statements & Idempotent FIFO Batch Payments** (`/counter/customers/[id]/statement`), and **Objective Vehicle Quick-Specs + 1-Click BYO ALLDATA / ProDemand Launcher** on Counter RO & Bay DVI — building on V1.7 Local Parts Marketplace & Job Intel, V1.6 Boomer-Proof UX, V1.5 installers/QR/DTCs, V1.4 retention/booking/backups, and V1.3 integrations.
 
 ---
 
-## Live Demo: Genuine Motors (Novato, CA)
+## Clean First-Run Setup vs. Demo Seed
 
-Running any local or Docker setup initializes a realistic, multi-role demo environment for **Genuine Motors** (`68 Hamilton Dr, Suite H, Novato, CA 94949` · California BAR `ARD-00294812` / EPA `CAL000492811` · public booking link `/book/genuine-motors`) alongside an isolated second tenant (**Hudson Valley Motors**, `NY_82`) to verify `FORCE ROW LEVEL SECURITY` isolation:
+- **Production Clean Install (`/setup`):** Run `bash scripts/setup-mac.sh --clean` (macOS) or `powershell -ExecutionPolicy Bypass -File scripts\install-windows-app.ps1 -CleanInstall` (Windows) — or boot an empty Docker database — to skip demo seeding and launch the **First-Run Shop Setup Wizard** (`/setup`), creating your organization, shop, rates/tax, bays, and Owner account in 60 seconds (`ENABLE_DEMO_LOGIN=false`).
+- **Interactive Demo Mode (`Genuine Motors`, Novato, CA):** Running `pnpm setup:mac` or `scripts\install-windows-app.ps1` without the clean flag seeds a realistic multi-role shop (**Genuine Motors**, `68 Hamilton Dr, Suite H, Novato, CA 94949` · CA BAR `ARD-00294812`) alongside an isolated second tenant (**Hudson Valley Motors**, `NY_82`) to verify `FORCE ROW LEVEL SECURITY` isolation:
+  - **100+ Realistic Repair Orders & Color-Coded Dispatch** spanning `INTAKE` -> `CLOSED` lanes with Shop Floor Summary Strip, `PARTS LATE` SLA alerts, drag-and-drop Kanban, 4-step guided RO builder, Objective Vehicle Quick-Specs (`0W-20`, torque, PSI, coolant, BCI battery), and Job-Bidding Intelligence.
+  - **Local Parts Marketplace & Supplier Accountability** with 4 Novato / North Bay supplier branches, OEM-to-aftermarket interchange cross-referencing, idempotent Marketplace PO ordering, hotshot ETA tracking, and PO-verified supplier reviews.
+  - **27-Point Safety & Electrical DVI + OBD-II DTCs** with tire/brake/battery matrix, scan-report DTC parser (`P0420`, `P0171`), offline IndexedDB media outbox, and live technician timeclock.
+  - **Multi-Shop Owner Rollup, Fleet AR Statements & Portal** (`/counter/reports` org rollup + tax CSV + advisor leaderboard, `/counter/customers/[id]/statement` Net-30 aging + FIFO batch payments, `/approve/:token` Customer Portal, and `/book/genuine-motors` public booking).
 
-- **100+ Realistic Repair Orders & Color-Coded Dispatch** spanning `INTAKE`, `INSPECTION`, `AWAITING_AUTH`, `WAITING_PARTS`, `IN_BAY`, `QC_ROAD_TEST`, `READY_PICKUP`, `INVOICED`, and `CLOSED` workflow lanes with a 4-pill Shop Floor Summary Strip, `PARTS LATE` SLA alerts, drag-and-drop Kanban, 4-step guided RO builder, and Job-Bidding Intelligence (`Honda Accord`, `GMC Yukon`, `Toyota 4Runner`, `P0420`, `P0171` playbooks).
-- **Local Parts Marketplace & Supplier Accountability** with 4 Novato / North Bay supplier branches (`ACDelco Bay Area`, `NAPA Novato`, `Worldpac San Rafael`, `O'Reilly Petaluma`), OEM-to-aftermarket interchange cross-referencing, idempotent Marketplace PO ordering, hotshot ETA tracking, and PO-verified supplier reviews.
-- **27-Point Safety & Electrical DVI + OBD-II DTCs** with tire tread/PSI/DOT, brake pad mm, and battery CCA health matrix, scan-report DTC parser (`P0420`, `P0171` -> 1-click diagnostic labor job & Pre-Bid Gotchas), bay tablet offline-first IndexedDB media outbox, and live technician timeclock.
-- **Zero-Config Customer Magic-Link Portal & Public Booking** (`/approve/:token` with Top-Down Car Silhouette health card + line-item approve/decline & digital signature; `/book/genuine-motors` for 7-day slot requests synced to the `/counter/schedule` Bay 1–4 hourly timeline).
-- **Competitor CSV Migration, Retention Follow-Ups, Reports & Custom Branding** (`/counter/import` auto-detecting Mitchell 1 / Tekmetric / Shop-Ware / AutoLeap / Shopmonkey / RO Writer, `/counter/followups`, `/counter/reports` revenue trend & mix charts in `bigint` cents, and `/counter/settings` for Shop Logo upload, Mobile Bay QR connect & SHA-256 backups).
-
-**Demo Credentials (`ENABLE_DEMO_LOGIN=true`):**
+**Demo Credentials (when `ENABLE_DEMO_LOGIN=true`):**
+- **Owner (Multi-Shop):** `owner@multishop.local` / `demo1234`
 - **Service Advisor (Counter):** `advisor@shopa.local` / `demo1234`
 - **Technician (Bay DVI PWA):** `tech@shopa.local` / `demo1234`
 
@@ -24,31 +24,35 @@ Running any local or Docker setup initializes a realistic, multi-role demo envir
 
 ## Screenshots
 
-### Color-Coded Service Counter Dispatch & Job-Bidding Intelligence
+### First-Run Setup Wizard & Color-Coded Service Counter Dispatch
 
-| Daylight Light Theme (Dispatch + Parts ETA) | Under-Lift Dark Theme |
+| 3-Step First-Run Setup Wizard (`/setup`) | Color-Coded Dispatch + Parts ETA |
 | --- | --- |
-| ![Service Counter Daylight](docs/screenshots/full-counter-daylight.png) | ![Service Counter Under-Lift](docs/screenshots/full-counter-underlift.png) |
+| ![First-Run Setup Wizard](docs/screenshots/full-setup-daylight.png) | ![Service Counter Daylight](docs/screenshots/full-counter-daylight.png) |
 
-| Guided RO Builder & Job Intel Playbooks | Bay DVI Workbench & Queue |
+| Service Counter Under-Lift Dark Theme | Guided RO Builder & Vehicle Quick-Specs |
 | --- | --- |
-| ![Guided Repair Order Builder](docs/screenshots/full-ro-daylight.png) | ![Bay DVI Daylight](docs/screenshots/full-bay-daylight.png) |
+| ![Service Counter Under-Lift](docs/screenshots/full-counter-underlift.png) | ![Guided RO & Quick-Specs](docs/screenshots/full-ro-daylight.png) |
 
-### Local Parts Marketplace & Supplier Accountability Scorecards
+### Bay DVI, Local Parts Marketplace & Supplier Scorecards
 
-| Local Parts Marketplace & Cross-Ref Tiers | Supplier Accountability Scorecards & PO Reviews |
+| Bay DVI Workbench & Queue | Local Parts Marketplace & Cross-Ref Tiers |
 | --- | --- |
-| ![Local Parts Marketplace](docs/screenshots/full-parts-daylight.png) | ![Supplier Scorecards](docs/screenshots/full-scorecards-daylight.png) |
+| ![Bay DVI Daylight](docs/screenshots/full-bay-daylight.png) | ![Local Parts Marketplace](docs/screenshots/full-parts-daylight.png) |
 
-### Customer Portal (Car Silhouette Health Card), Hourly Bay Timeline & Owner Charts
-
-| Customer Approval Portal | Interactive Bay 1–4 Schedule |
+| Supplier Accountability Scorecards & PO Reviews | Interactive Bay 1–4 Schedule |
 | --- | --- |
-| ![Customer Portal Daylight](docs/screenshots/full-portal-daylight.png) | ![Shop Schedule Daylight](docs/screenshots/full-schedule-daylight.png) |
+| ![Supplier Scorecards](docs/screenshots/full-scorecards-daylight.png) | ![Shop Schedule Daylight](docs/screenshots/full-schedule-daylight.png) |
 
-| Owner Sales Over Time & Mix Charts | Statutory CA BAR Print Estimate |
+### Multi-Shop Reports, Fleet AR Statement, Customer Portal & BAR Print
+
+| Multi-Shop Rollup, Tax CSV & Advisor Leaderboard | Printable Fleet AR Statement & FIFO Batch Pay |
 | --- | --- |
-| ![Financial Reports Daylight](docs/screenshots/full-reports-daylight.png) | ![CA BAR Print Estimate](docs/screenshots/Z10-PRINT-BAR.png) |
+| ![Multi-Shop & Owner Reports](docs/screenshots/full-reports-daylight.png) | ![Fleet AR Statement](docs/screenshots/full-statement-daylight.png) |
+
+| Customer Approval Portal (Car Silhouette) | Statutory CA BAR Print Estimate |
+| --- | --- |
+| ![Customer Portal Daylight](docs/screenshots/full-portal-daylight.png) | ![CA BAR Print Estimate](docs/screenshots/Z10-PRINT-BAR.png) |
 
 ---
 
@@ -61,8 +65,8 @@ Prerequisites for native builds: **Node.js >= 22**, **pnpm >= 10** (`pnpm@12.23.
 | **1-Click Release Downloads** | Download `OpenMechanic-macOS-installer.dmg` or `OpenMechanic-Windows-installer.zip` from [GitHub Releases](https://github.com/ZacharyZell/OpenMechanic/releases) | [Cross-Platform Guide](docs/CROSS-PLATFORM.md) · [`release.yml`](.github/workflows/release.yml) |
 | **Docker (Pre-Built GHCR)** | `cp deploy/.env.example deploy/.env && docker compose -f deploy/compose.ghcr.yaml up -d` | [`deploy/compose.ghcr.yaml`](deploy/compose.ghcr.yaml) · [`deploy/.env.example`](deploy/.env.example) |
 | **Docker (Build from Source)** | `cp deploy/.env.example deploy/.env && docker compose -f deploy/compose.yaml up -d` | [`deploy/compose.yaml`](deploy/compose.yaml) · [`apps/api/Dockerfile`](apps/api/Dockerfile) |
-| **Windows 10/11 (Local)** | `powershell -ExecutionPolicy Bypass -File scripts\install-windows-app.ps1` (or `Install-OpenMechanic.cmd` from ZIP) | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#2-windows-1011-native-app--scheduled-task) · [`package-windows-bundle.sh`](scripts/package-windows-bundle.sh) · [`uninstall-windows-app.ps1`](scripts/uninstall-windows-app.ps1) |
-| **macOS (Local)** | `pnpm install:mac-app` (or `Install OpenMechanic.command` from `.dmg`) | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#3-macos-native-app--launchagent) · [`build-mac-dmg.sh`](scripts/build-mac-dmg.sh) · [`uninstall-mac-app.sh`](scripts/uninstall-mac-app.sh) |
+| **Windows 10/11 (Local)** | `powershell -ExecutionPolicy Bypass -File scripts\install-windows-app.ps1` (add `-CleanInstall` to skip demo seed for `/setup`) | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#2-windows-1011-native-app--scheduled-task) · [`package-windows-bundle.sh`](scripts/package-windows-bundle.sh) · [`uninstall-windows-app.ps1`](scripts/uninstall-windows-app.ps1) |
+| **macOS (Local)** | `pnpm install:mac-app` after `pnpm setup:mac` (or `bash scripts/setup-mac.sh --clean` for `/setup`) | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#3-macos-native-app--launchagent) · [`build-mac-dmg.sh`](scripts/build-mac-dmg.sh) · [`uninstall-mac-app.sh`](scripts/uninstall-mac-app.sh) |
 | **iOS / Android + Mobile Bay QR** | Scan offline Bay / Booking QR in **Settings -> Mobile & Bay QR** over LAN Caddy HTTPS or `tailscale serve` | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#4-ios-ipados-android-pwa-mobile-bay-qr-public-booking--tailscale-setup) |
 
 ### Manual Local Development

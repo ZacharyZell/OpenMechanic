@@ -63,7 +63,7 @@ export default function ScheduleAndCommsPage() {
   const [appointments, setAppointments] = useState<AppointmentRecord[]>([]);
   const [requestedBookings, setRequestedBookings] = useState<AppointmentRecord[]>([]);
   const [requestBays, setRequestBays] = useState<Record<string, string>>({});
-  const [publicSlug, setPublicSlug] = useState('genuine-motors');
+  const [publicSlug, setPublicSlug] = useState('');
   const [bayCapacity, setBayCapacity] = useState<BayCapacityStat[]>([]);
   const [statusFilter, setStatusFilter] = useState<AppointmentStatus | 'ALL'>('ALL');
   const [viewMode, setViewMode] = useState<'list' | 'timeline'>('list');
@@ -264,6 +264,10 @@ export default function ScheduleAndCommsPage() {
   }
 
   async function handleCopyBookingLink() {
+    if (!publicSlug) {
+      setErrorMsg('Configure a Public Booking Slug in Shop Settings first.');
+      return;
+    }
     const url = `${window.location.origin}/book/${publicSlug}`;
     try {
       await navigator.clipboard.writeText(url);
@@ -522,12 +526,14 @@ export default function ScheduleAndCommsPage() {
             </CardTitle>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <Link
-              href={`/book/${publicSlug}`}
-              className="text-xs font-semibold text-[var(--accent-primary)] hover:underline"
-            >
-              Preview /book/{publicSlug} →
-            </Link>
+            {publicSlug && (
+              <Link
+                href={`/book/${publicSlug}`}
+                className="text-xs font-semibold text-[var(--accent-primary)] hover:underline"
+              >
+                Preview /book/{publicSlug} →
+              </Link>
+            )}
           </div>
         </CardHeader>
 

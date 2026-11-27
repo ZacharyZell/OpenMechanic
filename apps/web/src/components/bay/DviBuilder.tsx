@@ -58,6 +58,7 @@ import {
 import { useOfflineOutbox } from './OfflineOutboxContext';
 import { PhotoAnnotatorModal } from './PhotoAnnotatorModal';
 import { JobIntelPanel } from '@/components/counter/JobIntelPanel';
+import { VehicleQuickSpecsCard } from '@/components/counter/VehicleQuickSpecsCard';
 
 const MEASUREMENT_CHIPS = [
   '2mm',
@@ -1110,6 +1111,22 @@ export function DviBuilder({ roId }: { roId: string }) {
           </div>
         </Card>
       )}
+
+      {/* V1.8 Objective Vehicle Quick Service Specs & Repair Data Launcher */}
+      <VehicleQuickSpecsCard
+        year={roDetail?.vehicle?.year}
+        make={roDetail?.vehicle?.make}
+        model={roDetail?.vehicle?.model}
+        engine={roDetail?.vehicle?.engine}
+        vin={roDetail?.vehicle?.vin}
+        repairLinks={
+          (
+            roDetail as {
+              repair_links?: React.ComponentProps<typeof VehicleQuickSpecsCard>['repairLinks'];
+            } | null
+          )?.repair_links ?? []
+        }
+      />
 
       {/* V1.5 Tire, Brake & 12V Battery Health Matrix */}
       {inspection && (

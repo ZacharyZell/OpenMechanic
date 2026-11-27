@@ -43,8 +43,11 @@ The native Windows installer ([`scripts/install-windows-app.ps1`](../scripts/ins
 ### Install
 
 ```powershell
-# From the OpenMechanic repository root:
+# Demo install (seeds sample multi-tenant shop data):
 powershell -ExecutionPolicy Bypass -File scripts\install-windows-app.ps1
+
+# Clean production shop install (skips demo seed — opens /setup wizard on first run):
+powershell -ExecutionPolicy Bypass -File scripts\install-windows-app.ps1 -CleanInstall
 ```
 
 If your local PostgreSQL 17 superuser requires an explicit username/password (or custom port), set `PGUSER` / `PGPASSWORD` first:
@@ -52,14 +55,14 @@ If your local PostgreSQL 17 superuser requires an explicit username/password (or
 ```powershell
 $env:PGUSER = "postgres"
 $env:PGPASSWORD = "your_postgres_password"
-powershell -ExecutionPolicy Bypass -File scripts\install-windows-app.ps1
+powershell -ExecutionPolicy Bypass -File scripts\install-windows-app.ps1 -CleanInstall
 ```
 
 **What `install-windows-app.ps1` sets up:**
 1. Validates **Node.js >= 22**, **pnpm >= 10**, and **PostgreSQL 17** (`pg_isready`, `psql`, `createdb`), printing `winget` / `corepack` install instructions if any tool is missing.
 2. Starts the `postgresql-x64-17` Windows service (if stopped) and ensures the `openmechanic` database exists.
-3. Creates `.env` with fresh 32-byte random hex `SESSION_SECRET` and `ENCRYPTION_MASTER_KEY` values (if `.env` does not already exist).
-4. Runs `pnpm install`, PostgreSQL migrations, the **Genuine Motors (Novato, CA)** demo seed (if the database is empty), and `pnpm build`.
+3. Creates `.env` with fresh 32-byte random hex `SESSION_SECRET` and `ENCRYPTION_MASTER_KEY` values (if `.env` does not already exist; sets `ENABLE_DEMO_LOGIN=false` when `-CleanInstall` is passed).
+4. Runs `pnpm install`, PostgreSQL migrations, the sample demo seed (unless `-CleanInstall` is passed), and `pnpm build`.
 5. Creates `%LOCALAPPDATA%\OpenMechanic\start-openmechanic.cmd` and registers the **`OpenMechanicServer`** Windows Scheduled Task to run the API (`:4100`) and Web PWA (`:3100`) automatically at logon.
 6. Creates **Desktop** (`%USERPROFILE%\Desktop\OpenMechanic.lnk`) and **Start Menu** (`%APPDATA%\Microsoft\Windows\Start Menu\Programs\OpenMechanic.lnk`) shortcuts that launch Microsoft Edge or Google Chrome in frameless `--app=http://localhost:3100` mode (falling back to your default browser).
 
@@ -82,8 +85,9 @@ powershell -ExecutionPolicy Bypass -File scripts\uninstall-windows-app.ps1 -Purg
 OpenMechanic includes a complete native macOS bundle and `launchd` service:
 
 ```bash
-# 1. Setup Postgres 17, .env, migrations, Genuine Motors seed, and production build:
-pnpm setup:mac
+# 1. Setup Postgres 17, .env, migrations, demo seed (or pass --clean to skip demo seed and use /setup), and build:
+pnpm setup:mac              # demo install
+# or: bash scripts/setup-mac.sh --clean
 
 # 2. Build /Applications/OpenMechanic.app and install LaunchAgent (com.openmechanic.server):
 pnpm install:mac-app
@@ -173,3 +177,12 @@ In Docker deployments, **Caddy 2** automatically provisions LAN TLS (`tls intern
 ### Bay DVI Measurements Matrix & OBD-II DTC Parser (`/bay` & `/approve/:token`)
 - **Tire / Brake / Battery Matrix:** Technicians enter FL/FR/RL/RR tire tread (`32nds`), PSI, and DOT codes, brake pad measurements (`mm`), and battery CCA/voltage/health (`GOOD`, `MARGINAL`, `REPLACE`), which render visually in both Bay DVI and the Customer Approval Portal (`VehicleHealthVisualCard` — zero internal costs or staff notes).
 - **OBD-II Scan-Report DTC Parser:** Paste raw Bluetooth/tablet OBD-II scan text (e.g., `P0420`, `P0171`, `C0035`, `U0100`) or enter codes manually; OpenMechanic parses `[PBCU]xxxx` codes into `POWERTRAIN` / `BODY` / `CHASSIS` / `NETWORK` severity badges and lets advisors click **[+ Add Diag Job]** to create a linked diagnostic labor line item on the RO.
+
+---
+
+## 8. First-Run Setup Wizard, Multi-Shop Rollup, Fleet AR & Quick-Specs (`v0.8.0`)
+
+- **Universal First-Run Setup (`/setup`):** When installed with `--clean` (`setup-mac.sh`) or `-CleanInstall` (`install-windows-app.ps1`) or on a blank Docker database, opening `http://localhost:3100` guides the owner to `/setup` to configure shop info, labor/tax rates, and the initial Owner account via `POST /v1/public/bootstrap` (advisory-locked; returns `409` once initialized).
+- **Multi-Shop & Owner Accounting (`/counter/reports`):** Owners can add additional shop locations from Settings/Header, view the **Multi-Shop Central Office Rollup** (evaluated per-shop inside `runTenantTx`), export formula-safe **Sales Tax Filing CSVs**, and inspect the **Advisor Performance Leaderboard**.
+- **Fleet AR Statements & Batch Payments (`/counter/customers/[id]/statement`):** Print Net-30 Fleet AR statements (`@media print`) with `Current / 1–30 / 31–60 / 61–90 / 90+` aging buckets and apply idempotent **FIFO Batch Payments** across open invoices.
+- **Vehicle Quick-Specs & External Repair Data Launcher:** Counter RO detail and Bay DVI surface objective `vehicle_service_specs` (oil viscosity/capacity, drain plug & lug nut torque, tire PSI, coolant, spark plug gap, BCI battery group) alongside 1-click deep links to your shop's BYO **ALLDATA** or **ProDemand** subscription configured in Settings.

@@ -37,6 +37,7 @@ import {
   CardHeader,
   CardTitle,
   Input,
+  ModalSheet,
   QrCodeSvg,
   Select,
 } from '@/components/ui';
@@ -48,6 +49,7 @@ import {
   integrationsApi,
   resolveApiAssetUrl,
   settingsApi,
+  setupApi,
   type AdapterStatusSummary,
   type BackupRestoreSummary,
   type BackupVerifyResponse,
@@ -198,6 +200,18 @@ export default function ShopSettingsPage() {
   const [timezone, setTimezone] = useState('America/Los_Angeles');
   const [roOffset, setRoOffset] = useState('1001');
   const [invOffset, setInvOffset] = useState('1001');
+  const [publicSlug, setPublicSlug] = useState('');
+  const [defaultCurrency, setDefaultCurrency] = useState('USD');
+  const [bayLabelsCsv, setBayLabelsCsv] = useState('Bay 1, Bay 2, Bay 3, Bay 4');
+  const [repairDataUrlTemplate, setRepairDataUrlTemplate] = useState('');
+
+  // Multi-Shop Owner Provisioning Modal (V1.8)
+  const [addShopOpen, setAddShopOpen] = useState(false);
+  const [newShopName, setNewShopName] = useState('');
+  const [newShopSlug, setNewShopSlug] = useState('');
+  const [newShopPhone, setNewShopPhone] = useState('');
+  const [newShopAddress, setNewShopAddress] = useState('');
+  const [addingShop, setAddingShop] = useState(false);
 
   // Tax & Matrices
   const [taxName, setTaxName] = useState('Novato / Marin CA');
@@ -317,6 +331,15 @@ export default function ShopSettingsPage() {
         String(data.shop.invoice_number_offset ?? data.shop.next_invoice_number ?? 1001),
       );
       setShopLogoUrl(data.shop.logo_url ?? null);
+      setPublicSlug((data.shop as { public_slug?: string | null }).public_slug ?? '');
+      setDefaultCurrency(data.shop.default_currency ?? 'USD');
+      setBayLabelsCsv(
+        Array.isArray(data.shop.bay_labels_jsonb) &&
+          data.shop.bay_labels_jsonb.length > 0
+          ? data.shop.bay_labels_jsonb.join(', ')
+          : 'Bay 1, Bay 2, Bay 3, Bay 4',
+      );
+      setRepairDataUrlTemplate(data.shop.repair_data_url_template ?? '');
     }
 
     if (data.tax_profile) {
@@ -632,6 +655,35 @@ export default function ShopSettingsPage() {
     }
   }
 
+  async function handleCreateAdditionalShop(e: React.FormEvent) {
+    e.preventDefault();
+    if (!newShopName.trim()) return;
+    setAddingShop(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      const res = await setupApi.createShop({
+        name: newShopName.trim(),
+        public_slug: newShopSlug.trim() || undefined,
+        phone: newShopPhone.trim() || undefined,
+        address: newShopAddress.trim() || undefined,
+      });
+      setAddShopOpen(false);
+      setNewShopName('');
+      setNewShopSlug('');
+      setNewShopPhone('');
+      setNewShopAddress('');
+      setSuccessMsg(`Created additional shop "${res.shop.name}". Switch locations from the top bar or login.`);
+      window.dispatchEvent(new Event('om:shop-logo-updated'));
+    } catch (err) {
+      setErrorMsg(
+        err instanceof ApiError ? err.message : 'Failed to create additional shop.',
+      );
+    } finally {
+      setAddingShop(false);
+    }
+  }
+
   async function handleSaveProfile(e: React.FormEvent) {
     e.preventDefault();
     setSaving(true);
@@ -640,6 +692,10 @@ export default function ShopSettingsPage() {
     try {
       const parsedRoOffset = Math.max(1, Number.parseInt(roOffset, 10) || 1);
       const parsedInvOffset = Math.max(1, Number.parseInt(invOffset, 10) || 1);
+      const bayLabels = bayLabelsCsv
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
       const res = (await settingsApi.updateSettings({
         shop: {
           name: shopName.trim(),
@@ -655,6 +711,9 @@ export default function ShopSettingsPage() {
           timezone: timezone.trim() || 'America/Los_Angeles',
           ro_number_offset: parsedRoOffset,
           invoice_number_offset: parsedInvOffset,
+          default_currency: defaultCurrency.trim().toUpperCase() || 'USD',
+          bay_labels_jsonb: bayLabels.length > 0 ? bayLabels : undefined,
+          repair_data_url_template: repairDataUrlTemplate.trim() || null,
         },
       })) as ExtendedSettingsResponse;
       hydrateFromSettings(res);
@@ -942,6 +1001,21 @@ export default function ShopSettingsPage() {
                 )}
               </div>
             </div>
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-[var(--border-subtle)]">
+              <span className="text-xs text-[var(--text-secondary)]">
+                Expanding to a second location? Provision another shop under your organization.
+              </span>
+              <Button
+                type="button"
+                variant="secondary"
+                size="compact"
+                onClick={() => setAddShopOpen(true)}
+                leftIcon={<Plus className="h-3.5 w-3.5" aria-hidden="true" />}
+                data-testid="add-shop-open-btn"
+              >
+                Add Shop Location
+              </Button>
+            </div>
           </Card>
 
           <Card density="compact" padding="md">
@@ -1038,6 +1112,29 @@ export default function ShopSettingsPage() {
                 value={invOffset}
                 onChange={(e) => setInvOffset(e.target.value)}
               />
+              <Input
+                label="Default Currency (ISO)"
+                mono
+                maxLength={3}
+                value={defaultCurrency}
+                onChange={(e) => setDefaultCurrency(e.target.value.toUpperCase())}
+              />
+              <Input
+                label="Bay Labels (comma-separated)"
+                value={bayLabelsCsv}
+                onChange={(e) => setBayLabelsCsv(e.target.value)}
+                placeholder="Bay 1, Bay 2, Bay 3, Bay 4"
+              />
+              <div className="sm:col-span-2 lg:col-span-3">
+                <Input
+                  label="Repair Data URL Template (ALLDATA / ProDemand BYO Subscription)"
+                  mono
+                  value={repairDataUrlTemplate}
+                  onChange={(e) => setRepairDataUrlTemplate(e.target.value)}
+                  placeholder="https://my.alldata.com/search?vin={vin}&year={year}&make={make}&model={model}"
+                  data-testid="settings-repair-data-template"
+                />
+              </div>
             </div>
 
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 mt-3">
@@ -1443,6 +1540,21 @@ export default function ShopSettingsPage() {
                   </div>
                 </div>
               ))}
+            </div>
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-[var(--border-subtle)]">
+              <span className="text-xs text-[var(--text-secondary)]">
+                Expanding to a second location? Provision another shop under your organization.
+              </span>
+              <Button
+                type="button"
+                variant="secondary"
+                size="compact"
+                onClick={() => setAddShopOpen(true)}
+                leftIcon={<Plus className="h-3.5 w-3.5" aria-hidden="true" />}
+                data-testid="add-shop-open-btn"
+              >
+                Add Shop Location
+              </Button>
             </div>
           </Card>
 
@@ -1952,10 +2064,11 @@ export default function ShopSettingsPage() {
               activeLan?.bay_url ??
               networkInfo?.primary_urls.bay_url ??
               `${fallbackOrigin}/bay`;
+            const bookingSlug = networkInfo?.public_slug || publicSlug || 'book';
             const bookingUrl =
               activeLan?.booking_url ??
               networkInfo?.primary_urls.booking_url ??
-              `${fallbackOrigin}/book/${networkInfo?.public_slug ?? 'genuine-motors'}`;
+              `${fallbackOrigin}/book/${bookingSlug}`;
             const counterUrl =
               activeLan?.counter_url ??
               networkInfo?.primary_urls.counter_url ??
@@ -2030,7 +2143,7 @@ export default function ShopSettingsPage() {
                       Customer Self-Booking Portal
                     </span>
                     <Badge variant="pass" size="sm">
-                      /book/{networkInfo?.public_slug ?? 'genuine-motors'}
+                      /book/{networkInfo?.public_slug || publicSlug || 'book'}
                     </Badge>
                   </div>
                   <QrCodeSvg
@@ -2075,6 +2188,76 @@ export default function ShopSettingsPage() {
           })()}
         </div>
       )}
+
+      {/* Owner Multi-Shop Creation Modal (V1.8) */}
+      <ModalSheet
+        open={addShopOpen}
+        onClose={() => setAddShopOpen(false)}
+        title="Add New Shop Location"
+        description="Provision an additional repair shop under your organization."
+      >
+        <form
+          onSubmit={(e) => void handleCreateAdditionalShop(e)}
+          className="flex flex-col gap-3"
+          data-testid="add-shop-modal"
+        >
+          <Input
+            label="Shop Name *"
+            required
+            value={newShopName}
+            onChange={(e) => setNewShopName(e.target.value)}
+            placeholder="Northside Auto Service"
+            data-testid="add-shop-name-input"
+          />
+          <Input
+            label="Public Booking Slug (optional)"
+            mono
+            value={newShopSlug}
+            onChange={(e) =>
+              setNewShopSlug(
+                e.target.value
+                  .toLowerCase()
+                  .replace(/[^a-z0-9-]+/g, '-')
+                  .replace(/^-+|-+$/g, ''),
+              )
+            }
+            placeholder="northside-auto"
+          />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <Input
+              label="Phone (optional)"
+              value={newShopPhone}
+              onChange={(e) => setNewShopPhone(e.target.value)}
+              placeholder="+15559876543"
+            />
+            <Input
+              label="Address (optional)"
+              value={newShopAddress}
+              onChange={(e) => setNewShopAddress(e.target.value)}
+              placeholder="250 Oak Blvd"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button
+              type="button"
+              variant="secondary"
+              size="md"
+              onClick={() => setAddShopOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              variant="primary"
+              size="md"
+              loading={addingShop}
+              data-testid="submit-create-shop-btn"
+            >
+              Create Shop Location
+            </Button>
+          </div>
+        </form>
+      </ModalSheet>
     </div>
   );
 }

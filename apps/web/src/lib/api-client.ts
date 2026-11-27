@@ -457,6 +457,80 @@ export interface ShopSettingsResponse {
   parts_matrix: PartsMatrixSettings | null;
   canned_jobs: CannedJobDetail[];
   adapters?: AdapterStatusSummary[];
+  integrations?: ShopIntegrationSummary[];
+}
+
+export type IntegrationProvider =
+  | 'twilio'
+  | 'stripe'
+  | 'partstech'
+  | 'worldpac'
+  | 'nexpart'
+  | 'carfax';
+
+export interface ShopIntegrationSummary {
+  id?: string;
+  provider: IntegrationProvider;
+  masked_preview: string | null;
+  account_label: string | null;
+  is_active: boolean;
+  encryption_key_id?: string;
+  last_verified_at?: string | null;
+  updated_at?: string;
+}
+
+export interface UnifiedCatalogItem {
+  source: 'INVENTORY' | 'VENDOR_CATALOG';
+  id: string;
+  vendor_id: string | null;
+  vendor_name: string | null;
+  sku: string;
+  part_number: string | null;
+  description: string;
+  brand: string | null;
+  category: string | null;
+  unit_cost_cents: number;
+  core_cents: number;
+  list_price_cents: number | null;
+  matrix_retail_cents: number;
+  matrix_tier_label?: string | null;
+  in_stock_qty: number | null;
+  pack_qty: number;
+}
+
+export interface VendorCatalogImportResult {
+  vendor_id: string;
+  imported_count: number;
+  updated_count: number;
+  skipped_count: number;
+  errors: string[];
+}
+
+export interface OilStickerPayload {
+  roId: string;
+  roNumber: number;
+  shopName: string;
+  shopPhone: string;
+  vehicleDisplay: string;
+  vin: string | null;
+  plate: string | null;
+  serviceDate: string;
+  nextServiceDate: string;
+  currentMileage: number | null;
+  nextServiceMileage: number | null;
+  odometerUnit?: 'MI' | 'KM';
+  oilSpec: string;
+  intervalMiles?: number;
+  intervalMonths?: number;
+}
+
+export interface PortalCheckoutResponse {
+  mode: 'STRIPE_HOSTED' | 'SELF_HOSTED_RECEIPT';
+  checkout_url: string | null;
+  session_id: string;
+  amount_cents: number;
+  status: 'PENDING' | 'SETTLED';
+  invoice_id?: string | null;
 }
 
 export interface UpdateShopSettingsInput {
@@ -1261,6 +1335,19 @@ export const portalApi = {
       body: input,
       idempotencyKey,
     }),
+  checkout: (
+    token: string,
+    input?: { amount_cents?: number; return_url?: string },
+    idempotencyKey = generateIdempotencyKey(),
+  ) =>
+    apiFetch<PortalCheckoutResponse>(
+      `/v1/portal/${encodeURIComponent(token)}/checkout`,
+      {
+        method: 'POST',
+        body: input ?? {},
+        idempotencyKey,
+      },
+    ),
 };
 
 export const invoiceApi = {
@@ -1589,6 +1676,70 @@ export const commsApi = {
     ),
 };
 
+export const integrationsApi = {
+  save: (
+    provider: IntegrationProvider,
+    input: {
+      config: Record<string, string>;
+      account_label?: string | null;
+      is_active?: boolean;
+    },
+  ) =>
+    apiFetch<{ integration: ShopIntegrationSummary }>(
+      `/v1/shop/integrations/${encodeURIComponent(provider)}`,
+      { method: 'PUT', body: input },
+    ),
+  remove: (provider: IntegrationProvider) =>
+    apiFetch<{ ok: boolean }>(
+      `/v1/shop/integrations/${encodeURIComponent(provider)}`,
+      { method: 'DELETE' },
+    ),
+};
+
+export const catalogApi = {
+  importVendorCsv: (
+    vendorId: string,
+    input: { csv_text: string; filename?: string },
+  ) =>
+    apiFetch<VendorCatalogImportResult>(
+      `/v1/vendors/${encodeURIComponent(vendorId)}/catalog/import`,
+      { method: 'POST', body: input },
+    ),
+  searchUnified: (q: string, vendorId?: string) => {
+    const qs = new URLSearchParams({ q });
+    if (vendorId) qs.set('vendor_id', vendorId);
+    return apiFetch<{ items: UnifiedCatalogItem[] }>(
+      `/v1/parts/catalog-search?${qs.toString()}`,
+    );
+  },
+};
+
+export const stickersApi = {
+  getStickers: (
+    roId: string,
+    params?: {
+      interval_miles?: number;
+      interval_months?: number;
+      oil_spec?: string;
+    },
+  ) => {
+    const qs = new URLSearchParams();
+    if (params?.interval_miles !== undefined) {
+      qs.set('interval_miles', String(params.interval_miles));
+    }
+    if (params?.interval_months !== undefined) {
+      qs.set('interval_months', String(params.interval_months));
+    }
+    if (params?.oil_spec) {
+      qs.set('oil_spec', params.oil_spec);
+    }
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return apiFetch<OilStickerPayload>(
+      `/v1/repair-orders/${encodeURIComponent(roId)}/stickers${suffix}`,
+    );
+  },
+};
+
 export const apiClient = {
   auth: authApi,
   intake: intakeApi,
@@ -1609,4 +1760,7 @@ export const apiClient = {
   crm: crmApi,
   schedule: scheduleApi,
   comms: commsApi,
+  integrations: integrationsApi,
+  catalog: catalogApi,
+  stickers: stickersApi,
 };

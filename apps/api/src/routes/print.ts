@@ -278,4 +278,114 @@ export function registerPrintRoutes(app: FastifyInstance, ctx: AppContext): void
 
     return reply.send(payload);
   });
+
+  app.get('/v1/repair-orders/:id/stickers', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+    const { id } = request.params as { id: string };
+    const query = request.query as {
+      interval_miles?: string;
+      interval_months?: string;
+      oil_spec?: string;
+    };
+
+    const intervalMiles = Math.max(
+      1000,
+      Number.parseInt(query.interval_miles ?? '5000', 10) || 5000,
+    );
+    const intervalMonths = Math.max(
+      1,
+      Number.parseInt(query.interval_months ?? '6', 10) || 6,
+    );
+
+    const sticker = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const roRes = await client.query<{
+        id: string;
+        ro_number: number;
+        vehicle_id: string;
+        odometer_in: number | null;
+        odometer_out: number | null;
+        created_at: string;
+      }>(
+        'SELECT id, ro_number, vehicle_id, odometer_in, odometer_out, created_at FROM repair_orders WHERE id = $1',
+        [id],
+      );
+      const ro = roRes.rows[0];
+      if (!ro) {
+        throw new ApiError(404, 'RO_NOT_FOUND', 'Repair order not found');
+      }
+
+      const shopRes = await client.query<{ name: string; phone: string | null }>(
+        'SELECT name, phone FROM shops WHERE id = $1',
+        [session.shopId],
+      );
+      const vehRes = await client.query<{
+        year: number | null;
+        make: string | null;
+        model: string | null;
+        trim: string | null;
+        vin: string | null;
+        license_plate: string | null;
+        odometer_last: number | null;
+      }>(
+        'SELECT year, make, model, trim, vin, license_plate, odometer_last FROM vehicles WHERE id = $1',
+        [ro.vehicle_id],
+      );
+      const linesRes = await client.query<{ description: string }>(
+        'SELECT description FROM line_items WHERE ro_id = $1 ORDER BY sort_order ASC',
+        [id],
+      );
+
+      const shop = shopRes.rows[0];
+      const veh = vehRes.rows[0];
+      const currentMileage =
+        ro.odometer_out ?? ro.odometer_in ?? veh?.odometer_last ?? null;
+      const nextServiceMileage =
+        currentMileage !== null ? currentMileage + intervalMiles : null;
+
+      const serviceDateObj = new Date();
+      const nextDateObj = new Date(serviceDateObj.getTime());
+      nextDateObj.setMonth(nextDateObj.getMonth() + intervalMonths);
+
+      let oilSpec = query.oil_spec?.trim() || '';
+      if (!oilSpec) {
+        const oilLine = linesRes.rows.find((l) =>
+          /\b(0w-?16|0w-?20|5w-?20|5w-?30|5w-?40|10w-?30|synthetic|motor oil|oil change)\b/i.test(
+            l.description,
+          ),
+        );
+        if (oilLine) {
+          const gradeMatch = /\b(0W-?16|0W-?20|5W-?20|5W-?30|5W-?40|10W-?30)\b/i.exec(
+            oilLine.description,
+          );
+          oilSpec = gradeMatch ? `${gradeMatch[1]!.toUpperCase()} Full Synthetic` : oilLine.description.slice(0, 40);
+        } else {
+          oilSpec = '5W-30 Full Synthetic';
+        }
+      }
+
+      const vehicleDisplay =
+        [veh?.year, veh?.make, veh?.model, veh?.trim].filter(Boolean).join(' ') ||
+        'Customer Vehicle';
+
+      return {
+        roId: ro.id,
+        roNumber: ro.ro_number,
+        shopName: shop?.name ?? 'OpenMechanic Shop',
+        shopPhone: shop?.phone ?? '',
+        vehicleDisplay,
+        vin: veh?.vin ?? null,
+        plate: veh?.license_plate ?? null,
+        serviceDate: serviceDateObj.toISOString().slice(0, 10),
+        nextServiceDate: nextDateObj.toISOString().slice(0, 10),
+        currentMileage,
+        nextServiceMileage,
+        odometerUnit: 'MI' as const,
+        oilSpec,
+        intervalMiles,
+        intervalMonths,
+      };
+    });
+
+    return reply.send(sticker);
+  });
 }

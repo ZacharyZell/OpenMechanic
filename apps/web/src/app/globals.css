@@ -122,4 +122,26 @@
     break-inside: avoid;
     page-break-inside: avoid;
   }
+
+  .thermal-sticker-2x1 {
+    width: 2in !important;
+    height: 1in !important;
+    min-height: 1in !important;
+    max-height: 1in !important;
+    padding: 0.06in 0.08in !important;
+    margin: 0 !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    border: 1.5px solid #000000 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    overflow: hidden !important;
+    display: flex !important;
+    flex-direction: column !important;
+    justify-content: space-between !important;
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+    font-size: 7.5pt !important;
+    line-height: 1.15 !important;
+  }
 }

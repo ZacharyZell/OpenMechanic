@@ -151,6 +151,29 @@ async function loadSettingsSnapshot(
     linesByJob.set(line.canned_job_id as string, arr);
   }
 
+  const integrationsRes = await client.query<{
+    id: string;
+    shop_id: string;
+    provider: string;
+    encryption_key_id: string;
+    masked_preview: string | null;
+    account_label: string | null;
+    is_active: boolean;
+    last_verified_at: string | null;
+    created_at: string;
+    updated_at: string;
+  }>(
+    `SELECT id, shop_id, provider, encryption_key_id, masked_preview,
+            account_label, is_active, last_verified_at, created_at, updated_at
+     FROM shop_integrations
+     WHERE shop_id = $1
+     ORDER BY provider ASC`,
+    [shopId],
+  );
+  const activeProviders = new Set(
+    integrationsRes.rows.filter((r) => r.is_active).map((r) => r.provider.toLowerCase()),
+  );
+
   const labor = laborRes.rows[0] ?? null;
   const parts = partsRes.rows[0] ?? null;
 
@@ -159,12 +182,12 @@ async function loadSettingsSnapshot(
     { id: 'csv-iif-export', name: 'CSV / QuickBooks IIF / JSON Backup', category: 'ACCOUNTING', mode: 'BUILT_IN_FREE', configured: true, description: 'Zero-cost accounting & relational data portability' },
     { id: 'external-terminal', name: 'Counter Terminal / Cash / Check / Fleet AR', category: 'PAYMENTS', mode: 'BUILT_IN_FREE', configured: true, description: 'Zero-spread external terminal & split-tender settlement' },
     { id: 'sms-share-uri', name: 'Zero-Config OS SMS Share & Copy Link', category: 'SMS', mode: 'BUILT_IN_FREE', configured: true, description: 'Native sms: launcher & clipboard approval links' },
-    { id: 'stripe-byo', name: 'Stripe Hosted Checkout (BYO Key)', category: 'PAYMENTS', mode: 'BYO_CREDENTIALS', configured: Boolean(process.env['STRIPE_SECRET_KEY']), description: 'SAQ A tokenized Stripe Elements & webhooks' },
+    { id: 'stripe-byo', name: 'Stripe Hosted Checkout (BYO Key)', category: 'PAYMENTS', mode: 'BYO_CREDENTIALS', configured: activeProviders.has('stripe') || Boolean(process.env['STRIPE_SECRET_KEY']), description: 'SAQ A tokenized Stripe Elements & webhooks' },
     { id: 'square-byo', name: 'Square Web Payments (BYO Key)', category: 'PAYMENTS', mode: 'BYO_CREDENTIALS', configured: Boolean(process.env['SQUARE_ACCESS_TOKEN']), description: 'SAQ A Square hosted checkout & terminal sync' },
     { id: 'helcim-byo', name: 'HelcimPay.js (BYO Key)', category: 'PAYMENTS', mode: 'BYO_CREDENTIALS', configured: Boolean(process.env['HELCIM_API_TOKEN']), description: 'Interchange-plus HelcimPay.js checkout' },
     { id: 'qbo-xero', name: 'QuickBooks Online / Xero Clearing Sync', category: 'ACCOUNTING', mode: 'OUT_OF_PROCESS', configured: Boolean(process.env['QBO_CLIENT_ID'] || process.env['XERO_CLIENT_ID']), description: 'Out-of-process clearing-account journal sync' },
-    { id: 'twilio-byo', name: 'Twilio SMS Dispatch (BYO Key)', category: 'SMS', mode: 'BYO_CREDENTIALS', configured: Boolean(process.env['TWILIO_ACCOUNT_SID']), description: 'Automated SMS approval links via shop Twilio SID' },
-    { id: 'partstech-nexpart-worldpac', name: 'PartsTech / WHI Nexpart / Worldpac', category: 'PARTS', mode: 'OUT_OF_PROCESS', configured: Boolean(process.env['PARTSTECH_API_KEY'] || process.env['NEXPART_API_KEY'] || process.env['WORLDPAC_API_KEY']), description: 'Certified partner-gated punchout & OMS ordering' },
+    { id: 'twilio-byo', name: 'Twilio SMS Dispatch (BYO Key)', category: 'SMS', mode: 'BYO_CREDENTIALS', configured: activeProviders.has('twilio') || Boolean(process.env['TWILIO_ACCOUNT_SID']), description: 'Automated SMS approval links via shop Twilio SID' },
+    { id: 'partstech-nexpart-worldpac', name: 'PartsTech / WHI Nexpart / Worldpac', category: 'PARTS', mode: 'OUT_OF_PROCESS', configured: activeProviders.has('partstech') || activeProviders.has('worldpac') || activeProviders.has('nexpart') || Boolean(process.env['PARTSTECH_API_KEY'] || process.env['NEXPART_API_KEY'] || process.env['WORLDPAC_API_KEY']), description: 'Certified partner-gated punchout & OMS ordering' },
   ];
 
   return {
@@ -184,6 +207,7 @@ async function loadSettingsSnapshot(
       default_hours: Number(j.default_hours),
       lines: linesByJob.get(j.id as string) ?? [],
     })),
+    integrations: integrationsRes.rows,
     adapters,
     adapters_status: adapters,
   };

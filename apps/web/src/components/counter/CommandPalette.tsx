@@ -17,6 +17,7 @@ import {
   ShieldCheck,
   Sparkles,
   SunMoon,
+  Tag,
   Upload,
   Users,
   Wrench,
@@ -170,6 +171,17 @@ export function CommandPalette({
             } else {
               onNavigate(`/counter/ro/${roContext.roId}/print`);
             }
+          },
+        },
+        {
+          id: 'ro-sticker',
+          group: 'Scoped RO',
+          title: `Print 2×1 Oil Service Sticker · RO #${roContext.roNumber}`,
+          subtitle: 'Direct thermal next-service reminder label',
+          icon: <Tag className="h-4 w-4 text-[var(--accent-primary)]" />,
+          onSelect: () => {
+            onClose();
+            onNavigate(`/counter/ro/${roContext.roId}/stickers`);
           },
         },
       );

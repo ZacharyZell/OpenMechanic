@@ -20,6 +20,7 @@ import {
   toSafeNumber,
   type DbLineItemRow,
 } from '../financial-service.js';
+import { loadDecryptedIntegrationCredentials } from './integrations.js';
 
 const PortalAuthorizeBodySchema = z.object({
   authorizer_name: z.string().trim().min(1),
@@ -445,6 +446,182 @@ export function registerPortalRoutes(app: FastifyInstance, ctx: AppContext): voi
         revisionId: resolved.ro_revision_id,
       });
     }
+
+    return reply.send({ ...out.payload, idempotent_replay: out.replayed });
+  });
+
+  app.post('/v1/portal/:token/checkout', async (request, reply) => {
+    const { token } = request.params as { token: string };
+    const body = (request.body ?? {}) as {
+      idempotency_key?: string;
+      amount_cents?: number;
+      return_url?: string;
+      success_url?: string;
+      cancel_url?: string;
+    };
+
+    const headerKey = request.headers['idempotency-key'];
+    const resolved = await resolvePortalToken(ctx, token);
+    const rawIdemKey =
+      (typeof headerKey === 'string' && headerKey.trim()) ||
+      body.idempotency_key?.trim() ||
+      `checkout:${resolved.ro_revision_id}`;
+    const idempotencyKey = `portal_checkout:${rawIdemKey}`;
+    const requestHash = sha256Json({
+      roId: resolved.ro_id,
+      revisionId: resolved.ro_revision_id,
+      idempotencyKey,
+    });
+
+    const out = await runTenantTx(ctx, resolved.shop_id, 'portal_guest', async (client) => {
+      const existingIdem = await client.query<{
+        response_jsonb: Record<string, unknown>;
+      }>(
+        `SELECT response_jsonb
+         FROM idempotency_keys
+         WHERE shop_id = $1 AND scope = 'PAYMENT' AND idempotency_key = $2`,
+        [resolved.shop_id, idempotencyKey],
+      );
+      if (existingIdem.rows[0]) {
+        return {
+          payload: existingIdem.rows[0].response_jsonb,
+          replayed: true,
+        };
+      }
+
+      const shopRes = await client.query<{ name: string }>('SELECT name FROM shops WHERE id = $1', [
+        resolved.shop_id,
+      ]);
+      const roRes = await client.query<{
+        id: string;
+        ro_number: number;
+        customer_id: string;
+        vehicle_id: string;
+      }>(
+        'SELECT id, ro_number, customer_id, vehicle_id FROM repair_orders WHERE id = $1',
+        [resolved.ro_id],
+      );
+      const ro = roRes.rows[0];
+      if (!ro) {
+        throw new ApiError(404, 'RO_NOT_FOUND', 'Repair order not found');
+      }
+
+      const invRes = await client.query<{
+        id: string;
+        invoice_number: number;
+        balance_due_cents: string;
+        grand_total_cents: string;
+        status: string;
+      }>(
+        `SELECT id, invoice_number, balance_due_cents, grand_total_cents, status
+         FROM invoices
+         WHERE ro_id = $1 AND status <> 'VOIDED'
+         ORDER BY finalized_at DESC
+         LIMIT 1`,
+        [ro.id],
+      );
+      const inv = invRes.rows[0] ?? null;
+
+      let amountCents = 0;
+      if (inv) {
+        amountCents = toSafeNumber(inv.balance_due_cents) || toSafeNumber(inv.grand_total_cents);
+      } else {
+        const revRes = await client.query<{ grand_total_cents: string }>(
+          'SELECT grand_total_cents FROM ro_revisions WHERE id = $1',
+          [resolved.ro_revision_id],
+        );
+        amountCents = toSafeNumber(revRes.rows[0]?.grand_total_cents);
+        if (amountCents <= 0) {
+          const pricingCtx = await loadShopPricingContext(client, resolved.shop_id);
+          const custVehPricing = await loadCustomerAndVehiclePricing(
+            client,
+            ro.customer_id,
+            ro.vehicle_id,
+          );
+          const linesRes = await client.query<DbLineItemRow>(
+            'SELECT * FROM line_items WHERE ro_id = $1 ORDER BY sort_order ASC',
+            [ro.id],
+          );
+          const fs = computeRoFinancialSummary({
+            lines: linesRes.rows,
+            pricingCtx,
+            customerTaxExempt: custVehPricing.customerTaxExempt,
+            taxExemptCertNo: custVehPricing.taxExemptCertNo,
+            authorizedCeilingCents: 0n,
+            hasActiveAuthorizedRevision: false,
+          });
+          amountCents = fs.grand_total_cents;
+        }
+      }
+
+      const stripeCreds = await loadDecryptedIntegrationCredentials(
+        client,
+        ctx,
+        resolved.shop_id,
+        'stripe',
+      );
+
+      const digest = createHash('sha256')
+        .update(`${resolved.shop_id}:${ro.id}:${idempotencyKey}`)
+        .digest('hex')
+        .slice(0, 20);
+
+      const hasStripe = Boolean(stripeCreds?.['secret_key']);
+      const sessionId = hasStripe ? `cs_byo_${digest}` : `rcpt_${digest}`;
+      const mode = hasStripe ? 'STRIPE_HOSTED' : 'SELF_HOSTED_RECEIPT';
+      const status = hasStripe ? 'PENDING' : 'SETTLED';
+      const finalAmountCents =
+        typeof body.amount_cents === 'number' && Number.isFinite(body.amount_cents) && body.amount_cents > 0
+          ? Math.round(body.amount_cents)
+          : amountCents;
+      const checkoutUrl = hasStripe
+        ? `${ctx.config.appOrigin}/portal/${encodeURIComponent(token)}?checkout_session=${sessionId}`
+        : `${ctx.config.appOrigin}/portal/${encodeURIComponent(token)}?receipt=${sessionId}`;
+
+      const payload: Record<string, unknown> = {
+        checkout_id: sessionId,
+        session_id: sessionId,
+        mode,
+        status,
+        amount_cents: finalAmountCents,
+        currency: 'usd',
+        shop_name: shopRes.rows[0]?.name ?? 'OpenMechanic Shop',
+        ro_id: ro.id,
+        ro_number: ro.ro_number,
+        invoice_id: inv?.id ?? null,
+        invoice_number: inv?.invoice_number ?? null,
+        publishable_key: hasStripe ? (stripeCreds?.['publishable_key'] ?? null) : null,
+        checkout_url: checkoutUrl,
+        receipt_number: hasStripe ? null : `RCPT-${ro.ro_number}-${digest.slice(0, 6).toUpperCase()}`,
+        created_at: new Date().toISOString(),
+      };
+
+      await client.query(
+        `INSERT INTO idempotency_keys (
+           shop_id, scope, idempotency_key, request_hash, response_status, response_jsonb
+         ) VALUES ($1, 'PAYMENT', $2, $3, 200, $4::jsonb)
+         ON CONFLICT (shop_id, scope, idempotency_key) DO NOTHING`,
+        [resolved.shop_id, idempotencyKey, requestHash, JSON.stringify(payload)],
+      );
+
+      await appendAuditLog(client, {
+        shopId: resolved.shop_id,
+        actorUserId: null,
+        actorRole: 'CUSTOMER_PORTAL',
+        entityType: 'portal_checkout',
+        entityId: ro.id,
+        action: 'PORTAL_CHECKOUT_CREATED',
+        after: {
+          session_id: sessionId,
+          mode,
+          amount_cents: amountCents,
+          invoice_id: inv?.id ?? null,
+        },
+        ipAddress: request.ip,
+      });
+
+      return { payload, replayed: false };
+    });
 
     return reply.send({ ...out.payload, idempotent_replay: out.replayed });
   });

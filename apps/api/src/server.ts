@@ -17,10 +17,12 @@ import { ShopEventBus } from './events.js';
 import { createMediaStore, type MediaStore } from './media-store.js';
 import { registerAuthRoutes } from './routes/auth.js';
 import { registerBayTimecardRoutes } from './routes/bay-timecard.js';
+import { registerCatalogRoutes } from './routes/catalog.js';
 import { registerCrmRoutes } from './routes/crm.js';
 import { registerDviMediaRoutes } from './routes/dvi-media.js';
 import { registerImportRoutes } from './routes/import.js';
 import { registerIntakeRoutes } from './routes/intake.js';
+import { registerIntegrationRoutes } from './routes/integrations.js';
 import { registerInvoicesExportsRoutes } from './routes/invoices-exports.js';
 import { registerManualsRoutes } from './routes/manuals.js';
 import { registerPartsRoutes } from './routes/parts.js';
@@ -30,6 +32,7 @@ import { registerRepairOrderRoutes } from './routes/repair-orders.js';
 import { registerReportsRoutes } from './routes/reports.js';
 import { registerScheduleCommsRoutes } from './routes/schedule-comms.js';
 import { registerSettingsRoutes } from './routes/settings.js';
+import { registerWebhookRoutes } from './routes/webhooks.js';
 
 export interface BuildAppOptions {
   config?: ApiConfig;
@@ -236,6 +239,9 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<{
   registerReportsRoutes(app, ctx);
   registerCrmRoutes(app, ctx);
   registerScheduleCommsRoutes(app, ctx);
+  registerIntegrationRoutes(app, ctx);
+  registerWebhookRoutes(app, ctx);
+  registerCatalogRoutes(app, ctx);
 
   app.addHook('onClose', async () => {
     await events.close();

@@ -1,43 +1,135 @@
-# OpenMechanic Cross-Platform Setup & PWA Install Guide
+# OpenMechanic Cross-Platform Setup, PWA & Shop Hardware Guide
 
-OpenMechanic runs identically across **macOS**, **Windows**, **iOS / iPadOS**, and **Android** using a unified Next.js 15 PWA (`apps/web`) and Fastify 5 API (`apps/api`).
+OpenMechanic runs identically across **Windows 10/11**, **macOS**, **iOS / iPadOS**, **Android**, and **Docker** using a unified Next.js 15 PWA (`apps/web` on `:3100`) and Fastify 5 API (`apps/api` on `:4100`).
 
-## 1. Local Development (macOS, Windows, Linux)
+---
+
+## 1. Local Development & Same-Origin Architecture
 
 Prerequisites:
 - **Node.js >= 22** and **pnpm >= 10** (`pnpm@12.23.0`)
-- **PostgreSQL 17** (native or via `deploy/compose.yaml`)
+- **PostgreSQL 17** (native installer, Homebrew `postgresql@17`, or `deploy/compose.yaml`)
 
 ```bash
 pnpm install
 pnpm typecheck
 pnpm test
-```
-
-Start the API (`:4100`) and Web PWA (`:3100`) in separate terminals (same commands on macOS zsh, Linux bash, and Windows PowerShell/cmd):
-
-```bash
-pnpm dev:api
-pnpm dev:web
+pnpm dev:api   # http://127.0.0.1:4100
+pnpm dev:web   # http://localhost:3100
 ```
 
 ### Same-Origin Cookie Proxy (`/api/v1/*`)
-`apps/web/next.config.ts` rewrites `/api/v1/:path*` to `${API_INTERNAL_URL || 'http://127.0.0.1:4100'}/v1/:path*`. Because browser requests stay same-origin against the web host, signed `HttpOnly; SameSite=Lax` session cookies work reliably on Safari (macOS/iOS), Chrome/Edge (Windows/Android), and LAN IP hostnames without cross-site cookie blocking.
+`apps/web/next.config.ts` rewrites `/api/v1/:path*` to `${API_INTERNAL_URL || 'http://127.0.0.1:4100'}/v1/:path*`. Because browser requests stay same-origin against the web host, signed `HttpOnly; SameSite=Lax` session cookies work reliably on Safari (macOS/iOS), Chrome/Edge (Windows/Android), and LAN IP or Tailscale hostnames without cross-site cookie blocking.
 
-## 2. Shop LAN HTTPS & PWA Installation
+---
 
-Bay tablets and phones require a **Secure Context (HTTPS)** for camera capture (`navigator.mediaDevices`) and Service Worker caching. In self-hosted deployments (`deploy/compose.yaml`), **Caddy 2** automatically provisions LAN TLS (`tls internal`) or public ACME certificates.
+## 2. Windows 10/11 (Native App & Scheduled Task)
 
-- **macOS (Chrome / Edge / Safari):**
-  - Open the shop URL, then choose **Install OpenMechanic** (Chrome/Edge address bar) or **File -> Add to Dock** (Safari).
-  - Counter hotkeys: **`⌘K`** (Command Palette), **`F9`** (New Intake), **`F10`** (Dispatch Board).
-- **Windows (Chrome / Edge):**
-  - Open the shop URL, click the **Install app** icon in the address bar (or **Apps -> Install this site as an app**).
-  - Counter hotkeys: **`Ctrl+K`** (Command Palette), **`F9`** (New Intake), **`F10`** (Dispatch Board).
+The native Windows installer ([`scripts/install-windows-app.ps1`](../scripts/install-windows-app.ps1)) works in both **Windows PowerShell 5.1** and **PowerShell 7+**.
+
+### Install
+
+```powershell
+# From the OpenMechanic repository root:
+powershell -ExecutionPolicy Bypass -File scripts\install-windows-app.ps1
+```
+
+If your local PostgreSQL 17 superuser requires an explicit username/password (or custom port), set `PGUSER` / `PGPASSWORD` first:
+
+```powershell
+$env:PGUSER = "postgres"
+$env:PGPASSWORD = "your_postgres_password"
+powershell -ExecutionPolicy Bypass -File scripts\install-windows-app.ps1
+```
+
+**What `install-windows-app.ps1` sets up:**
+1. Validates **Node.js >= 22**, **pnpm >= 10**, and **PostgreSQL 17** (`pg_isready`, `psql`, `createdb`), printing `winget` / `corepack` install instructions if any tool is missing.
+2. Starts the `postgresql-x64-17` Windows service (if stopped) and ensures the `openmechanic` database exists.
+3. Creates `.env` with fresh 32-byte random hex `SESSION_SECRET` and `ENCRYPTION_MASTER_KEY` values (if `.env` does not already exist).
+4. Runs `pnpm install`, PostgreSQL migrations, the **Genuine Motors (Novato, CA)** demo seed (if the database is empty), and `pnpm build`.
+5. Creates `%LOCALAPPDATA%\OpenMechanic\start-openmechanic.cmd` and registers the **`OpenMechanicServer`** Windows Scheduled Task to run the API (`:4100`) and Web PWA (`:3100`) automatically at logon.
+6. Creates **Desktop** (`%USERPROFILE%\Desktop\OpenMechanic.lnk`) and **Start Menu** (`%APPDATA%\Microsoft\Windows\Start Menu\Programs\OpenMechanic.lnk`) shortcuts that launch Microsoft Edge or Google Chrome in frameless `--app=http://localhost:3100` mode (falling back to your default browser).
+
+**Counter Hotkeys (Windows):** `Ctrl+K` (Command Palette), `F9` (New Intake), `F10` (Dispatch Board).
+
+### Uninstall (Windows)
+
+```powershell
+# Stops server processes, removes OpenMechanicServer task and shortcuts (keeps Postgres data & .data\media):
+powershell -ExecutionPolicy Bypass -File scripts\uninstall-windows-app.ps1
+
+# Optional: also drop the 'openmechanic' PostgreSQL database and remove .data\media + browser profile:
+powershell -ExecutionPolicy Bypass -File scripts\uninstall-windows-app.ps1 -PurgeData
+```
+
+---
+
+## 3. macOS (Native App & LaunchAgent)
+
+OpenMechanic includes a complete native macOS bundle and `launchd` service:
+
+```bash
+# 1. Setup Postgres 17, .env, migrations, Genuine Motors seed, and production build:
+pnpm setup:mac
+
+# 2. Build /Applications/OpenMechanic.app and install LaunchAgent (com.openmechanic.server):
+pnpm install:mac-app
+```
+
+- **App Bundle:** `/Applications/OpenMechanic.app` (or `~/Applications/OpenMechanic.app` if `/Applications` is not writable), launching Chrome `--app=http://localhost:3100` or Safari fallback.
+- **Background Service:** `~/Library/LaunchAgents/com.openmechanic.server.plist` (auto-starts `scripts/start-mac.sh` on login; logs in `~/Library/Logs/OpenMechanic/`).
+- **Counter Hotkeys (macOS):** `⌘K` (Command Palette), `F9` (New Intake), `F10` (Dispatch Board).
+
+### Uninstall (macOS)
+
+```bash
+pnpm uninstall:mac-app
+```
+
+---
+
+## 4. iOS / iPadOS & Android PWA + Tailscale Setup
+
+Bay tablets and phones require a **Secure Context (HTTPS)** for camera capture (`navigator.mediaDevices`), live barcode detection, and Service Worker offline caching. You can expose your shop server over HTTPS using either **Caddy LAN TLS** or **Tailscale**.
+
+### Option A: Tailscale (`tailscale serve`) — Recommended for Multi-Device & Remote Bay Access
+Tailscale gives your shop desktop, bay iPads, Android tablets, and phones zero-config encrypted HTTPS (`https://<machine-name>.<tailnet>.ts.net`) without router port-forwarding or manual certificate trust steps:
+
+1. Install **Tailscale** on the shop host (Windows/macOS/Linux) and on each technician tablet/phone, signed into the same tailnet.
+2. On the shop host running OpenMechanic on port `3100`, expose it cleanly with trusted Tailscale HTTPS:
+   ```bash
+   tailscale serve --bg http://127.0.0.1:3100
+   ```
+3. Update `APP_ORIGIN` and `CORS_ORIGINS` in `.env` to include your `https://<machine>.<tailnet>.ts.net` URL and restart the OpenMechanic server.
+4. Open `https://<machine>.<tailnet>.ts.net` on iOS/Android to install the PWA.
+
+### Option B: Shop LAN HTTPS via Caddy (`deploy/compose.yaml`)
+In Docker deployments, **Caddy 2** automatically provisions LAN TLS (`tls internal`) or public ACME certificates:
 - **iOS & iPadOS (Safari):**
   - Open the HTTPS shop URL in Safari -> tap **Share** -> **Add to Home Screen**.
-  - On self-hosted LANs using Caddy's `internal` CA, install and trust the Caddy root certificate in **Settings -> General -> About -> Certificate Trust Settings**.
+  - When using Caddy's `internal` LAN CA, install and enable full trust for the Caddy root certificate under **Settings -> General -> About -> Certificate Trust Settings**.
   - *Offline Sync Note:* iOS Safari does not support Web Background Sync; OpenMechanic automatically flushes the IndexedDB DVI media outbox on `online`, `visibilitychange`, `focus`, and manual retry.
 - **Android (Chrome / Edge):**
   - Open the HTTPS shop URL -> tap **Install app** / **Add to Home screen**.
   - Supports Service Worker Background Sync in addition to automatic `online` / `visibilitychange` queue flushing, plus responsive layouts for narrow foldable covers (`344px`), phones (`390px`), and unfolded tablets (`720px+`).
+
+---
+
+## 5. Shop Hardware Tips
+
+### USB Keyboard-Wedge VIN Barcode Scanners
+- Most 1D/2D shop barcode scanners (Honeywell, Zebra, Symbol, Tera) operate as **USB HID keyboard wedges** out of the box—no proprietary driver needed on Windows or macOS.
+- On `/counter/intake`, click **Scan VIN Barcode** (or focus the VIN input) and scan the door-jamb or windshield Code 39 / Code 128 / DataMatrix VIN label.
+- **Scanner Configuration Tip:** Program the scanner's suffix/terminator to **`CR` / `Enter`** (standard default on most scanners) and strip leading `I` prefixes if your scanner adds an ISO VIN prefix so the 17-character VIN normalizes and triggers NHTSA vPIC decoding immediately.
+
+### Camera `BarcodeDetector` (Tablets & Laptops)
+- The **Scan VIN Barcode** modal uses the browser's hardware-accelerated **`BarcodeDetector` API** (`code_39`, `code_128`, `data_matrix`, `qr_code`) over `navigator.mediaDevices.getUserMedia`.
+- **Browser Support:** Works natively in **Chrome & Edge** on **Android, Windows, and macOS** when served over **`https://`** (Caddy TLS or `tailscale serve`) or `http://localhost`.
+- **iOS Safari Fallback:** Safari on iOS/iPadOS does not currently expose `window.BarcodeDetector`; the modal automatically presents the keyboard-wedge / manual 17-character VIN entry fallback without breaking intake workflows.
+
+### 2" × 1" Thermal Oil-Change & Service Reminder Stickers
+- Open any Repair Order (`/counter/ro/[id]`) and click **Print Sticker** (route `/counter/ro/[id]/stickers`) to generate a high-contrast service reminder label containing shop name/phone, vehicle, mileage, next service mileage/date, and oil specification.
+- **Printer Setup (Dymo LabelWriter / Zebra ZD / Brother QL):**
+  1. Load **2" × 1"** (50.8mm × 25.4mm) direct-thermal labels.
+  2. In the browser Print dialog, select the thermal printer, set **Paper Size** to `2" × 1"` (or custom `2in × 1in`), set **Margins** to `None`, and uncheck **Headers and footers**.
+  3. OpenMechanic's `@media print` `.thermal-sticker-2x1` stylesheet formats the sticker edge-to-edge for crisp thermal output, while standard RO Print (`/counter/ro/[id]/print`) remains formatted for 8.5" × 11" statutory BAR estimates and invoices.

@@ -280,6 +280,31 @@ Stage 2 builders (`contracts-finance-builder`, `db-rls-builder`, `api-domain-bui
   - `pnpm --filter @openmechanic/e2e test:e2e`: 3/3 Playwright + `axe-core` suites (9/9 tests) pass (`stage4-v12.spec.ts` 3/3, `stage3-v11.spec.ts` 4/4, `stage3-visual-qa.spec.ts` 2/2) with 0 horizontal overflow and 0 WCAG `color-contrast` violations across `1440px`, `720px`, and `344px` in `daylight` and `underlift` themes.
   - **1:1 Screenshot Visual Audit:** Directly inspected all 6 full Daylight/Under-Lift views and all 3 V1.2 cropped close-ups (`Z12-REPORTS`, `Z13-CRM-FLEET`, `Z14-SCHEDULE-COMMS`) — `tabular-nums` alignment, CA § 226.2 notice, Fleet A/R utilization bar, declined job Re-Quote, bay capacity meters, and 2-way advisor comms inbox all render cleanly with zero collisions.
 
+---
+
+## Part VIII: V1.3 Launch & Polish (v0.3.0) Ship Audit
+
+### Final Verdict: `[V1.3 SHIP: APPROVED]` — All 12 Guardrails, Encrypted BYO Integrations, Webhooks, Catalog Math, Packaging & 9 V1.3 Visual QA Captures Pass
+
+**Verified Implementation, Security & Packaging Evidence:**
+- **Database Migration & RLS (`packages/db/migrations/0004_vendor_catalog_and_adapters.sql`):** Both `vendor_catalog_items` and `shop_integrations` enforce `ENABLE` + `FORCE ROW LEVEL SECURITY` with symmetric `USING`/`WITH CHECK` policies on `om_app`, `REVOKE ALL` from `om_portal`, `BIGINT` money columns (`CHECK >= 0`), and `webhook_events` replay/signature columns + index.
+- **Encrypted BYO Integrations & Webhooks (`apps/api/src/routes/{integrations,webhooks}.ts`):**
+  - `integrations.ts` enforces `requireRoles(['OWNER', 'MANAGER', 'SERVICE_ADVISOR'])` on `PUT`/`DELETE`, encrypts credentials via AES-256-GCM (`encryptTenantSecret` / `decryptTenantSecret` with AAD `shop_id:shop`), stores only `masked_preview`, never returns ciphertext or plaintext secrets on `GET /v1/shop/integrations`, and writes immutable `audit_logs`.
+  - `webhooks.ts` captures exact raw request bytes for constant-time `timingSafeEqual` HMAC verification (Twilio SHA-1 + Stripe `v1` SHA-256 with 300s timestamp tolerance) and atomic `webhook_events` idempotency (`ON CONFLICT (provider, provider_event_id) DO NOTHING`).
+- **Vendor Catalog, Portal Checkout & Thermal Stickers (`apps/api/src/routes/{catalog,portal,print}.ts`):**
+  - `catalog.ts` parses CSV money columns strictly via pure string/`BigInt` integer cents (`parseMoneyToCents`) and computes sell price via `calculatePartSellPrice` from `@openmechanic/finance`.
+  - `portal.ts` (`POST /v1/portal/:token/checkout`) enforces `PAYMENT` `idempotency_keys`, SAQ A hosted-checkout boundary (never handles raw PAN/CVV or exposes `secret_key`), and audit logging.
+  - `print.ts` (`GET /v1/repair-orders/:id/stickers`) computes next service mileage/date and oil spec inside `runTenantTx`.
+- **Licensing, Push Protection & Packaging:**
+  - Verified `apps/adapters/package.json` contains zero `@openmechanic/finance` or `@openmechanic/db` dependencies (`Apache-2.0` boundary intact).
+  - Secret-literal regex scan (`AC...`, `sk_live_/sk_test_...`, `whsec_...`) returned `NO_SECRET_LITERALS`.
+  - Verified `docs/screenshots/` contains all 7 curated PNGs and reviewed `scripts/install-windows-app.ps1` (572 lines) + `scripts/uninstall-windows-app.ps1` (164 lines, data-preserving by default, `-PurgeData` opt-in).
+- **Verified Suites & Visual QA:**
+  - `pnpm typecheck`: 9/9 workspace packages pass.
+  - Directly executed unit/integration suites after final edits: `@openmechanic/contracts` 9/9, `@openmechanic/finance` 17/17 (incl. 6 property suites), `@openmechanic/db` 5/5, `@openmechanic/rls-tests` 15/15 (PG 17; EXPLAIN ANALYZE 0.050 ms / 0.031 ms, 0 Seq Scan), `@openmechanic/api` 14/14 (`api.test.ts` 4/4, `stage3.test.ts` 3/3, `v12.test.ts` 4/4, `v13.test.ts` 3/3), `@openmechanic/worker` 5/5, `@openmechanic/adapters` 8/8.
+  - `@qa-security-verifier` (#92) verified `pnpm build` (9/9, 14/14 Next.js routes) and `pnpm --filter @openmechanic/e2e test:e2e` (4/4 files, 13/13 tests incl. `stage5-v13.spec.ts` 4/4, 0 `axe-core` `color-contrast` violations, 0 horizontal overflow across `1440px`/`720px`/`344px` in `daylight` & `underlift`).
+  - **1:1 Screenshot Visual Audit:** Directly inspected all 9 V1.3 captures (`Z15-INTEGRATIONS`, `full-integrations-{daylight,underlift}`, `Z16-VENDOR-CATALOG`, `full-catalog-{daylight,underlift}`, `Z17-STICKERS`, `full-stickers-{daylight,underlift}`) — masked secret previews (`AC01****4567`, `sk_t****0000`), unified catalog matrix pricing, and `2"x1"` thermal sticker rendering are clean and high-contrast in both themes.
+
 
 
 

@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   CheckCircle2,
   Cpu,
+  KeyRound,
   Plus,
   RefreshCw,
   Save,
@@ -31,15 +32,118 @@ import {
 } from '@/components/ui';
 import {
   ApiError,
+  apiFetch,
   formatCents,
+  integrationsApi,
   settingsApi,
   type AdapterStatusSummary,
   type CannedJobDetail,
+  type IntegrationProvider,
+  type ShopIntegrationSummary,
   type ShopSettingsResponse,
   type TeamMemberSummary,
 } from '@/lib/api-client';
 
-type SettingsTab = 'profile' | 'tax_matrices' | 'canned_jobs' | 'integrations';
+type SettingsTab =
+  | 'profile'
+  | 'tax_matrices'
+  | 'canned_jobs'
+  | 'integrations'
+  | 'byo_integrations';
+
+interface ProviderFieldSpec {
+  key: string;
+  label: string;
+  secret?: boolean;
+  placeholder: string;
+}
+
+const BYO_PROVIDER_SPECS: Array<{
+  provider: IntegrationProvider;
+  title: string;
+  category: string;
+  description: string;
+  fields: ProviderFieldSpec[];
+}> = [
+  {
+    provider: 'twilio',
+    title: 'Twilio SMS & Voice',
+    category: 'Customer Comms',
+    description: 'Outbound RO estimate links, approval confirmations & 2-way SMS.',
+    fields: [
+      { key: 'account_sid', label: 'Account SID', placeholder: 'Enter Account SID (AC...)' },
+      {
+        key: 'auth_token',
+        label: 'Auth Token',
+        secret: true,
+        placeholder: 'Enter Twilio Auth Token',
+      },
+      { key: 'from_phone', label: 'From Phone (E.164)', placeholder: '+15551234567' },
+    ],
+  },
+  {
+    provider: 'stripe',
+    title: 'Stripe Checkout & Terminal',
+    category: 'Payments',
+    description: 'Hosted customer portal payment links & webhook settlement.',
+    fields: [
+      {
+        key: 'secret_key',
+        label: 'Secret Key',
+        secret: true,
+        placeholder: 'Enter Stripe Secret Key',
+      },
+      {
+        key: 'webhook_secret',
+        label: 'Webhook Signing Secret',
+        secret: true,
+        placeholder: 'Enter Webhook Signing Secret',
+      },
+    ],
+  },
+  {
+    provider: 'partstech',
+    title: 'PartsTech Wholesale',
+    category: 'Parts Ordering',
+    description: 'Direct PartsTech API punchout & wholesale quote lookup.',
+    fields: [
+      { key: 'api_key', label: 'API Key', secret: true, placeholder: 'Enter PartsTech API Key' },
+      { key: 'account_number', label: 'Shop Account #', placeholder: 'Shop account number' },
+    ],
+  },
+  {
+    provider: 'worldpac',
+    title: 'Worldpac speedDIAL',
+    category: 'Parts Ordering',
+    description: 'Import & European wholesale parts ordering credentials.',
+    fields: [
+      { key: 'username', label: 'Username', placeholder: 'Worldpac username' },
+      { key: 'password', label: 'Password / Token', secret: true, placeholder: 'Enter Worldpac password' },
+      { key: 'account_number', label: 'Account #', placeholder: 'Worldpac account number' },
+    ],
+  },
+  {
+    provider: 'nexpart',
+    title: 'Nexpart Multi-Seller',
+    category: 'Parts Ordering',
+    description: 'WHI Nexpart distributor credentials.',
+    fields: [
+      { key: 'username', label: 'Username', placeholder: 'Nexpart username' },
+      { key: 'password', label: 'Password / API Key', secret: true, placeholder: 'Enter Nexpart credential' },
+      { key: 'seller_id', label: 'Seller / Store ID', placeholder: 'Optional seller ID' },
+    ],
+  },
+  {
+    provider: 'carfax',
+    title: 'CARFAX Service & QuickVIN',
+    category: 'Vehicle History',
+    description: 'Service history reporting & QuickVIN lookup credentials.',
+    fields: [
+      { key: 'api_key', label: 'Shop Key / Token', secret: true, placeholder: 'Enter CARFAX token' },
+      { key: 'location_id', label: 'Location ID', placeholder: 'CARFAX location ID' },
+    ],
+  },
+];
 
 interface ExtendedSettingsResponse extends ShopSettingsResponse {
   team?: TeamMemberSummary[];
@@ -121,6 +225,20 @@ export default function ShopSettingsPage() {
     }>
   >([]);
 
+  // Encrypted BYO Integrations (V1.3)
+  const [byoIntegrations, setByoIntegrations] = useState<
+    ShopIntegrationSummary[]
+  >([]);
+  const [integrationLabels, setIntegrationLabels] = useState<
+    Partial<Record<IntegrationProvider, string>>
+  >({});
+  const [integrationForms, setIntegrationForms] = useState<
+    Partial<Record<IntegrationProvider, Record<string, string>>>
+  >({});
+  const [busyProvider, setBusyProvider] = useState<IntegrationProvider | null>(
+    null,
+  );
+
   const hydrateFromSettings = useCallback((data: ExtendedSettingsResponse) => {
     if (data.shop) {
       setShopName(data.shop.name ?? '');
@@ -177,19 +295,28 @@ export default function ShopSettingsPage() {
     }
     const rawAdapters = data.adapters_status ?? (data.adapters as AdapterStatusSummary[] | undefined) ?? [];
     setAdapters(rawAdapters);
+    if (Array.isArray(data.integrations)) {
+      setByoIntegrations(data.integrations);
+    }
   }, []);
 
   const loadSettings = useCallback(async () => {
     setLoading(true);
     setErrorMsg(null);
     try {
-      const [settingsRes, teamRes] = await Promise.all([
+      const [settingsRes, teamRes, integrationsRes] = await Promise.all([
         settingsApi.getSettings() as Promise<ExtendedSettingsResponse>,
         settingsApi.getTeam().catch(() => ({ team: [] })),
+        apiFetch<{ integrations: ShopIntegrationSummary[] }>(
+          '/v1/shop/integrations',
+        ).catch(() => ({ integrations: [] })),
       ]);
       hydrateFromSettings(settingsRes);
       if (teamRes.team.length > 0) {
         setTeam(teamRes.team);
+      }
+      if (integrationsRes.integrations.length > 0) {
+        setByoIntegrations(integrationsRes.integrations);
       }
     } catch (err) {
       setErrorMsg(
@@ -205,6 +332,71 @@ export default function ShopSettingsPage() {
   useEffect(() => {
     void loadSettings();
   }, [loadSettings]);
+
+  async function handleSaveIntegration(provider: IntegrationProvider) {
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    const rawFields = integrationForms[provider] ?? {};
+    const config: Record<string, string> = {};
+    for (const [k, v] of Object.entries(rawFields)) {
+      if (v && v.trim()) {
+        config[k] = v.trim();
+      }
+    }
+    const existing = byoIntegrations.find((i) => i.provider === provider);
+    const labelValue = integrationLabels[provider]?.trim();
+    if (Object.keys(config).length === 0 && !(existing && labelValue !== undefined)) {
+      setErrorMsg(`Enter at least one credential field for ${provider}.`);
+      return;
+    }
+
+    setBusyProvider(provider);
+    try {
+      const res = await integrationsApi.save(provider, {
+        account_label: labelValue || null,
+        is_active: true,
+        config,
+      });
+      setByoIntegrations((prev) => {
+        const next = prev.filter((item) => item.provider !== provider);
+        next.push(res.integration);
+        return next;
+      });
+      setIntegrationForms((prev) => ({ ...prev, [provider]: {} }));
+      setSuccessMsg(
+        `Encrypted ${provider} credentials saved (${res.integration.masked_preview ?? 'masked'}).`,
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof ApiError
+          ? err.message
+          : `Failed to save ${provider} credentials.`,
+      );
+    } finally {
+      setBusyProvider(null);
+    }
+  }
+
+  async function handleRemoveIntegration(provider: IntegrationProvider) {
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setBusyProvider(provider);
+    try {
+      await integrationsApi.remove(provider);
+      setByoIntegrations((prev) =>
+        prev.filter((item) => item.provider !== provider),
+      );
+      setSuccessMsg(`Removed ${provider} credentials.`);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof ApiError
+          ? err.message
+          : `Failed to remove ${provider} integration.`,
+      );
+    } finally {
+      setBusyProvider(null);
+    }
+  }
 
   async function handleSaveProfile(e: React.FormEvent) {
     e.preventDefault();
@@ -398,7 +590,12 @@ export default function ShopSettingsPage() {
             label: `Canned Jobs (${cannedJobs.length})`,
             Icon: Sparkles,
           },
-          { key: 'integrations' as const, label: 'Team & Integrations', Icon: Cpu },
+          { key: 'integrations' as const, label: 'Team & Adapters', Icon: Cpu },
+          {
+            key: 'byo_integrations' as const,
+            label: 'BYO Integrations',
+            Icon: KeyRound,
+          },
         ].map(({ key, label, Icon }) => (
           <Button
             key={key}
@@ -961,6 +1158,157 @@ export default function ShopSettingsPage() {
               ))}
             </div>
           </Card>
+        </div>
+      )}
+
+      {/* TAB 5: ENCRYPTED BYO INTEGRATIONS (V1.3) */}
+      {activeTab === 'byo_integrations' && (
+        <div className="flex flex-col gap-4" data-testid="z15-integrations">
+          <Card density="compact" padding="md">
+            <CardHeader>
+              <div>
+                <CardTitle>Encrypted BYO Credentials (AES-256-GCM)</CardTitle>
+                <p className="text-xs text-[var(--text-secondary)] mt-0.5">
+                  Bring your own Twilio, Stripe, wholesale parts, or CARFAX accounts. Secrets are encrypted per shop at rest and never returned in plaintext after save.
+                </p>
+              </div>
+              <Badge variant="pass" size="sm">
+                Zero Credential Markup
+              </Badge>
+            </CardHeader>
+          </Card>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+            {BYO_PROVIDER_SPECS.map((spec) => {
+              const summary = byoIntegrations.find(
+                (i) => i.provider === spec.provider,
+              );
+              const formValues = integrationForms[spec.provider] ?? {};
+              const isConfigured = Boolean(summary && summary.is_active);
+              const isBusy = busyProvider === spec.provider;
+
+              return (
+                <Card
+                  key={spec.provider}
+                  density="compact"
+                  padding="md"
+                  data-testid={`integration-card-${spec.provider}`}
+                >
+                  <CardHeader>
+                    <div className="min-w-0">
+                      <CardTitle>{spec.title}</CardTitle>
+                      <p className="text-xs text-[var(--text-secondary)] mt-0.5">
+                        {spec.description}
+                      </p>
+                    </div>
+                    <Badge
+                      variant={isConfigured ? 'pass' : 'neutral'}
+                      size="sm"
+                      data-testid={`integration-status-${spec.provider}`}
+                    >
+                      {isConfigured ? 'Connected' : 'Not Configured'}
+                    </Badge>
+                  </CardHeader>
+
+                  {summary && (
+                    <div className="mt-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-[11px] flex flex-wrap items-center justify-between gap-2">
+                      <span className="mono-code text-[var(--text-primary)]">
+                        Masked: {summary.masked_preview ?? '••••••••'}
+                      </span>
+                      <span className="text-[var(--text-muted)]">
+                        {summary.account_label || spec.category}
+                        {summary.encryption_key_id
+                          ? ` · key ${summary.encryption_key_id}`
+                          : ''}
+                      </span>
+                    </div>
+                  )}
+
+                  <div className="flex flex-col gap-2.5 mt-3">
+                    <Input
+                      label="Account Label (optional)"
+                      value={
+                        integrationLabels[spec.provider] ??
+                        summary?.account_label ??
+                        ''
+                      }
+                      onChange={(e) =>
+                        setIntegrationLabels((prev) => ({
+                          ...prev,
+                          [spec.provider]: e.target.value,
+                        }))
+                      }
+                      placeholder={`Primary ${spec.title}`}
+                    />
+
+                    {spec.fields.map((field) => (
+                      <Input
+                        key={field.key}
+                        label={field.label}
+                        type={field.secret ? 'password' : 'text'}
+                        autoComplete="off"
+                        mono
+                        value={formValues[field.key] ?? ''}
+                        onChange={(e) =>
+                          setIntegrationForms((prev) => ({
+                            ...prev,
+                            [spec.provider]: {
+                              ...(prev[spec.provider] ?? {}),
+                              [field.key]: e.target.value,
+                            },
+                          }))
+                        }
+                        placeholder={
+                          isConfigured && field.secret
+                            ? 'Enter new value to rotate secret'
+                            : field.placeholder
+                        }
+                        data-testid={`integration-input-${spec.provider}-${field.key}`}
+                      />
+                    ))}
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--border-subtle)]">
+                      {summary ? (
+                        <Button
+                          type="button"
+                          variant="danger"
+                          size="compact"
+                          loading={isBusy}
+                          onClick={() =>
+                            void handleRemoveIntegration(spec.provider)
+                          }
+                          leftIcon={
+                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          }
+                          data-testid={`integration-remove-${spec.provider}`}
+                        >
+                          Disconnect
+                        </Button>
+                      ) : (
+                        <span className="text-[11px] text-[var(--text-muted)]">
+                          Category: {spec.category}
+                        </span>
+                      )}
+
+                      <Button
+                        type="button"
+                        variant="primary"
+                        size="compact"
+                        loading={isBusy}
+                        onClick={() => void handleSaveIntegration(spec.provider)}
+                        leftIcon={
+                          <Save className="h-3.5 w-3.5" aria-hidden="true" />
+                        }
+                        data-testid={`integration-save-${spec.provider}`}
+                      >
+                        {isConfigured ? 'Rotate / Update Keys' : 'Connect & Encrypt'}
+                      </Button>
+                    </div>
+                  </div>
+                </Card>
+              );
+            })}
+          </div>
         </div>
       )}
     </div>

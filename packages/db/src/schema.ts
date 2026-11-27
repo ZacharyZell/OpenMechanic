@@ -817,6 +817,9 @@ export const webhookEvents = pgTable('webhook_events', {
     .references(() => shops.id),
   provider: text('provider').notNull(),
   providerEventId: text('provider_event_id').notNull(),
+  eventType: text('event_type'),
+  signatureVerified: boolean('signature_verified').notNull().default(false),
+  errorMessage: text('error_message'),
   payloadJsonb: jsonb('payload_jsonb').notNull(),
   processedAt: timestamp('processed_at', { withTimezone: true }),
   status: text('status').notNull().default('RECEIVED'),
@@ -902,4 +905,46 @@ export const customerMessages = pgTable('customer_messages', {
   providerMessageSid: text('provider_message_sid'),
   readAt: timestamp('read_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+// ============================================================================
+// 12. Vendor Catalog & Encrypted BYO Shop Integrations (V1.3)
+// ============================================================================
+
+export const vendorCatalogItems = pgTable('vendor_catalog_items', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id),
+  vendorId: uuid('vendor_id')
+    .notNull()
+    .references(() => vendors.id),
+  sku: text('sku').notNull(),
+  partNumber: text('part_number'),
+  description: text('description').notNull(),
+  brand: text('brand'),
+  category: text('category'),
+  unitCostCents: bigint('unit_cost_cents', { mode: 'bigint' }).notNull().default(0n),
+  coreCents: bigint('core_cents', { mode: 'bigint' }).notNull().default(0n),
+  listPriceCents: bigint('list_price_cents', { mode: 'bigint' }),
+  packQty: integer('pack_qty').notNull().default(1),
+  inStockQty: integer('in_stock_qty'),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const shopIntegrations = pgTable('shop_integrations', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id),
+  provider: text('provider').notNull(),
+  encryptedConfigJsonb: jsonb('encrypted_config_jsonb'),
+  encryptionKeyId: text('encryption_key_id').notNull().default('v1'),
+  maskedPreview: text('masked_preview'),
+  accountLabel: text('account_label'),
+  isActive: boolean('is_active').notNull().default(true),
+  lastTestedAt: timestamp('last_tested_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });

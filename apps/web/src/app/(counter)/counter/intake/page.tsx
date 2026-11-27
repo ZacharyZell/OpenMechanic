@@ -7,6 +7,7 @@ import {
   Car,
   CheckCircle2,
   OctagonAlert,
+  ScanBarcode,
   Search,
   ShieldAlert,
   Sparkles,
@@ -25,6 +26,7 @@ import {
   CardTitle,
   Input,
   Select,
+  VinBarcodeScannerModal,
 } from '@/components/ui';
 import {
   ApiError,
@@ -53,6 +55,7 @@ export default function VehicleIntakePage() {
   const [plateInput, setPlateInput] = useState('');
   const [plateState, setPlateState] = useState('CA');
   const [decodingVin, setDecodingVin] = useState(false);
+  const [scannerOpen, setScannerOpen] = useState(false);
   const [decodeResponse, setDecodeResponse] = useState<VinDecodeApiResponse | null>(null);
   const [decodeNotice, setDecodeNotice] = useState<string | null>(null);
   const [safetyAlerts, setSafetyAlerts] = useState<VehicleSafetyAlertsResult | null>(null);
@@ -239,7 +242,8 @@ export default function VehicleIntakePage() {
   }
 
   return (
-    <form onSubmit={(e) => void handleCreateRo(e)} className="flex flex-col gap-4">
+    <>
+      <form onSubmit={(e) => void handleCreateRo(e)} className="flex flex-col gap-4">
       {/* Top Intake Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
@@ -264,7 +268,7 @@ export default function VehicleIntakePage() {
       {/* VIN Bar */}
       <Card density="compact" padding="md">
         <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
-          <div className="md:col-span-6">
+          <div className="md:col-span-4">
             <Input
               label="17-Character VIN"
               mono
@@ -279,6 +283,20 @@ export default function VehicleIntakePage() {
                 </span>
               }
             />
+          </div>
+
+          <div className="md:col-span-2">
+            <Button
+              type="button"
+              variant="secondary"
+              size="md"
+              fullWidth
+              onClick={() => setScannerOpen(true)}
+              leftIcon={<ScanBarcode className="h-4 w-4" aria-hidden="true" />}
+              data-testid="open-vin-scanner"
+            >
+              Scan VIN Barcode
+            </Button>
           </div>
 
           <div className="md:col-span-2">
@@ -741,5 +759,22 @@ export default function VehicleIntakePage() {
         </div>
       </div>
     </form>
+
+      <VinBarcodeScannerModal
+        open={scannerOpen}
+        onClose={() => setScannerOpen(false)}
+        initialVin={normalizedVin}
+        onVinDetected={(vin) => {
+          const clean = normalizeVinClient(vin);
+          setVinInput(clean);
+          setDecodeResponse(null);
+          setDecodeNotice(null);
+          setScannerOpen(false);
+          if (clean.length >= 11) {
+            void handleDecodeVin(clean);
+          }
+        }}
+      />
+    </>
   );
 }

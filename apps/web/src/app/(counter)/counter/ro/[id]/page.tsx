@@ -11,6 +11,7 @@ import {
   Printer,
   Receipt,
   RefreshCw,
+  Tag,
 } from 'lucide-react';
 import type {
   AuthorizationChannel,
@@ -512,6 +513,20 @@ export default function RoBuilderPage() {
               leftIcon={<Printer className="h-3.5 w-3.5" aria-hidden="true" />}
             >
               Print / PDF
+            </Button>
+          </Link>
+
+          <Link
+            href={`/counter/ro/${ro.id}/stickers`}
+            data-testid="ro-stickers-link"
+          >
+            <Button
+              type="button"
+              variant="secondary"
+              size="compact"
+              leftIcon={<Tag className="h-3.5 w-3.5" aria-hidden="true" />}
+            >
+              Oil Sticker
             </Button>
           </Link>
 

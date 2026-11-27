@@ -1058,6 +1058,152 @@ export async function seedGenuineMotorsDemoExtras(pool: Pool, seed: SeedResult):
       ],
     );
 
+    // -------------------------------------------------------------------------
+    // V1.3 Demo Extras: 8 Genuine Motors Vendor Catalog Items across Shop A vendors
+    // -------------------------------------------------------------------------
+    const vendorRes = await client.query<{ id: string; name: string }>(
+      `SELECT id, name FROM vendors WHERE shop_id = $1 ORDER BY created_at ASC`,
+      [seed.shopAId],
+    );
+    const findVendorId = (needle: string): string =>
+      vendorRes.rows.find((v) => v.name.toLowerCase().includes(needle))?.id ?? seed.vendorAId;
+
+    const acdelcoVendorId = findVendorId('acdelco');
+    const napaVendorId = findVendorId('napa');
+    const oreillyVendorId = findVendorId("o'reilly");
+    const worldpacVendorId = findVendorId('worldpac');
+
+    const catalogSpecs = [
+      {
+        vendorId: acdelcoVendorId,
+        sku: 'ACD-PF63E',
+        partNumber: 'PF63E',
+        description: 'ACDelco Original Equipment Spin-On Oil Filter',
+        brand: 'ACDelco',
+        category: 'FILTERS',
+        unitCostCents: 685,
+        coreCents: 0,
+        listPriceCents: 1695,
+        packQty: 1,
+        inStockQty: 24,
+      },
+      {
+        vendorId: acdelcoVendorId,
+        sku: 'ACD-41-110',
+        partNumber: '41-110',
+        description: 'ACDelco Iridium Spark Plug (GM LS/EcoTec3)',
+        brand: 'ACDelco',
+        category: 'IGNITION',
+        unitCostCents: 740,
+        coreCents: 0,
+        listPriceCents: 1650,
+        packQty: 1,
+        inStockQty: 32,
+      },
+      {
+        vendorId: worldpacVendorId,
+        sku: 'BOSCH-BC1363',
+        partNumber: 'BC1363',
+        description: 'Bosch QuietCast Ceramic Front Disc Brake Pad Set',
+        brand: 'Bosch',
+        category: 'BRAKES',
+        unitCostCents: 4450,
+        coreCents: 0,
+        listPriceCents: 9800,
+        packQty: 1,
+        inStockQty: 10,
+      },
+      {
+        vendorId: worldpacVendorId,
+        sku: 'BREMBO-09A82011',
+        partNumber: '09.A820.11',
+        description: 'Brembo UV Coated Vented Front Brake Rotor',
+        brand: 'Brembo',
+        category: 'BRAKES',
+        unitCostCents: 6200,
+        coreCents: 0,
+        listPriceCents: 13400,
+        packQty: 1,
+        inStockQty: 8,
+      },
+      {
+        vendorId: worldpacVendorId,
+        sku: 'DENSO-3421',
+        partNumber: 'IK20TT',
+        description: 'Denso Iridium TT Long-Life Spark Plug',
+        brand: 'Denso',
+        category: 'IGNITION',
+        unitCostCents: 695,
+        coreCents: 0,
+        listPriceCents: 1495,
+        packQty: 1,
+        inStockQty: 24,
+      },
+      {
+        vendorId: worldpacVendorId,
+        sku: 'MAHLE-OX388D',
+        partNumber: 'OX 388D',
+        description: 'Mahle Original Cartridge Oil Filter Element',
+        brand: 'Mahle',
+        category: 'FILTERS',
+        unitCostCents: 940,
+        coreCents: 0,
+        listPriceCents: 2150,
+        packQty: 1,
+        inStockQty: 14,
+      },
+      {
+        vendorId: napaVendorId,
+        sku: 'MOB-120764',
+        partNumber: '5W30-EP-QT',
+        description: 'Mobil 1 Extended Performance 5W-30 Full Synthetic Motor Oil (1 Qt)',
+        brand: 'Mobil 1',
+        category: 'FLUIDS',
+        unitCostCents: 645,
+        coreCents: 0,
+        listPriceCents: 1425,
+        packQty: 1,
+        inStockQty: 72,
+      },
+      {
+        vendorId: oreillyVendorId,
+        sku: 'BOSCH-15109',
+        partNumber: '15109',
+        description: 'Bosch Premium Direct-Fit Heated Oxygen Sensor',
+        brand: 'Bosch',
+        category: 'EMISSIONS',
+        unitCostCents: 5800,
+        coreCents: 0,
+        listPriceCents: 12400,
+        packQty: 1,
+        inStockQty: 6,
+      },
+    ];
+
+    for (const item of catalogSpecs) {
+      await client.query(
+        `INSERT INTO vendor_catalog_items (
+           shop_id, vendor_id, sku, part_number, description, brand, category,
+           unit_cost_cents, core_cents, list_price_cents, pack_qty, in_stock_qty
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+         ON CONFLICT (shop_id, vendor_id, sku) DO NOTHING`,
+        [
+          seed.shopAId,
+          item.vendorId,
+          item.sku,
+          item.partNumber,
+          item.description,
+          item.brand,
+          item.category,
+          item.unitCostCents,
+          item.coreCents,
+          item.listPriceCents,
+          item.packQty,
+          item.inStockQty,
+        ],
+      );
+    }
+
     await client.query('COMMIT');
   } catch (err) {
     try {

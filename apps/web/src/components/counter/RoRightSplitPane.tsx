@@ -24,12 +24,14 @@ import {
 import {
   ApiError,
   apiFetch,
+  catalogApi,
   formatCents,
   getMediaBlobUrl,
   manualsApi,
   partsApi,
   type InventoryItemSummary,
   type ShopFsmManual,
+  type UnifiedCatalogItem,
 } from '@/lib/api-client';
 import type {
   NormalizedRoDetail,
@@ -56,7 +58,7 @@ export function RoRightSplitPane({
   onCreateJobFromFinding,
 }: RoRightSplitPaneProps) {
   const [partQuery, setPartQuery] = useState('');
-  const [inventory, setInventory] = useState<InventoryItemSummary[]>([]);
+  const [catalogItems, setCatalogItems] = useState<UnifiedCatalogItem[]>([]);
   const [vendors, setVendors] = useState<Vendor[]>([]);
   const [selectedVendorId, setSelectedVendorId] = useState('');
   const [poFeedback, setPoFeedback] = useState<string | null>(null);
@@ -93,13 +95,52 @@ export function RoRightSplitPane({
     if (activeTab !== 'parts') return;
     let cancelled = false;
     setLoadingParts(true);
+    const trimmedQuery = partQuery.trim();
+
+    const toUnifiedFromInventory = (
+      rows: InventoryItemSummary[],
+    ): UnifiedCatalogItem[] =>
+      rows.map((row) => ({
+        source: 'INVENTORY',
+        id: row.id,
+        vendor_id: null,
+        vendor_name: row.bin_location ? `Bin ${row.bin_location}` : 'Shop Stock',
+        sku: row.sku,
+        part_number: row.sku,
+        description: row.description,
+        brand: row.brand,
+        category: null,
+        unit_cost_cents: row.avg_cost_cents,
+        core_cents: row.default_core_cents,
+        list_price_cents: row.default_retail_cents,
+        matrix_retail_cents: row.default_retail_cents,
+        matrix_tier_label: null,
+        in_stock_qty: row.qty_on_hand,
+        pack_qty: 1,
+      }));
+
+    const loadPartsPromise = trimmedQuery
+      ? catalogApi
+          .searchUnified(trimmedQuery)
+          .then((res) => res.items)
+          .catch(() =>
+            partsApi
+              .listInventory(trimmedQuery)
+              .then((res) => toUnifiedFromInventory(res.items))
+              .catch(() => [] as UnifiedCatalogItem[]),
+          )
+      : partsApi
+          .listInventory()
+          .then((res) => toUnifiedFromInventory(res.items))
+          .catch(() => [] as UnifiedCatalogItem[]);
+
     Promise.all([
-      partsApi.listInventory(partQuery.trim() || undefined).catch(() => ({ items: [] })),
+      loadPartsPromise,
       partsApi.listVendors().catch(() => ({ vendors: [] })),
     ])
-      .then(([invRes, venRes]) => {
+      .then(([items, venRes]) => {
         if (cancelled) return;
-        setInventory(invRes.items);
+        setCatalogItems(items);
         setVendors(venRes.vendors);
         if (!selectedVendorId && venRes.vendors[0]) {
           setSelectedVendorId(venRes.vendors[0].id);
@@ -253,15 +294,16 @@ export function RoRightSplitPane({
     }
   }
 
-  async function handleStagePoLine(item: InventoryItemSummary) {
+  async function handleStagePoLine(item: UnifiedCatalogItem) {
     setPoFeedback(null);
-    if (!selectedVendorId) {
+    const targetVendorId = item.vendor_id || selectedVendorId;
+    if (!targetVendorId) {
       setPoFeedback('Select or configure a vendor to stage a PO.');
       return;
     }
     try {
       const res = await partsApi.createPurchaseOrder({
-        vendor_id: selectedVendorId,
+        vendor_id: targetVendorId,
         ro_id: detail.ro.id,
         lines: [
           {
@@ -269,8 +311,8 @@ export function RoRightSplitPane({
             brand: item.brand,
             description: item.description,
             qty_ordered: 1,
-            unit_cost_cents: item.avg_cost_cents,
-            core_cost_cents: item.default_core_cents,
+            unit_cost_cents: item.unit_cost_cents,
+            core_cost_cents: item.core_cents,
           },
         ],
       });
@@ -280,6 +322,21 @@ export function RoRightSplitPane({
         err instanceof ApiError ? err.message : 'Unable to stage PO line.',
       );
     }
+  }
+
+  function toInventoryPayload(item: UnifiedCatalogItem): InventoryItemSummary {
+    return {
+      id: item.id,
+      sku: item.sku,
+      brand: item.brand,
+      description: item.description,
+      qty_on_hand: item.in_stock_qty ?? 0,
+      qty_reserved: 0,
+      avg_cost_cents: item.unit_cost_cents,
+      default_retail_cents: item.matrix_retail_cents,
+      default_core_cents: item.core_cents,
+      bin_location: item.vendor_name,
+    };
   }
 
   const deepLinks = safetyData?.repair_links ?? detail.repair_links;
@@ -339,7 +396,7 @@ export function RoRightSplitPane({
               <Input
                 value={partQuery}
                 onChange={(e) => setPartQuery(e.target.value)}
-                placeholder="Search local stock SKU, brand, or part name..."
+                placeholder="Search shop stock & vendor catalogs (SKU, brand, part)..."
                 leftAdornment={<Search className="h-4 w-4" aria-hidden="true" />}
                 data-testid="parts-lookup-search"
               />
@@ -368,19 +425,19 @@ export function RoRightSplitPane({
               )}
             </div>
 
-            {loadingParts && inventory.length === 0 ? (
+            {loadingParts && catalogItems.length === 0 ? (
               <div className="text-xs text-[var(--text-muted)] py-4 text-center">
-                Searching shop inventory...
+                Searching shop inventory &amp; vendor catalogs...
               </div>
-            ) : inventory.length === 0 ? (
+            ) : catalogItems.length === 0 ? (
               <div className="text-xs text-[var(--text-muted)] py-4 text-center">
-                No matching stock parts found. Add lines directly in the estimate grid or create a PO in Parts Hub.
+                No matching parts found. Import a vendor catalog CSV in Parts Hub or add lines directly in the estimate grid.
               </div>
             ) : (
               <div className="flex flex-col gap-2">
-                {inventory.map((item) => (
+                {catalogItems.map((item) => (
                   <div
-                    key={item.id}
+                    key={`${item.source}-${item.id}`}
                     className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5 flex flex-col gap-1.5"
                   >
                     <div className="flex items-start justify-between gap-2">
@@ -391,27 +448,39 @@ export function RoRightSplitPane({
                         <div className="text-[11px] text-[var(--text-muted)] flex flex-wrap gap-2 mt-0.5">
                           <span className="mono-code">{item.sku}</span>
                           {item.brand && <span>{item.brand}</span>}
-                          {item.bin_location && <span>Bin: {item.bin_location}</span>}
+                          {item.vendor_name && <span>{item.vendor_name}</span>}
                         </div>
                       </div>
-                      <Badge
-                        variant={item.qty_on_hand > 0 ? 'pass' : 'monitor'}
-                        size="sm"
-                      >
-                        <span className="tabular-nums">
-                          {item.qty_on_hand} on hand
-                        </span>
-                      </Badge>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <Badge
+                          variant={
+                            item.source === 'INVENTORY'
+                              ? (item.in_stock_qty ?? 0) > 0
+                                ? 'pass'
+                                : 'monitor'
+                              : 'accent'
+                          }
+                          size="sm"
+                        >
+                          <span className="tabular-nums">
+                            {item.source === 'INVENTORY'
+                              ? `${item.in_stock_qty ?? 0} on hand`
+                              : item.in_stock_qty !== null
+                                ? `Catalog (${item.in_stock_qty})`
+                                : 'Vendor Catalog'}
+                          </span>
+                        </Badge>
+                      </div>
                     </div>
 
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[var(--border-subtle)]">
                       <span className="tabular-nums text-[11px] text-[var(--text-secondary)]">
-                        Cost {formatCents(item.avg_cost_cents)} → Retail{' '}
+                        Cost {formatCents(item.unit_cost_cents)} &rarr; Matrix{' '}
                         <strong className="text-[var(--text-primary)]">
-                          {formatCents(item.default_retail_cents)}
+                          {formatCents(item.matrix_retail_cents)}
                         </strong>
-                        {item.default_core_cents > 0 &&
-                          ` (+${formatCents(item.default_core_cents)} core)`}
+                        {item.core_cents > 0 &&
+                          ` (+${formatCents(item.core_cents)} core)`}
                       </span>
 
                       <div className="flex items-center gap-1.5">
@@ -428,7 +497,9 @@ export function RoRightSplitPane({
                           variant="primary"
                           size="compact"
                           disabled={!selectedJobId}
-                          onClick={() => void onAddPartToJob(item)}
+                          onClick={() =>
+                            void onAddPartToJob(toInventoryPayload(item))
+                          }
                           leftIcon={<Plus className="h-3 w-3" aria-hidden="true" />}
                         >
                           Add to Job

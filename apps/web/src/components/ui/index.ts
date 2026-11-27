@@ -6,3 +6,4 @@ export * from './Select';
 export * from './ModalSheet';
 export * from './ThemeToggle';
 export * from './AppTopBar';
+export * from './VinBarcodeScannerModal';

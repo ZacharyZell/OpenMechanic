@@ -3,6 +3,8 @@ import type {
   CoreReturn,
   Customer,
   DeepLinkTargetProvider,
+  DispatchPartsEtaSummary,
+  DispatchStage,
   ExternalRepairLink,
   Inspection,
   InspectionItem,
@@ -75,6 +77,8 @@ export interface NormalizedDispatchCard {
   subtotal_cents: number;
   version: number;
   updated_at?: string;
+  dispatch_stage?: DispatchStage | null;
+  parts_eta_summary?: DispatchPartsEtaSummary | null;
 }
 
 export function normalizeDispatchCards(payload: unknown): NormalizedDispatchCard[] {
@@ -123,6 +127,9 @@ export function normalizeDispatchCards(payload: unknown): NormalizedDispatchCard
       ),
       version: Number(r.version ?? 1),
       updated_at: (r.updated_at as string | undefined) ?? undefined,
+      dispatch_stage: (r.dispatch_stage as DispatchStage | null | undefined) ?? null,
+      parts_eta_summary:
+        (r.parts_eta_summary as DispatchPartsEtaSummary | null | undefined) ?? null,
     };
   });
 }

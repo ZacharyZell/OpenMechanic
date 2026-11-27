@@ -2,21 +2,34 @@ import type {
   AuthorizationChannel,
   AuthorizationEvent,
   BatteryHealthStatus,
+  BrandTier,
+  CompanionPartHint,
   ComplianceProfile,
   CoreCustomerStatus,
   CoreReturn,
   CoreVendorStatus,
+  CreateJobIntelPlaybookBody,
+  CreateMarketplaceOrderBody,
+  CreatePartInterchangeBody,
+  CreateSupplierBranchBody,
+  CreateSupplierPartReviewBody,
   Customer,
+  DeliveryMethod,
   DiagnosticTroubleCode,
   DiscountTaxScope,
+  DispatchPartsEtaSummary,
+  DispatchPartsSla,
+  DispatchStage,
   DtcSeverity,
   DtcStatus,
   DtcSystem,
   Inspection,
   InspectionItem,
   InspectionMedia,
+  InterchangeSourceType,
   Invoice,
   Job,
+  JobIntelSourceType,
   JobOptionTier,
   LaborMatrixMode,
   LegacySourceSystem,
@@ -28,6 +41,8 @@ import type {
   Payment,
   PaymentProviderType,
   PoLine,
+  PoSlaStatus,
+  PoSource,
   PortalApprovalDTO,
   PurchaseOrder,
   RepairOrder,
@@ -35,17 +50,20 @@ import type {
   RoRevision,
   RoleCode,
   RoRevisionType,
+  SaeJ2012Classification,
   SparseInspectionItemPatch,
   StateRegLabel,
   TaxCategory,
   TechTimeEntry,
   TenderType,
   TeardownMeta,
+  UpdatePoDeliveryBody,
   Vehicle,
   VehicleDecodeResult,
   VehicleHealthMeasurements,
   VehicleSafetyAlertsResult,
   Vendor,
+  VerifyJobIntelPlaybookBody,
 } from '@openmechanic/contracts';
 
 export const API_BASE = (
@@ -268,6 +286,8 @@ export interface DispatchCard {
   grand_total_cents: number;
   version: number;
   updated_at?: string;
+  dispatch_stage?: DispatchStage;
+  parts_eta_summary?: DispatchPartsEtaSummary | null;
 }
 
 export interface RoFinancialSummary {
@@ -345,6 +365,7 @@ export interface BayQueueItem {
   customer_concern: string | null;
   parts_readiness: 'AT_COUNTER' | 'ORDERED_ETA' | 'BACKORDERED' | 'NONE';
   parts_eta: string | null;
+  parts_eta_summary?: DispatchPartsEtaSummary | null;
   jobs: Array<{
     id: string;
     title: string;
@@ -1591,6 +1612,15 @@ export const partsApi = {
       `/v1/inventory${q ? `?q=${encodeURIComponent(q)}` : ''}`,
     ),
   listVendors: () => apiFetch<{ vendors: Vendor[] }>('/v1/vendors'),
+  getDelivery: (poId: string) =>
+    apiFetch<PoDeliveryStatusResponse>(
+      `/v1/purchase-orders/${encodeURIComponent(poId)}/delivery`,
+    ),
+  updateDelivery: (poId: string, patch: UpdatePoDeliveryBody) =>
+    apiFetch<PoDeliveryStatusResponse>(
+      `/v1/purchase-orders/${encodeURIComponent(poId)}/delivery`,
+      { method: 'PATCH', body: patch },
+    ),
 };
 
 export const bayApi = {
@@ -2206,6 +2236,393 @@ export const backupsApi = {
     }),
 };
 
+export interface MarketplaceScorecardSummary {
+  avg_rating: number | null;
+  review_count: number;
+  on_time_pct: number | null;
+  fitment_accuracy_pct: number | null;
+}
+
+export interface MarketplaceSearchOffer {
+  id: string;
+  source: 'INVENTORY' | 'MARKETPLACE_CATALOG' | 'INTERCHANGE_MATCH';
+  vendor_id: string | null;
+  vendor_name: string | null;
+  supplier_branch_id: string | null;
+  branch_name: string | null;
+  branch_code: string | null;
+  distance_miles: number | null;
+  delivery_radius_miles: number | null;
+  hotshot_eta_minutes: number | null;
+  cutoff_time_local: string | null;
+  promised_eta_at: string | null;
+  cutoff_passed: boolean;
+  delivery_method: DeliveryMethod;
+  sku: string;
+  part_number: string | null;
+  oem_part_number: string | null;
+  brand: string | null;
+  brand_tier: BrandTier | null;
+  description: string;
+  unit_cost_cents: number;
+  core_cents: number;
+  list_price_cents: number | null;
+  sell_price_cents: number;
+  matrix_tier_label?: string | null;
+  in_stock_qty: number | null;
+  pack_qty: number;
+  marketplace_commission_bps: number;
+  estimated_marketplace_fee_cents: number;
+  source_type?: InterchangeSourceType | null;
+  scorecard: MarketplaceScorecardSummary;
+}
+
+export interface MarketplaceSearchResponse {
+  query: string;
+  normalized_code: string;
+  shop_coordinates: { latitude: number | null; longitude: number | null };
+  items: MarketplaceSearchOffer[];
+}
+
+export interface SupplierBranchRecord {
+  id: string;
+  shop_id: string;
+  vendor_id: string;
+  vendor_name?: string;
+  branch_code: string;
+  branch_name: string;
+  address: string | null;
+  city: string | null;
+  state_code: string | null;
+  postal_code: string | null;
+  phone: string | null;
+  latitude: number | null;
+  longitude: number | null;
+  delivery_radius_miles: number;
+  hotshot_eta_minutes: number;
+  cutoff_time_local: string;
+  timezone: string;
+  supports_hotshot: boolean;
+  supports_will_call: boolean;
+  marketplace_commission_bps: number;
+  is_active: boolean;
+}
+
+export interface MarketplaceOrderResponse {
+  purchase_order: PurchaseOrder & {
+    supplier_branch_id?: string | null;
+    delivery_method?: DeliveryMethod;
+    tracking_number?: string | null;
+    promised_eta_at?: string | null;
+    sla_status?: PoSlaStatus;
+    marketplace_commission_bps?: number;
+    estimated_marketplace_fee_cents?: number;
+    po_source?: PoSource;
+  };
+  lines: PoLine[];
+  commission_summary: {
+    parts_subtotal_cents: number;
+    marketplace_commission_bps: number;
+    estimated_marketplace_fee_cents: number;
+  };
+  idempotent_replay: boolean;
+}
+
+export interface PoDeliveryStatusResponse {
+  purchase_order: PurchaseOrder & {
+    supplier_branch_id?: string | null;
+    vendor_name?: string | null;
+    branch_name?: string | null;
+    delivery_method: DeliveryMethod;
+    tracking_number: string | null;
+    ordered_at: string | null;
+    dispatched_at: string | null;
+    delivered_at: string | null;
+    promised_eta_at: string | null;
+    sla_status: PoSlaStatus;
+    effective_sla_status: PoSlaStatus | DispatchPartsSla;
+    late_minutes: number;
+    marketplace_commission_bps: number;
+    estimated_marketplace_fee_cents: number;
+    po_source?: PoSource;
+  };
+  lines: PoLine[];
+}
+
+export interface SupplierScorecardRow {
+  vendor_id: string;
+  vendor_name: string;
+  branches: Array<{
+    id: string;
+    branch_code: string;
+    branch_name: string;
+    city: string | null;
+    hotshot_eta_minutes: number;
+    delivery_radius_miles: number;
+    marketplace_commission_bps: number;
+    cutoff_time_local: string;
+  }>;
+  total_orders: number;
+  delivered_orders: number;
+  on_time_orders: number;
+  late_orders: number;
+  on_time_pct: number | null;
+  avg_delivery_variance_minutes: number | null;
+  review_count: number;
+  avg_rating: number | null;
+  fitment_accuracy_pct: number | null;
+  comeback_rate_pct: number | null;
+  total_parts_spend_cents: number;
+  total_estimated_marketplace_fee_cents: number;
+}
+
+export interface SupplierPartReviewRecord {
+  id: string;
+  shop_id: string;
+  vendor_id: string;
+  vendor_name?: string;
+  supplier_branch_id: string | null;
+  branch_name?: string | null;
+  purchase_order_id: string;
+  po_number?: string;
+  reviewer_user_id: string;
+  reviewer_name?: string;
+  rating: number;
+  fitment_ok: boolean;
+  delivery_on_time: boolean;
+  comeback_flag: boolean;
+  comment: string | null;
+  created_at: string;
+}
+
+export interface JobIntelPlaybookRecord {
+  id: string;
+  shop_id: string;
+  make: string | null;
+  model: string | null;
+  year_from: number | null;
+  year_to: number | null;
+  engine_pattern: string | null;
+  dtc_code: string | null;
+  job_keyword: string;
+  title: string;
+  likely_causes_jsonb: string[];
+  pre_bid_gotchas: string[];
+  companion_parts_jsonb: CompanionPartHint[];
+  tech_steps_jsonb: string[];
+  typical_hours: number | null;
+  source_type: JobIntelSourceType;
+  attribution_text: string | null;
+  verified_count: number;
+  last_verified_at: string | null;
+  created_at: string;
+  updated_at: string;
+  match_score?: number;
+}
+
+export interface JobIntelLaborBenchmark {
+  matched_keyword: string | null;
+  scope: 'YMM' | 'SHOP_WIDE';
+  sample_count: number;
+  confidence: 'NONE' | 'LOW' | 'VERIFIED';
+  actual_p25_hours: number | null;
+  actual_median_hours: number | null;
+  actual_p75_hours: number | null;
+  billed_median_hours: number | null;
+  underbilled_warning: boolean;
+}
+
+export interface JobIntelLookupResponse {
+  vehicle: {
+    year: number | null;
+    make: string | null;
+    model: string | null;
+    engine: string | null;
+  };
+  dtc_classification: SaeJ2012Classification | null;
+  playbooks: JobIntelPlaybookRecord[];
+  historical_labor: JobIntelLaborBenchmark;
+  nhtsa_signals: {
+    degraded: boolean;
+    recalls: Array<{
+      campaignNumber: string;
+      component: string;
+      summary: string;
+      remedy: string | null;
+      parkIt: boolean;
+      parkOutside: boolean;
+    }>;
+    tsbs: Array<{
+      tsbId: string;
+      nhtsaId: string | null;
+      component: string | null;
+      summary: string;
+      issueDate: string | null;
+    }>;
+    complaint_clusters: Array<{
+      component: string;
+      count: number;
+      crash_count: number;
+      fire_count: number;
+      sample_summaries: string[];
+    }>;
+  };
+}
+
+export const marketplaceApi = {
+  search: (params?: {
+    q?: string;
+    oem_part_number?: string;
+    vin?: string;
+    year?: number;
+    make?: string;
+    model?: string;
+    brand_tier?: BrandTier;
+    vendor_id?: string;
+    max_radius_miles?: number;
+    shop_lat?: number;
+    shop_lng?: number;
+    in_stock_only?: boolean;
+    limit?: number;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.q) qs.set('q', params.q);
+    if (params?.oem_part_number)
+      qs.set('oem_part_number', params.oem_part_number);
+    if (params?.vin) qs.set('vin', params.vin);
+    if (params?.year !== undefined) qs.set('year', String(params.year));
+    if (params?.make) qs.set('make', params.make);
+    if (params?.model) qs.set('model', params.model);
+    if (params?.brand_tier) qs.set('brand_tier', params.brand_tier);
+    if (params?.vendor_id) qs.set('vendor_id', params.vendor_id);
+    if (params?.max_radius_miles !== undefined)
+      qs.set('max_radius_miles', String(params.max_radius_miles));
+    if (params?.shop_lat !== undefined)
+      qs.set('shop_lat', String(params.shop_lat));
+    if (params?.shop_lng !== undefined)
+      qs.set('shop_lng', String(params.shop_lng));
+    if (params?.in_stock_only !== undefined)
+      qs.set('in_stock_only', String(params.in_stock_only));
+    if (params?.limit !== undefined) qs.set('limit', String(params.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return apiFetch<MarketplaceSearchResponse>(
+      `/v1/marketplace/search${suffix}`,
+    );
+  },
+  listBranches: (vendorId?: string) =>
+    apiFetch<{ branches: SupplierBranchRecord[] }>(
+      `/v1/marketplace/branches${vendorId ? `?vendor_id=${encodeURIComponent(vendorId)}` : ''}`,
+    ),
+  createBranch: (input: CreateSupplierBranchBody) =>
+    apiFetch<{ branch: SupplierBranchRecord }>('/v1/marketplace/branches', {
+      method: 'POST',
+      body: input,
+    }),
+  createInterchange: (input: CreatePartInterchangeBody) =>
+    apiFetch<{ interchange: Record<string, unknown> }>(
+      '/v1/marketplace/interchange',
+      { method: 'POST', body: input },
+    ),
+  createOrder: (
+    input: CreateMarketplaceOrderBody,
+    idempotencyKey = generateIdempotencyKey(),
+  ) =>
+    apiFetch<MarketplaceOrderResponse>('/v1/marketplace/orders', {
+      method: 'POST',
+      body: input,
+      idempotencyKey,
+    }),
+  getPoDelivery: (poId: string) =>
+    apiFetch<PoDeliveryStatusResponse>(
+      `/v1/purchase-orders/${encodeURIComponent(poId)}/delivery`,
+    ),
+  updatePoDelivery: (poId: string, patch: UpdatePoDeliveryBody) =>
+    apiFetch<PoDeliveryStatusResponse>(
+      `/v1/purchase-orders/${encodeURIComponent(poId)}/delivery`,
+      { method: 'PATCH', body: patch },
+    ),
+  getScorecards: (params?: { window_days?: number; vendor_id?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.window_days !== undefined)
+      qs.set('window_days', String(params.window_days));
+    if (params?.vendor_id) qs.set('vendor_id', params.vendor_id);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return apiFetch<{ window_days: number; scorecards: SupplierScorecardRow[] }>(
+      `/v1/marketplace/suppliers/scorecards${suffix}`,
+    );
+  },
+  listReviews: (params?: {
+    vendor_id?: string;
+    supplier_branch_id?: string;
+    purchase_order_id?: string;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.vendor_id) qs.set('vendor_id', params.vendor_id);
+    if (params?.supplier_branch_id)
+      qs.set('supplier_branch_id', params.supplier_branch_id);
+    if (params?.purchase_order_id)
+      qs.set('purchase_order_id', params.purchase_order_id);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return apiFetch<{ reviews: SupplierPartReviewRecord[] }>(
+      `/v1/marketplace/reviews${suffix}`,
+    );
+  },
+  createReview: (input: CreateSupplierPartReviewBody) =>
+    apiFetch<{ review: SupplierPartReviewRecord }>('/v1/marketplace/reviews', {
+      method: 'POST',
+      body: input,
+    }),
+};
+
+export const jobIntelApi = {
+  lookup: (params?: {
+    year?: number;
+    make?: string;
+    model?: string;
+    engine?: string;
+    dtc?: string;
+    q?: string;
+    ro_id?: string;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.year !== undefined) qs.set('year', String(params.year));
+    if (params?.make) qs.set('make', params.make);
+    if (params?.model) qs.set('model', params.model);
+    if (params?.engine) qs.set('engine', params.engine);
+    if (params?.dtc) qs.set('dtc', params.dtc);
+    if (params?.q) qs.set('q', params.q);
+    if (params?.ro_id) qs.set('ro_id', params.ro_id);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return apiFetch<JobIntelLookupResponse>(`/v1/job-intel/lookup${suffix}`);
+  },
+  listPlaybooks: (params?: {
+    make?: string;
+    dtc?: string;
+    q?: string;
+    source_type?: JobIntelSourceType;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.make) qs.set('make', params.make);
+    if (params?.dtc) qs.set('dtc', params.dtc);
+    if (params?.q) qs.set('q', params.q);
+    if (params?.source_type) qs.set('source_type', params.source_type);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return apiFetch<{ playbooks: JobIntelPlaybookRecord[] }>(
+      `/v1/job-intel/playbooks${suffix}`,
+    );
+  },
+  createPlaybook: (input: CreateJobIntelPlaybookBody) =>
+    apiFetch<{ playbook: JobIntelPlaybookRecord }>('/v1/job-intel/playbooks', {
+      method: 'POST',
+      body: input,
+    }),
+  verifyPlaybook: (id: string, input?: VerifyJobIntelPlaybookBody) =>
+    apiFetch<{ playbook: JobIntelPlaybookRecord }>(
+      `/v1/job-intel/playbooks/${encodeURIComponent(id)}/verify`,
+      { method: 'POST', body: input ?? {} },
+    ),
+};
+
 export const apiClient = {
   auth: authApi,
   intake: intakeApi,
@@ -2233,4 +2650,6 @@ export const apiClient = {
   retention: retentionApi,
   booking: bookingApi,
   backups: backupsApi,
+  marketplace: marketplaceApi,
+  jobIntel: jobIntelApi,
 };

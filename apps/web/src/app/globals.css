@@ -92,6 +92,32 @@
   box-shadow: none;
 }
 
+/* V1.7 Color-Coded Dispatch Status Rails & Surfaces (WCAG 2.2 SC 1.4.1 / 1.4.11) */
+.dispatch-card-tostart {
+  border-left: 4px solid var(--dispatch-tostart-rail);
+  background-color: var(--dispatch-tostart-bg);
+}
+
+.dispatch-card-waitparts {
+  border-left: 4px solid var(--dispatch-waitparts-rail);
+  background-color: var(--dispatch-waitparts-bg);
+}
+
+.dispatch-card-partslate {
+  border-left: 4px solid var(--dispatch-partslate-rail);
+  background-color: var(--dispatch-partslate-bg);
+}
+
+.dispatch-card-inprogress {
+  border-left: 4px solid var(--dispatch-inprogress-rail);
+  background-color: var(--dispatch-inprogress-bg);
+}
+
+.dispatch-card-finished {
+  border-left: 4px solid var(--dispatch-finished-rail);
+  background-color: var(--dispatch-finished-bg);
+}
+
 /* Statutory BAR Estimate & Invoice Print Layout */
 @media print {
   @page {

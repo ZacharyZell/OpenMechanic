@@ -4,6 +4,7 @@ import { z } from 'zod';
 import {
   CoreCustomerStatusSchema,
   CoreVendorStatusSchema,
+  UpdatePoDeliveryBodySchema,
 } from '@openmechanic/contracts';
 import {
   assertTransitionCoreCustomerStatus,
@@ -12,7 +13,11 @@ import {
   assertTransitionRepairOrder,
   calculateCoreReturnCredit,
   calculateInvoiceBalance,
+  calculateMarketplaceFeeCents,
+  calculatePoPartsSubtotalCents,
+  evaluatePoSlaStatus,
   expandCoreUnitsForLine,
+  qtyToMicro,
 } from '@openmechanic/finance';
 import { appendAuditLog, ApiError, requireAuth } from '../auth.js';
 import { runTenantTx, type AppContext } from '../db.js';
@@ -184,16 +189,22 @@ export function registerPartsRoutes(app: FastifyInstance, ctx: AppContext): void
 
     const purchaseOrders = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
       const posRes = await client.query(
-        `SELECT po.*, v.name AS vendor_name, ro.ro_number
+        `SELECT po.*, v.name AS vendor_name, ro.ro_number,
+                sb.branch_name, sb.branch_code
          FROM purchase_orders po
          JOIN vendors v ON v.id = po.vendor_id
+         LEFT JOIN supplier_branches sb ON sb.id = po.supplier_branch_id
          LEFT JOIN repair_orders ro ON ro.id = po.ro_id
          ORDER BY po.created_at DESC
          LIMIT 100`,
       );
       const linesRes = await client.query('SELECT * FROM po_lines ORDER BY id ASC');
       const linesByPo = new Map<string, Array<Record<string, unknown>>>();
+      const backorderedByPo = new Set<string>();
       for (const l of linesRes.rows) {
+        if (l.status === 'BACKORDERED') {
+          backorderedByPo.add(l.po_id as string);
+        }
         const list = linesByPo.get(l.po_id as string) ?? [];
         list.push({
           ...l,
@@ -206,10 +217,23 @@ export function registerPartsRoutes(app: FastifyInstance, ctx: AppContext): void
         linesByPo.set(l.po_id as string, list);
       }
 
-      return posRes.rows.map((po) => ({
-        ...po,
-        lines: linesByPo.get(po.id as string) ?? [],
-      }));
+      const now = new Date();
+      return posRes.rows.map((po) => {
+        const slaEval = evaluatePoSlaStatus({
+          status: po.status as string,
+          promisedEtaAt: po.promised_eta_at ? new Date(po.promised_eta_at as string) : null,
+          deliveredAt: po.delivered_at ? new Date(po.delivered_at as string) : null,
+          hasBackorderedLine: backorderedByPo.has(po.id as string),
+          now,
+        });
+        return {
+          ...po,
+          estimated_marketplace_fee_cents: toSafeNumber(po.estimated_marketplace_fee_cents),
+          effective_sla_status: slaEval.effective,
+          late_minutes: slaEval.lateMinutes,
+          lines: linesByPo.get(po.id as string) ?? [],
+        };
+      });
     });
 
     return reply.send({ purchase_orders: purchaseOrders });
@@ -508,13 +532,25 @@ export function registerPartsRoutes(app: FastifyInstance, ctx: AppContext): void
             );
           }
         } else if (item.outcome === 'DAMAGED_RMA') {
+          const damagedQty = Math.max(0, ordered - totalReceived);
           await client.query(
             `UPDATE po_lines
-             SET qty_returned = qty_returned + $1, status = 'RETURNED'
-             WHERE id = $2`,
-            [(ordered - prevReceived).toFixed(4), line.id],
+             SET qty_received = $1,
+                 qty_returned = qty_returned + $2,
+                 status = $3,
+                 received_at = CASE WHEN $4 THEN COALESCE(received_at, now()) ELSE received_at END,
+                 bin_location = COALESCE($5, bin_location)
+             WHERE id = $6`,
+            [
+              totalReceived.toFixed(4),
+              damagedQty.toFixed(4),
+              totalReceived > 0 ? 'RECEIVED' : 'RETURNED',
+              totalReceived > 0,
+              item.bin_location ?? null,
+              line.id,
+            ],
           );
-          if (po.ro_id) {
+          if (po.ro_id && damagedQty > 0) {
             const rmaRes = await client.query(
               `INSERT INTO warranty_rma_claims (
                  shop_id, original_ro_id, original_po_line_id, vendor_id,
@@ -527,15 +563,15 @@ export function registerPartsRoutes(app: FastifyInstance, ctx: AppContext): void
                 line.id,
                 po.vendor_id,
                 item.rma_number ?? `RMA-${randomUUID().slice(0, 6).toUpperCase()}`,
-                Number(line.unit_cost_cents) * Math.max(1, Math.round(ordered - prevReceived)),
+                Number(line.unit_cost_cents) * Math.max(1, Math.round(damagedQty)),
               ],
             );
             createdRmas.push(rmaRes.rows[0]!);
           }
         }
 
-        // Update stock inventory if not directly tied to an RO line item
-        if (!line.ro_line_item_id && item.qty_received > 0 && item.outcome !== 'DAMAGED_RMA') {
+        // Update stock inventory for good received units if not directly tied to an RO line item
+        if (!line.ro_line_item_id && item.qty_received > 0) {
           await client.query(
             `INSERT INTO inventory_items (
                shop_id, sku, brand, description, bin_location, qty_on_hand, avg_cost_cents
@@ -619,15 +655,66 @@ export function registerPartsRoutes(app: FastifyInstance, ctx: AppContext): void
       const nextPoStatus = allResolved ? 'RECEIVED' : 'PARTIALLY_RECEIVED';
 
       assertTransitionPurchaseOrder(po.status, nextPoStatus);
+
+      const hasBackorderedLine = allLinesRes.rows.some((l) => l.status === 'BACKORDERED');
+      const deliveredAt =
+        po.delivered_at
+          ? new Date(po.delivered_at as string)
+          : nextPoStatus === 'RECEIVED'
+            ? new Date()
+            : null;
+      const promisedEtaAt = po.promised_eta_at ? new Date(po.promised_eta_at as string) : null;
+      const slaEval = evaluatePoSlaStatus({
+        status: nextPoStatus,
+        promisedEtaAt,
+        deliveredAt,
+        hasBackorderedLine,
+      });
+
+      const netPartsSubtotalCents = calculatePoPartsSubtotalCents(
+        allLinesRes.rows.map((l) => {
+          const cancelled = l.status === 'CANCELLED';
+          const netQty =
+            l.status === 'RECEIVED' || l.status === 'RETURNED'
+              ? Math.max(
+                  0,
+                  Math.min(Number(l.qty_received), Number(l.qty_ordered) - Number(l.qty_returned)),
+                )
+              : l.status === 'BACKORDERED'
+                ? 0
+                : Math.max(0, Number(l.qty_ordered) - Number(l.qty_returned));
+          return {
+            qtyMicro: qtyToMicro(netQty),
+            unitCostCents: toBigInt(l.unit_cost_cents),
+            cancelled,
+          };
+        }),
+      );
+      const nextEstimatedFeeCents = calculateMarketplaceFeeCents({
+        partsSubtotalCents: netPartsSubtotalCents,
+        commissionBps: Number(po.marketplace_commission_bps ?? 0),
+        cancelled: false,
+      });
+
       const updatedPo = await client.query(
         `UPDATE purchase_orders
          SET status = $1,
              vendor_invoice_no = COALESCE($2, vendor_invoice_no),
+             delivered_at = COALESCE(delivered_at, $3),
+             sla_status = $4,
+             estimated_marketplace_fee_cents = $5,
              version = version + 1,
              updated_at = now()
-         WHERE id = $3
+         WHERE id = $6
          RETURNING *`,
-        [nextPoStatus, body.vendor_invoice_no ?? null, id],
+        [
+          nextPoStatus,
+          body.vendor_invoice_no ?? null,
+          nextPoStatus === 'RECEIVED' ? (deliveredAt?.toISOString() ?? null) : null,
+          slaEval.stored,
+          nextEstimatedFeeCents.toString(),
+          id,
+        ],
       );
 
       // If PO belongs to an RO in WAITING_PARTS and all POs for that RO are now received, transition RO -> IN_BAY
@@ -663,6 +750,11 @@ export function registerPartsRoutes(app: FastifyInstance, ctx: AppContext): void
       return {
         purchase_order: {
           ...updatedPo.rows[0]!,
+          estimated_marketplace_fee_cents: toSafeNumber(
+            updatedPo.rows[0]!.estimated_marketplace_fee_cents,
+          ),
+          effective_sla_status: slaEval.effective,
+          late_minutes: slaEval.lateMinutes,
           lines: mappedLines,
         },
         lines: mappedLines,
@@ -867,5 +959,226 @@ export function registerPartsRoutes(app: FastifyInstance, ctx: AppContext): void
     });
 
     return reply.send(out);
+  });
+
+  app.get('/v1/purchase-orders/:id/delivery', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+    const { id } = request.params as { id: string };
+
+    const out = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const poRes = await client.query(
+        `SELECT po.*, v.name AS vendor_name, sb.branch_name, sb.branch_code
+         FROM purchase_orders po
+         JOIN vendors v ON v.id = po.vendor_id
+         LEFT JOIN supplier_branches sb ON sb.id = po.supplier_branch_id
+         WHERE po.id = $1`,
+        [id],
+      );
+      const po = poRes.rows[0];
+      if (!po) {
+        throw new ApiError(404, 'PO_NOT_FOUND', 'Purchase order not found');
+      }
+
+      const linesRes = await client.query('SELECT * FROM po_lines WHERE po_id = $1 ORDER BY id ASC', [
+        id,
+      ]);
+      const hasBackordered = linesRes.rows.some((l) => l.status === 'BACKORDERED');
+      const slaEval = evaluatePoSlaStatus({
+        status: po.status as string,
+        promisedEtaAt: po.promised_eta_at ? new Date(po.promised_eta_at as string) : null,
+        deliveredAt: po.delivered_at ? new Date(po.delivered_at as string) : null,
+        hasBackorderedLine: hasBackordered,
+      });
+
+      const lines = linesRes.rows.map((l) => ({
+        ...l,
+        qty_ordered: Number(l.qty_ordered),
+        qty_received: Number(l.qty_received),
+        qty_returned: Number(l.qty_returned),
+        unit_cost_cents: toSafeNumber(l.unit_cost_cents),
+        core_cost_cents: toSafeNumber(l.core_cost_cents),
+      }));
+
+      const purchaseOrder = {
+        ...po,
+        vendor_name: po.vendor_name,
+        branch_name: po.branch_name,
+        branch_code: po.branch_code,
+        effective_sla_status: slaEval.effective,
+        late_minutes: slaEval.lateMinutes,
+        estimated_marketplace_fee_cents: toSafeNumber(po.estimated_marketplace_fee_cents),
+      };
+
+      return { purchaseOrder, lines };
+    });
+
+    return reply.send({
+      purchase_order: out.purchaseOrder,
+      lines: out.lines,
+      delivery: { ...out.purchaseOrder, lines: out.lines },
+    });
+  });
+
+  app.patch('/v1/purchase-orders/:id/delivery', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+    const { id } = request.params as { id: string };
+    const body = UpdatePoDeliveryBodySchema.parse(request.body ?? {});
+
+    const out = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const poRes = await client.query(
+        `SELECT po.*, v.name AS vendor_name, sb.branch_name, sb.branch_code
+         FROM purchase_orders po
+         JOIN vendors v ON v.id = po.vendor_id
+         LEFT JOIN supplier_branches sb ON sb.id = po.supplier_branch_id
+         WHERE po.id = $1 FOR UPDATE OF po`,
+        [id],
+      );
+      const po = poRes.rows[0];
+      if (!po) {
+        throw new ApiError(404, 'PO_NOT_FOUND', 'Purchase order not found');
+      }
+
+      if (body.expected_version !== undefined && po.version !== body.expected_version) {
+        throw new ApiError(409, 'VERSION_CONFLICT', 'Purchase order version mismatch', {
+          current_version: po.version,
+        });
+      }
+
+      const nextPromised =
+        body.promised_eta_at !== undefined
+          ? body.promised_eta_at
+            ? new Date(body.promised_eta_at)
+            : null
+          : po.promised_eta_at
+            ? new Date(po.promised_eta_at as string)
+            : null;
+      const nextDispatched =
+        body.dispatched_at !== undefined
+          ? body.dispatched_at
+            ? new Date(body.dispatched_at)
+            : null
+          : po.dispatched_at
+            ? new Date(po.dispatched_at as string)
+            : null;
+      const nextDelivered =
+        body.delivered_at !== undefined
+          ? body.delivered_at
+            ? new Date(body.delivered_at)
+            : null
+          : po.delivered_at
+            ? new Date(po.delivered_at as string)
+            : null;
+      const orderedAt = po.ordered_at ? new Date(po.ordered_at as string) : null;
+
+      if (orderedAt && nextDispatched && nextDispatched.getTime() < orderedAt.getTime()) {
+        throw new ApiError(
+          400,
+          'INVALID_DELIVERY_TIMELINE',
+          'dispatched_at cannot be earlier than ordered_at',
+        );
+      }
+      if (nextDispatched && nextDelivered && nextDelivered.getTime() < nextDispatched.getTime()) {
+        throw new ApiError(
+          400,
+          'INVALID_DELIVERY_TIMELINE',
+          'delivered_at cannot be earlier than dispatched_at',
+        );
+      }
+
+      const linesRes = await client.query('SELECT * FROM po_lines WHERE po_id = $1 ORDER BY id ASC', [
+        id,
+      ]);
+      const hasBackordered = linesRes.rows.some((l) => l.status === 'BACKORDERED');
+      const slaEval = evaluatePoSlaStatus({
+        status: po.status as string,
+        promisedEtaAt: nextPromised,
+        deliveredAt: nextDelivered,
+        hasBackorderedLine: hasBackordered,
+      });
+
+      const nextSlaStatus =
+        body.delivered_at !== undefined
+          ? slaEval.stored
+          : (body.sla_status ?? slaEval.stored);
+
+      const updRes = await client.query(
+        `UPDATE purchase_orders
+         SET delivery_method = COALESCE($1, delivery_method),
+             tracking_number = CASE WHEN $2::boolean THEN $3 ELSE tracking_number END,
+             promised_eta_at = CASE WHEN $4::boolean THEN $5::timestamptz ELSE promised_eta_at END,
+             dispatched_at = CASE WHEN $6::boolean THEN $7::timestamptz ELSE dispatched_at END,
+             delivered_at = CASE WHEN $8::boolean THEN $9::timestamptz ELSE delivered_at END,
+             sla_status = $10,
+             version = version + 1,
+             updated_at = now()
+         WHERE id = $11
+         RETURNING *`,
+        [
+          body.delivery_method ?? null,
+          body.tracking_number !== undefined,
+          body.tracking_number ?? null,
+          body.promised_eta_at !== undefined,
+          nextPromised ? nextPromised.toISOString() : null,
+          body.dispatched_at !== undefined,
+          nextDispatched ? nextDispatched.toISOString() : null,
+          body.delivered_at !== undefined,
+          nextDelivered ? nextDelivered.toISOString() : null,
+          nextSlaStatus,
+          id,
+        ],
+      );
+
+      await appendAuditLog(client, {
+        shopId: session.shopId,
+        actorUserId: session.userId,
+        actorRole: session.roleCode,
+        entityType: 'purchase_order',
+        entityId: id,
+        action: 'UPDATE_PO_DELIVERY',
+        before: {
+          delivery_method: po.delivery_method,
+          tracking_number: po.tracking_number,
+          sla_status: po.sla_status,
+        },
+        after: {
+          delivery_method: updRes.rows[0]!.delivery_method,
+          tracking_number: updRes.rows[0]!.tracking_number,
+          sla_status: updRes.rows[0]!.sla_status,
+        },
+        ipAddress: request.ip,
+      });
+
+      const lines = linesRes.rows.map((l) => ({
+        ...l,
+        qty_ordered: Number(l.qty_ordered),
+        qty_received: Number(l.qty_received),
+        qty_returned: Number(l.qty_returned),
+        unit_cost_cents: toSafeNumber(l.unit_cost_cents),
+        core_cost_cents: toSafeNumber(l.core_cost_cents),
+      }));
+
+      return {
+        po: {
+          ...updRes.rows[0]!,
+          vendor_name: po.vendor_name,
+          branch_name: po.branch_name,
+          branch_code: po.branch_code,
+          estimated_marketplace_fee_cents: toSafeNumber(
+            updRes.rows[0]!.estimated_marketplace_fee_cents,
+          ),
+          effective_sla_status: slaEval.effective,
+          late_minutes: slaEval.lateMinutes,
+        },
+        lines,
+        roId: po.ro_id as string | null,
+      };
+    });
+
+    ctx.events.publish(session.shopId, 'po.delivery_updated', {
+      poId: id,
+      roId: out.roId,
+    });
+
+    return reply.send({ delivery: out.po, purchase_order: out.po, lines: out.lines });
   });
 }

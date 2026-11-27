@@ -1333,6 +1333,792 @@ export async function seedGenuineMotorsDemoExtras(pool: Pool, seed: SeedResult):
       );
     }
 
+    // -------------------------------------------------------------------------
+    // V1.7 Demo Extras: 4 Supplier Branches, Interchange Codes, Marketplace POs,
+    // Verified Supplier Reviews, 5 Job Intel Playbooks & Historical Time Entries
+    // -------------------------------------------------------------------------
+    await client.query(
+      `UPDATE shops
+       SET latitude = 38.0757,
+           longitude = -122.5326
+       WHERE id = $1`,
+      [seed.shopAId],
+    );
+
+    const branchSpecs = [
+      {
+        vendorId: acdelcoVendorId,
+        code: 'ACD-NOVATO',
+        name: 'ACDelco Bay Area Hub — Novato',
+        address: '450 Ignacio Blvd',
+        city: 'Novato',
+        state: 'CA',
+        postal: '94949',
+        phone: '+14155550310',
+        lat: 38.0812,
+        lng: -122.548,
+        radius: 35,
+        etaMin: 35,
+        cutoff: '16:30:00',
+        bps: 300,
+      },
+      {
+        vendorId: napaVendorId,
+        code: 'NAPA-NOV-01',
+        name: 'NAPA Novato Hub',
+        address: '7420 Redwood Blvd',
+        city: 'Novato',
+        state: 'CA',
+        postal: '94945',
+        phone: '+14155550320',
+        lat: 38.0955,
+        lng: -122.559,
+        radius: 25,
+        etaMin: 30,
+        cutoff: '17:00:00',
+        bps: 250,
+      },
+      {
+        vendorId: oreillyVendorId,
+        code: 'ORL-PET-02',
+        name: "O'Reilly Petaluma DC",
+        address: '1320 N McDowell Blvd',
+        city: 'Petaluma',
+        state: 'CA',
+        postal: '94954',
+        phone: '+17075550330',
+        lat: 38.2324,
+        lng: -122.6367,
+        radius: 30,
+        etaMin: 45,
+        cutoff: '17:00:00',
+        bps: 200,
+      },
+      {
+        vendorId: worldpacVendorId,
+        code: 'WP-SR-04',
+        name: 'Worldpac San Rafael Branch',
+        address: '150 Bellam Blvd',
+        city: 'San Rafael',
+        state: 'CA',
+        postal: '94901',
+        phone: '+14155550340',
+        lat: 37.9735,
+        lng: -122.5311,
+        radius: 40,
+        etaMin: 40,
+        cutoff: '16:00:00',
+        bps: 350,
+      },
+    ];
+
+    const branchByCode = new Map<string, { id: string; vendorId: string; bps: number }>();
+    for (const b of branchSpecs) {
+      await client.query(
+        `INSERT INTO supplier_branches (
+           shop_id, vendor_id, branch_code, branch_name, address, city, state_code, postal_code,
+           phone, latitude, longitude, delivery_radius_miles, hotshot_eta_minutes,
+           cutoff_time_local, timezone, marketplace_commission_bps
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::time, 'America/Los_Angeles', $15)
+         ON CONFLICT (shop_id, vendor_id, branch_code) DO NOTHING`,
+        [
+          seed.shopAId,
+          b.vendorId,
+          b.code,
+          b.name,
+          b.address,
+          b.city,
+          b.state,
+          b.postal,
+          b.phone,
+          b.lat,
+          b.lng,
+          b.radius,
+          b.etaMin,
+          b.cutoff,
+          b.bps,
+        ],
+      );
+      const rowRes = await client.query<{ id: string }>(
+        `SELECT id FROM supplier_branches WHERE shop_id = $1 AND vendor_id = $2 AND branch_code = $3 LIMIT 1`,
+        [seed.shopAId, b.vendorId, b.code],
+      );
+      branchByCode.set(b.code, { id: rowRes.rows[0]!.id, vendorId: b.vendorId, bps: b.bps });
+    }
+
+    const acdelcoBranch = branchByCode.get('ACD-NOVATO')!;
+    const napaBranch = branchByCode.get('NAPA-NOV-01')!;
+    const oreillyBranch = branchByCode.get('ORL-PET-02')!;
+    const worldpacBranch = branchByCode.get('WP-SR-04')!;
+
+    // Link existing catalog items to branches & add OEM + ECONOMY tier items for full 4-tier matrix
+    await client.query(
+      `UPDATE vendor_catalog_items SET supplier_branch_id = $1 WHERE shop_id = $2 AND vendor_id = $3 AND supplier_branch_id IS NULL`,
+      [acdelcoBranch.id, seed.shopAId, acdelcoVendorId],
+    );
+    await client.query(
+      `UPDATE vendor_catalog_items SET supplier_branch_id = $1 WHERE shop_id = $2 AND vendor_id = $3 AND supplier_branch_id IS NULL`,
+      [napaBranch.id, seed.shopAId, napaVendorId],
+    );
+    await client.query(
+      `UPDATE vendor_catalog_items SET supplier_branch_id = $1 WHERE shop_id = $2 AND vendor_id = $3 AND supplier_branch_id IS NULL`,
+      [oreillyBranch.id, seed.shopAId, oreillyVendorId],
+    );
+    await client.query(
+      `UPDATE vendor_catalog_items SET supplier_branch_id = $1 WHERE shop_id = $2 AND vendor_id = $3 AND supplier_branch_id IS NULL`,
+      [worldpacBranch.id, seed.shopAId, worldpacVendorId],
+    );
+
+    const extraCatalogItems = [
+      {
+        vendorId: acdelcoVendorId,
+        branchId: acdelcoBranch.id,
+        sku: 'GM-13514783',
+        partNumber: '13514783',
+        description: 'GM Genuine OEM Front Disc Brake Rotor & Pad Kit',
+        brand: 'GM Genuine',
+        category: 'BRAKES',
+        unitCostCents: 11800,
+        coreCents: 0,
+        listPriceCents: 21500,
+        inStockQty: 6,
+      },
+      {
+        vendorId: napaVendorId,
+        branchId: napaBranch.id,
+        sku: 'NAPA-UP8521',
+        partNumber: 'UP8521',
+        description: 'NAPA Ultra Premium Adaptive Ceramic Front Brake Pad Set',
+        brand: 'NAPA Adaptive',
+        category: 'BRAKES',
+        unitCostCents: 4900,
+        coreCents: 0,
+        listPriceCents: 10900,
+        inStockQty: 9,
+      },
+      {
+        vendorId: oreillyVendorId,
+        branchId: oreillyBranch.id,
+        sku: 'BRK-ECO-1363',
+        partNumber: 'ECO1363',
+        description: 'BrakeBest Select Semi-Metallic Front Pad Set',
+        brand: 'BrakeBest',
+        category: 'BRAKES',
+        unitCostCents: 2650,
+        coreCents: 0,
+        listPriceCents: 5900,
+        inStockQty: 18,
+      },
+      {
+        vendorId: napaVendorId,
+        branchId: napaBranch.id,
+        sku: 'NAPA-BAT-H7',
+        partNumber: 'H7-AGM',
+        description: 'NAPA Legend AGM Group H7 (94R) Automotive Battery',
+        brand: 'NAPA Legend',
+        category: 'ELECTRICAL',
+        unitCostCents: 15800,
+        coreCents: 2200,
+        listPriceCents: 27900,
+        inStockQty: 4,
+      },
+    ];
+
+    for (const item of extraCatalogItems) {
+      await client.query(
+        `INSERT INTO vendor_catalog_items (
+           shop_id, vendor_id, supplier_branch_id, sku, part_number, description, brand, category,
+           unit_cost_cents, core_cents, list_price_cents, pack_qty, in_stock_qty
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 1, $12)
+         ON CONFLICT (shop_id, vendor_id, sku) DO NOTHING`,
+        [
+          seed.shopAId,
+          item.vendorId,
+          item.branchId,
+          item.sku,
+          item.partNumber,
+          item.description,
+          item.brand,
+          item.category,
+          item.unitCostCents,
+          item.coreCents,
+          item.listPriceCents,
+          item.inStockQty,
+        ],
+      );
+    }
+
+    const catLookup = await client.query<{ id: string; sku: string }>(
+      `SELECT id, sku FROM vendor_catalog_items WHERE shop_id = $1`,
+      [seed.shopAId],
+    );
+    const catIdBySku = new Map(catLookup.rows.map((r) => [r.sku, r.id]));
+
+    const interchangeSpecs = [
+      {
+        sku: 'GM-13514783',
+        oem: '13514783',
+        interchange: 'GM-13514783',
+        brand: 'GM Genuine',
+        tier: 'OEM',
+        make: 'CHEVROLET',
+        model: 'SILVERADO',
+        yFrom: 2019,
+        yTo: 2024,
+        confidence: 98,
+      },
+      {
+        sku: 'BOSCH-BC1363',
+        oem: '13514783',
+        interchange: 'BC1363',
+        brand: 'Bosch',
+        tier: 'OE_EQUIVALENT',
+        make: 'HONDA',
+        model: 'ACCORD',
+        yFrom: 2018,
+        yTo: 2022,
+        confidence: 95,
+      },
+      {
+        sku: 'NAPA-UP8521',
+        oem: '13514783',
+        interchange: 'UP8521',
+        brand: 'NAPA Adaptive',
+        tier: 'PREMIUM',
+        make: 'HONDA',
+        model: 'ACCORD',
+        yFrom: 2018,
+        yTo: 2022,
+        confidence: 92,
+      },
+      {
+        sku: 'BRK-ECO-1363',
+        oem: '13514783',
+        interchange: 'ECO1363',
+        brand: 'BrakeBest',
+        tier: 'ECONOMY',
+        make: 'HONDA',
+        model: 'ACCORD',
+        yFrom: 2018,
+        yTo: 2022,
+        confidence: 85,
+      },
+      {
+        sku: 'ACD-PF63E',
+        oem: '12684038',
+        interchange: 'PF63',
+        brand: 'ACDelco',
+        tier: 'OEM',
+        make: 'GMC',
+        model: 'YUKON',
+        yFrom: 2015,
+        yTo: 2023,
+        confidence: 99,
+      },
+      {
+        sku: 'NAPA-BAT-H7',
+        oem: 'H7',
+        interchange: 'H7-AGM',
+        brand: 'NAPA Legend',
+        tier: 'PREMIUM',
+        make: null,
+        model: null,
+        yFrom: null,
+        yTo: null,
+        confidence: 94,
+      },
+    ];
+
+    for (const ic of interchangeSpecs) {
+      const catId = catIdBySku.get(ic.sku) ?? null;
+      await client.query(
+        `INSERT INTO part_interchange_codes (
+           shop_id, vendor_catalog_item_id, oem_part_number, interchange_sku,
+           brand, brand_tier, year_from, year_to, make_norm, model_norm,
+           source_type, confidence_score
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'SHOP_UPLOAD', $11)
+         ON CONFLICT (
+           shop_id,
+           oem_part_norm,
+           interchange_sku_norm,
+           brand_tier,
+           COALESCE(vendor_catalog_item_id, '00000000-0000-0000-0000-000000000000'::uuid)
+         ) DO NOTHING`,
+        [
+          seed.shopAId,
+          catId,
+          ic.oem,
+          ic.interchange,
+          ic.brand,
+          ic.tier,
+          ic.yFrom,
+          ic.yTo,
+          ic.make,
+          ic.model,
+          ic.confidence,
+        ],
+      );
+    }
+
+    // Seed Marketplace POs (1 on-track WAITING_PARTS, 1 late PARTS_LATE, 2 historical RECEIVED w/ reviews)
+    const closedRo8 = seed.shopARoIds[8] ?? seed.fiftyLineRoId;
+    const closedRo17 = seed.shopARoIds[17] ?? seed.fiftyLineRoId;
+    const closedRo26 = seed.shopARoIds[26] ?? seed.fiftyLineRoId;
+    const closedRo35 = seed.shopARoIds[35] ?? seed.fiftyLineRoId;
+
+    const poSpecs = [
+      {
+        idemKey: 'mkt-demo-on-track-1002',
+        poNumber: 'MKT-1002-NAPA',
+        roId: ro1002Id ?? null,
+        vendorId: napaBranch.vendorId,
+        branchId: napaBranch.id,
+        status: 'SUBMITTED',
+        deliveryMethod: 'HOTSHOT_VAN',
+        tracking: 'NAPA-HS-88412',
+        orderedOffset: '-15 minutes',
+        promisedOffset: '+35 minutes',
+        dispatchedOffset: '-10 minutes',
+        deliveredOffset: null as string | null,
+        slaStatus: 'PENDING',
+        bps: napaBranch.bps,
+        feeCents: 245,
+        sku: 'NAPA-UP8521',
+        brand: 'NAPA Adaptive',
+        desc: 'NAPA Ultra Premium Adaptive Ceramic Front Brake Pad Set',
+        qty: '2.0000',
+        qtyRec: '0.0000',
+        cost: 4900,
+        lineStatus: 'OPEN',
+        review: null as null | { rating: number; fitment: boolean; onTime: boolean; comeback: boolean; comment: string },
+      },
+      {
+        idemKey: 'mkt-demo-late-1003',
+        poNumber: 'MKT-1003-ORL',
+        roId: ro1003Id ?? null,
+        vendorId: oreillyBranch.vendorId,
+        branchId: oreillyBranch.id,
+        status: 'SUBMITTED',
+        deliveryMethod: 'COURIER',
+        tracking: 'ORL-VAN-44901',
+        orderedOffset: '-75 minutes',
+        promisedOffset: '-25 minutes',
+        dispatchedOffset: '-50 minutes',
+        deliveredOffset: null as string | null,
+        slaStatus: 'LATE',
+        bps: oreillyBranch.bps,
+        feeCents: 116,
+        sku: 'BOSCH-15109',
+        brand: 'Bosch',
+        desc: 'Bosch Premium Direct-Fit Heated Oxygen Sensor',
+        qty: '1.0000',
+        qtyRec: '0.0000',
+        cost: 5800,
+        lineStatus: 'OPEN',
+        review: null as null | { rating: number; fitment: boolean; onTime: boolean; comeback: boolean; comment: string },
+      },
+      {
+        idemKey: 'mkt-demo-hist-napa',
+        poNumber: 'MKT-1009-HIST1',
+        roId: closedRo8,
+        vendorId: napaBranch.vendorId,
+        branchId: napaBranch.id,
+        status: 'RECEIVED',
+        deliveryMethod: 'HOTSHOT_VAN',
+        tracking: 'NAPA-HS-77101',
+        orderedOffset: '-4 days 1 hour',
+        promisedOffset: '-4 days',
+        dispatchedOffset: '-4 days 30 minutes',
+        deliveredOffset: '-4 days 5 minutes',
+        slaStatus: 'ON_TIME',
+        bps: napaBranch.bps,
+        feeCents: 490,
+        sku: 'NAPA-UP8521',
+        brand: 'NAPA Adaptive',
+        desc: 'NAPA Ultra Premium Adaptive Ceramic Front Brake Pad Set',
+        qty: '4.0000',
+        qtyRec: '4.0000',
+        cost: 4900,
+        lineStatus: 'RECEIVED',
+        review: {
+          rating: 5,
+          fitment: true,
+          onTime: true,
+          comeback: false,
+          comment: 'Driver arrived 5 minutes ahead of ETA with exact GM/Honda pad kit.',
+        },
+      },
+      {
+        idemKey: 'mkt-demo-hist-wp',
+        poNumber: 'MKT-1018-HIST2',
+        roId: closedRo17,
+        vendorId: worldpacBranch.vendorId,
+        branchId: worldpacBranch.id,
+        status: 'RECEIVED',
+        deliveryMethod: 'HOTSHOT_VAN',
+        tracking: 'WP-SR-99210',
+        orderedOffset: '-2 days 1 hour',
+        promisedOffset: '-2 days',
+        dispatchedOffset: '-2 days 30 minutes',
+        deliveredOffset: '-2 days 4 minutes',
+        slaStatus: 'ON_TIME',
+        bps: worldpacBranch.bps,
+        feeCents: 742,
+        sku: 'BREMBO-09A82011',
+        brand: 'Brembo',
+        desc: 'Brembo UV Coated Vented Front Brake Rotor',
+        qty: '3.0000',
+        qtyRec: '3.0000',
+        cost: 6200,
+        lineStatus: 'RECEIVED',
+        review: {
+          rating: 4,
+          fitment: true,
+          onTime: true,
+          comeback: false,
+          comment: 'OEM-grade Brembo coated rotors matched VIN fitment on first delivery.',
+        },
+      },
+    ];
+
+    for (const po of poSpecs) {
+      await client.query(
+        `INSERT INTO purchase_orders (
+           shop_id, po_number, ro_id, vendor_id, supplier_branch_id, idempotency_key,
+           vendor_order_id, status, delivery_method, tracking_number,
+           ordered_at, promised_eta_at, dispatched_at, delivered_at,
+           sla_status, marketplace_commission_bps, estimated_marketplace_fee_cents, po_source
+         ) VALUES (
+           $1, $2, $3, $4, $5, $6,
+           $7, $8, $9, $10,
+           now() + ($11)::interval, now() + ($12)::interval, now() + ($13)::interval,
+           CASE WHEN $14::text IS NULL THEN NULL ELSE now() + ($14)::interval END,
+           $15, $16, $17, 'MARKETPLACE'
+         )
+         ON CONFLICT (shop_id, idempotency_key) DO NOTHING`,
+        [
+          seed.shopAId,
+          po.poNumber,
+          po.roId,
+          po.vendorId,
+          po.branchId,
+          po.idemKey,
+          po.poNumber,
+          po.status,
+          po.deliveryMethod,
+          po.tracking,
+          po.orderedOffset,
+          po.promisedOffset,
+          po.dispatchedOffset,
+          po.deliveredOffset,
+          po.slaStatus,
+          po.bps,
+          po.feeCents,
+        ],
+      );
+
+      const poRow = await client.query<{ id: string }>(
+        `SELECT id FROM purchase_orders WHERE shop_id = $1 AND idempotency_key = $2 LIMIT 1`,
+        [seed.shopAId, po.idemKey],
+      );
+      const poId = poRow.rows[0]!.id;
+
+      const existingLines = await client.query<{ id: string }>(
+        `SELECT id FROM po_lines WHERE shop_id = $1 AND po_id = $2 LIMIT 1`,
+        [seed.shopAId, poId],
+      );
+      if (existingLines.rows.length === 0) {
+        await client.query(
+          `INSERT INTO po_lines (
+             shop_id, po_id, sku, brand, description, qty_ordered, qty_received,
+             unit_cost_cents, core_cost_cents, status, received_at
+           ) VALUES (
+             $1, $2, $3, $4, $5, $6, $7, $8, 0, $9,
+             CASE WHEN $9 = 'RECEIVED' THEN now() - interval '2 days' ELSE NULL END
+           )`,
+          [seed.shopAId, poId, po.sku, po.brand, po.desc, po.qty, po.qtyRec, po.cost, po.lineStatus],
+        );
+      }
+
+      if (po.review) {
+        await client.query(
+          `INSERT INTO supplier_part_reviews (
+             shop_id, vendor_id, supplier_branch_id, purchase_order_id, reviewer_user_id,
+             rating, fitment_ok, delivery_on_time, comeback_flag, comment
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+           ON CONFLICT (shop_id, purchase_order_id) DO NOTHING`,
+          [
+            seed.shopAId,
+            po.vendorId,
+            po.branchId,
+            poId,
+            seed.advisorAId,
+            po.review.rating,
+            po.review.fitment,
+            po.review.onTime,
+            po.review.comeback,
+            po.review.comment,
+          ],
+        );
+      }
+    }
+
+    // Seed 5 Job Intel Playbooks (Honda Accord, GMC Yukon, Toyota 4Runner, P0420, P0171)
+    const playbookSpecs = [
+      {
+        make: 'Honda',
+        model: 'Accord',
+        yearFrom: 2018,
+        yearTo: 2022,
+        engine: '1.5L Turbo I4',
+        dtc: null as string | null,
+        keyword: 'front brake pad rotor service',
+        title: '2018-2022 Honda Accord Front Brake Pad & Rotor Overhaul',
+        causes: [
+          'Worn front ceramic pads (< 3mm) with rotor thickness variation causing pedal pulsation',
+          'Dry or seized lower caliper slide pin bushings causing uneven inner pad taper',
+        ],
+        gotchas: [
+          'Inspect lower caliper slide pin rubber dampening sleeves; replace swollen bushings to prevent drag.',
+          'Use impact driver on JIS rotor retaining screws to avoid stripping before rotor removal.',
+        ],
+        companions: [
+          { sku: 'ACD-17D1363CH', description: 'Front Brake Hardware & Abutment Clip Kit', qty: 1, reason: 'Replace corroded stainless abutment clips' },
+          { sku: null, description: 'High-Temp Silicone Caliper Slide Grease', qty: 1, reason: 'Prevents pin seizure' },
+        ],
+        steps: [
+          'Measure lateral rotor runout after hub wire-brush cleaning (< 0.002 in target).',
+          'Torque caliper bracket bolts and wheel lug nuts to OEM spec with calibrated wrench.',
+          'Perform electronic parking brake / VSA road-test bed-in verification.',
+        ],
+        hours: '1.80',
+        sourceType: 'SHOP_AUTHORED',
+        attribution: null as string | null,
+        verifiedCount: 4,
+      },
+      {
+        make: 'GMC',
+        model: 'Yukon',
+        yearFrom: 2015,
+        yearTo: 2020,
+        engine: '6.2L EcoTec3 V8',
+        dtc: 'P0300',
+        keyword: 'p0300 misfire parasitic battery draw',
+        title: 'GMC Yukon 6.2L P0300 Misfire & Parasitic Draw Checklist',
+        causes: [
+          'Active Fuel Management (AFM/DOD) lifter collapse or sticky VLOM solenoid on bank 1/2',
+          'Carbon-tracked spark plug wires or failing ignition coil under load',
+          'Telematics/BCM wake loop keeping bus awake (> 50 mA sleep draw after 20 min)',
+        ],
+        gotchas: [
+          'Always verify battery state-of-health (> 600 CCA) and voltage-drop test negative ground cable before pulling valve covers.',
+          'Perform relative compression & cylinder misfire counter graph before quoting AFM lifter tear-down.',
+        ],
+        companions: [
+          { sku: 'ACD-41-110', description: 'ACDelco Iridium Spark Plug (Set of 8)', qty: 8, reason: 'Inspect/replace fouled plugs during misfire diag' },
+        ],
+        steps: [
+          'Record cold-start misfire counters on cylinders 1, 4, 6, 7 (AFM cylinders).',
+          'Measure parasitic draw via fuse-voltage-drop chart without waking modules.',
+        ],
+        hours: '1.50',
+        sourceType: 'SHOP_AUTHORED',
+        attribution: null as string | null,
+        verifiedCount: 3,
+      },
+      {
+        make: 'Toyota',
+        model: '4Runner',
+        yearFrom: 2014,
+        yearTo: 2024,
+        engine: '4.0L V6',
+        dtc: null as string | null,
+        keyword: 'front brake pulsation 45k service',
+        title: 'Toyota 4Runner Front Brake Pulsation & 4-Piston Caliper Inspection',
+        causes: [
+          'Thermal hot-spots on front vented rotors from highway descent braking',
+          'Seized inboard caliper piston on 4-piston fixed front caliper',
+        ],
+        gotchas: [
+          'Check all four pistons on fixed front caliper move smoothly before pressing pads; add 0.5h if rust-seized.',
+          'Inspect front wheel bearing play while rotor is off to avoid repeat pulsation comeback.',
+        ],
+        companions: [
+          { sku: 'BREMBO-09A82011', description: 'Coated Front Vented Brake Rotors (Pair)', qty: 2, reason: 'Prevents hub flange rust jacking' },
+        ],
+        steps: [
+          'Verify caliper piston retraction force and dust boot integrity on both sides.',
+          'Clean hub mounting face to bare metal and torque lug nuts in star pattern.',
+        ],
+        hours: '2.00',
+        sourceType: 'SHOP_AUTHORED',
+        attribution: null as string | null,
+        verifiedCount: 2,
+      },
+      {
+        make: null as string | null,
+        model: null as string | null,
+        yearFrom: null as number | null,
+        yearTo: null as number | null,
+        engine: null as string | null,
+        dtc: 'P0420',
+        keyword: 'p0420 catalyst efficiency emissions',
+        title: 'Generic OBD-II P0420 Catalyst Efficiency Pre-Quote Verification',
+        causes: [
+          'Aged catalytic converter oxygen storage capacity degradation',
+          'Upstream exhaust manifold or flex-pipe gasket leak skewing downstream O2 readings',
+          'Sluggish or contaminated upstream air/fuel ratio sensor',
+        ],
+        gotchas: [
+          'NEVER quote a catalytic converter before smoke-testing exhaust flange & verifying upstream A/F response.',
+          'In California (CA BAR), verify CARB Executive Order (EO) part number eligibility before ordering.',
+        ],
+        companions: [
+          { sku: 'BOSCH-15109', description: 'Downstream Heated Oxygen Sensor (Verify Bank 1)', qty: 1, reason: 'Rule out slow O2 switching' },
+        ],
+        steps: [
+          'Graph B1S1 vs B1S2 voltage at 2,500 RPM steady cruise after full warm-up.',
+          'Inspect exhaust gaskets and check for stored P0171/P0300 upstream faults.',
+        ],
+        hours: '1.20',
+        sourceType: 'NHTSA_DERIVED',
+        attribution: 'NHTSA / SAE J2012 Public Diagnostic Baseline',
+        verifiedCount: 5,
+      },
+      {
+        make: null as string | null,
+        model: null as string | null,
+        yearFrom: null as number | null,
+        yearTo: null as number | null,
+        engine: null as string | null,
+        dtc: 'P0171',
+        keyword: 'p0171 system too lean vacuum leak',
+        title: 'Generic OBD-II P0171 System Too Lean Smoke & Fuel Trim Diagnostic',
+        causes: [
+          'Unmetered air leak at cracked rubber intake boot, PCV hose, or intake manifold gasket',
+          'Contaminated MAF sensor wire reading low airflow',
+          'Weak fuel pump pressure or restricted fuel filter under high load',
+        ],
+        gotchas: [
+          'Compare LTFT at idle vs 2,500 RPM: high idle trim that drops at RPM points to vacuum leak; rising trim points to fuel/MAF.',
+          'Always quote intake smoke test + fuel pressure check together (~1.4h diag).',
+        ],
+        companions: [
+          { sku: null, description: 'Intake Air Boot & PCV Breather Hose Inspection', qty: 1, reason: 'Common hairline split underside' },
+        ],
+        steps: [
+          'Record STFT + LTFT at idle and 2,500 RPM.',
+          'Smoke-test intake tract at 1 psi and inspect MAF grams/sec at idle.',
+        ],
+        hours: '1.40',
+        sourceType: 'SHOP_AUTHORED',
+        attribution: null as string | null,
+        verifiedCount: 4,
+      },
+    ];
+
+    for (const pb of playbookSpecs) {
+      const existingPb = await client.query<{ id: string }>(
+        `SELECT id FROM job_intel_playbooks WHERE shop_id = $1 AND title = $2 LIMIT 1`,
+        [seed.shopAId, pb.title],
+      );
+      if (existingPb.rows.length === 0) {
+        await client.query(
+          `INSERT INTO job_intel_playbooks (
+             shop_id, make, model, year_from, year_to, engine_pattern, dtc_code,
+             job_keyword, title, likely_causes_jsonb, pre_bid_gotchas,
+             companion_parts_jsonb, tech_steps_jsonb, typical_hours,
+             source_type, attribution_text, verified_count, last_verified_at,
+             last_verified_by_user_id, created_by_user_id
+           ) VALUES (
+             $1, $2, $3, $4, $5, $6, $7,
+             $8, $9, $10::jsonb, $11::text[],
+             $12::jsonb, $13::jsonb, $14,
+             $15, $16, $17, now(), $18, $18
+           )`,
+          [
+            seed.shopAId,
+            pb.make,
+            pb.model,
+            pb.yearFrom,
+            pb.yearTo,
+            pb.engine,
+            pb.dtc,
+            pb.keyword,
+            pb.title,
+            JSON.stringify(pb.causes),
+            pb.gotchas,
+            JSON.stringify(pb.companions),
+            JSON.stringify(pb.steps),
+            pb.hours,
+            pb.sourceType,
+            pb.attribution,
+            pb.verifiedCount,
+            seed.techAId,
+          ],
+        );
+      }
+    }
+
+    // Seed 4 historical completed jobs + JOB_WORK tech_time_entries for empirical labor time learning
+    const histRos = [
+      { roId: closedRo8, minutes: 118 },
+      { roId: closedRo17, minutes: 126 },
+      { roId: closedRo26, minutes: 134 },
+      { roId: closedRo35, minutes: 142 },
+    ];
+    for (let idx = 0; idx < histRos.length; idx++) {
+      const entry = histRos[idx]!;
+      const existingJob = await client.query<{ id: string }>(
+        `SELECT id FROM jobs WHERE shop_id = $1 AND ro_id = $2 AND title = 'Front Brake Pad & Rotor Service' LIMIT 1`,
+        [seed.shopAId, entry.roId],
+      );
+      let histJobId = existingJob.rows[0]?.id;
+      if (!histJobId) {
+        histJobId = (
+          await client.query<{ id: string }>(
+            `INSERT INTO jobs (
+               shop_id, ro_id, title, tech_user_id, approval_status, work_status, sort_order
+             ) VALUES ($1, $2, 'Front Brake Pad & Rotor Service', $3, 'AUTHORIZED', 'COMPLETED', 2)
+             RETURNING id`,
+            [seed.shopAId, entry.roId, seed.techAId],
+          )
+        ).rows[0]!.id;
+
+        await client.query(
+          `INSERT INTO line_items (
+             shop_id, ro_id, job_id, line_type, part_condition, description,
+             qty, billed_hours, flagged_hours, unit_cost_cents, unit_price_cents,
+             line_subtotal_cents, is_taxable, tax_category, labor_rate_cents, tech_user_id, sort_order
+           ) VALUES (
+             $1, $2, $3, 'REPAIR_LABOR', 'NONE', 'Front Brake Pad & Rotor Service Labor',
+             '1.0000', '1.50', '1.50', 0, 18500,
+             27750, false, 'LABOR', 18500, $4, 1
+           )`,
+          [seed.shopAId, entry.roId, histJobId, seed.techAId],
+        );
+      }
+
+      const existingTime = await client.query<{ id: string }>(
+        `SELECT id FROM tech_time_entries WHERE shop_id = $1 AND job_id = $2 AND entry_kind = 'JOB_WORK' LIMIT 1`,
+        [seed.shopAId, histJobId],
+      );
+      if (existingTime.rows.length === 0) {
+        await client.query(
+          `INSERT INTO tech_time_entries (
+             shop_id, tech_user_id, entry_kind, ro_id, job_id,
+             started_at, ended_at, clocked_minutes, flagged_hours
+           ) VALUES (
+             $1, $2, 'JOB_WORK', $3, $4,
+             now() - make_interval(days => $5::int + 2),
+             now() - make_interval(days => $5::int + 2) + make_interval(mins => $6::int),
+             $6::int, '1.50'
+           )`,
+          [seed.shopAId, seed.techAId, entry.roId, histJobId, idx, entry.minutes],
+        );
+      }
+    }
+
     await client.query('COMMIT');
   } catch (err) {
     try {

@@ -5,3 +5,5 @@ export * from './entities.js';
 export * from './adapters.js';
 export * from './nhtsa.js';
 export * from './portal.js';
+export * from './marketplace.js';
+export * from './job-intel.js';

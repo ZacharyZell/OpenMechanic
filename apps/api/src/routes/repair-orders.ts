@@ -20,6 +20,7 @@ import {
 import {
   assertTransitionRepairOrder,
   assertTransitionRoRevision,
+  evaluatePoSlaStatus,
   validateBarCeilingOverrun,
 } from '@openmechanic/finance';
 import { appendAuditLog, ApiError, requireAuth } from '../auth.js';
@@ -511,10 +512,62 @@ export function registerRepairOrderRoutes(app: FastifyInstance, ctx: AppContext)
          LIMIT 200`,
         params,
       );
-      return res.rows;
+
+      const roIds = res.rows.map((r) => r.id as string);
+      const poRowsByRo = new Map<
+        string,
+        Array<{
+          status: string;
+          promised_eta_at: string | null;
+          delivered_at: string | null;
+          sla_status: string;
+          delivery_method: string | null;
+          vendor_name: string | null;
+          branch_name: string | null;
+          has_backordered_line: boolean;
+        }>
+      >();
+
+      if (roIds.length > 0) {
+        const poRes = await client.query<{
+          ro_id: string;
+          status: string;
+          promised_eta_at: string | null;
+          delivered_at: string | null;
+          sla_status: string;
+          delivery_method: string | null;
+          vendor_name: string | null;
+          branch_name: string | null;
+          has_backordered_line: boolean;
+        }>(
+          `SELECT po.ro_id, po.status, po.promised_eta_at, po.delivered_at,
+                  po.sla_status, po.delivery_method,
+                  v.name AS vendor_name, sb.branch_name,
+                  EXISTS (
+                    SELECT 1 FROM po_lines pl
+                    WHERE pl.po_id = po.id AND pl.status = 'BACKORDERED'
+                  ) AS has_backordered_line
+           FROM purchase_orders po
+           JOIN vendors v ON v.id = po.vendor_id
+           LEFT JOIN supplier_branches sb ON sb.id = po.supplier_branch_id
+           WHERE po.ro_id = ANY($1::uuid[])
+             AND po.status <> 'CANCELLED'
+           ORDER BY po.promised_eta_at ASC NULLS LAST`,
+          [roIds],
+        );
+
+        for (const p of poRes.rows) {
+          const list = poRowsByRo.get(p.ro_id) ?? [];
+          list.push(p);
+          poRowsByRo.set(p.ro_id, list);
+        }
+      }
+
+      return { roRows: res.rows, poRowsByRo };
     });
 
-    const cards = rows.map((r) => {
+    const now = new Date();
+    const cards = rows.roRows.map((r) => {
       const subtotal = toSafeNumber(r.subtotal_cents);
       const customerName =
         (r.company_name as string | null) ||
@@ -522,6 +575,92 @@ export function registerRepairOrderRoutes(app: FastifyInstance, ctx: AppContext)
         'Customer';
       const vehicleLabel =
         [r.year, r.make, r.model].filter(Boolean).join(' ') || 'Vehicle';
+
+      const pos = rows.poRowsByRo.get(r.id as string) ?? [];
+      let openPoCount = 0;
+      let receivedPoCount = 0;
+      let earliestEtaAt: string | null = null;
+      let maxLateMinutes = 0;
+      let primaryVendorName: string | null = null;
+      let primaryBranchName: string | null = null;
+      let deliveryMethod: string | null = null;
+      type DispatchPartsSlaStatus =
+        | 'NONE'
+        | 'DELIVERED'
+        | 'ON_TRACK'
+        | 'DUE_SOON'
+        | 'LATE'
+        | 'BACKORDERED';
+      let worstSla: DispatchPartsSlaStatus = 'NONE';
+
+      const slaRank: Record<DispatchPartsSlaStatus, number> = {
+        NONE: 0,
+        DELIVERED: 1,
+        ON_TRACK: 2,
+        DUE_SOON: 3,
+        LATE: 4,
+        BACKORDERED: 5,
+      };
+
+      for (const po of pos) {
+        const isClosed = po.status === 'RECEIVED' || po.status === 'BILLED';
+        if (isClosed) {
+          receivedPoCount += 1;
+          if (slaRank['DELIVERED'] > slaRank[worstSla]) {
+            worstSla = 'DELIVERED';
+          }
+          continue;
+        }
+
+        openPoCount += 1;
+        if (!primaryVendorName) primaryVendorName = po.vendor_name;
+        if (!primaryBranchName) primaryBranchName = po.branch_name;
+        if (!deliveryMethod) deliveryMethod = po.delivery_method;
+        if (po.promised_eta_at && (!earliestEtaAt || po.promised_eta_at < earliestEtaAt)) {
+          earliestEtaAt = po.promised_eta_at;
+        }
+
+        if (po.has_backordered_line) {
+          worstSla = 'BACKORDERED';
+          continue;
+        }
+
+        const evalRes = evaluatePoSlaStatus({
+          status: po.status,
+          promisedEtaAt: po.promised_eta_at ? new Date(po.promised_eta_at) : null,
+          deliveredAt: po.delivered_at ? new Date(po.delivered_at) : null,
+          hasBackorderedLine: false,
+          now,
+        });
+
+        let candidate: DispatchPartsSlaStatus = 'ON_TRACK';
+        if (evalRes.effective === 'LATE' || evalRes.effective === 'MISSED' || po.sla_status === 'LATE' || po.sla_status === 'MISSED') {
+          candidate = 'LATE';
+          maxLateMinutes = Math.max(maxLateMinutes, evalRes.lateMinutes);
+        } else if (evalRes.effective === 'AT_RISK' || po.sla_status === 'AT_RISK') {
+          candidate = 'DUE_SOON';
+        }
+
+        if (slaRank[candidate] > slaRank[worstSla]) {
+          worstSla = candidate;
+        }
+      }
+
+      const laneStatus = r.lane_status as string;
+      let dispatchStage: 'TO_START' | 'WAITING_PARTS' | 'IN_PROGRESS' | 'FINISHED' = 'TO_START';
+      if (['READY_PICKUP', 'INVOICED', 'CLOSED'].includes(laneStatus)) {
+        dispatchStage = 'FINISHED';
+      } else if (
+        laneStatus === 'WAITING_PARTS' ||
+        (['INTAKE', 'INSPECTION', 'AWAITING_AUTH', 'IN_BAY', 'QC_ROAD_TEST'].includes(laneStatus) &&
+          openPoCount > 0 &&
+          (worstSla === 'LATE' || worstSla === 'BACKORDERED'))
+      ) {
+        dispatchStage = 'WAITING_PARTS';
+      } else if (['IN_BAY', 'QC_ROAD_TEST'].includes(laneStatus)) {
+        dispatchStage = 'IN_PROGRESS';
+      }
+
       return {
         ...r,
         customer_name: customerName,
@@ -529,6 +668,17 @@ export function registerRepairOrderRoutes(app: FastifyInstance, ctx: AppContext)
         promised_ceiling_cents: toSafeNumber(r.promised_ceiling_cents),
         subtotal_cents: subtotal,
         grand_total_cents: subtotal,
+        dispatch_stage: dispatchStage,
+        parts_eta_summary: {
+          open_po_count: openPoCount,
+          received_po_count: receivedPoCount,
+          earliest_eta_at: earliestEtaAt,
+          sla_status: worstSla,
+          late_minutes: maxLateMinutes,
+          primary_vendor_name: primaryVendorName,
+          primary_branch_name: primaryBranchName,
+          delivery_method: deliveryMethod,
+        },
       };
     });
 

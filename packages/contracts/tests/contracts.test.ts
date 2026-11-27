@@ -2,6 +2,9 @@ import { randomBytes } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
   AuthorizedTeardownMetaSchema,
+  CreateJobIntelPlaybookBodySchema,
+  CreateMarketplaceOrderBodySchema,
+  CreateSupplierPartReviewBodySchema,
   ExternalDeepLinkLauncher,
   NhtsaVehicleProvider,
   PortalApprovalDTOSchema,
@@ -11,6 +14,7 @@ import {
   TenantSecretCryptoError,
   buildApprovalCopyPayload,
   buildSmsShareUri,
+  classifySaeJ2012Dtc,
   decryptTenantSecret,
   encryptTenantSecret,
   mergeSparseInspectionItem,
@@ -488,6 +492,70 @@ describe('@openmechanic/contracts', () => {
         vehicleLabel: '2021 Honda Civic',
         approvalUrl: 'https://shop.local/approve/abc123',
       })).toContain('RO%20%231042');
+    });
+  });
+
+  describe('V1.7 Marketplace & Job Intelligence Schemas', () => {
+    it('enforces CC-BY-SA attribution and OEM-DTC make scoping on playbooks', () => {
+      expect(() =>
+        CreateJobIntelPlaybookBodySchema.parse({
+          job_keyword: 'catalyst',
+          title: 'Catalyst check',
+          source_type: 'COMMUNITY_CC_BY_SA',
+        }),
+      ).toThrow();
+
+      expect(() =>
+        CreateJobIntelPlaybookBodySchema.parse({
+          dtc_code: 'P1450',
+          job_keyword: 'evap',
+          title: 'EVAP bleed check',
+          source_type: 'SHOP_AUTHORED',
+        }),
+      ).toThrow();
+
+      const valid = CreateJobIntelPlaybookBodySchema.parse({
+        make: 'Ford',
+        dtc_code: 'p1450',
+        job_keyword: 'evap',
+        title: 'Ford EVAP canister purge fault check',
+        source_type: 'COMMUNITY_CC_BY_SA',
+        attribution_text: 'CC-BY-SA 4.0 OpenGarage Contributors',
+      });
+      expect(valid.dtc_code).toBe('P1450');
+
+      expect(classifySaeJ2012Dtc('p0420')).toEqual({
+        code: 'P0420',
+        system: 'POWERTRAIN',
+        is_generic: true,
+        subsystem_hint: 'Auxiliary Emissions Controls',
+      });
+      expect(classifySaeJ2012Dtc('P1450')?.is_generic).toBe(false);
+    });
+
+    it('validates marketplace order and supplier review contracts', () => {
+      const order = CreateMarketplaceOrderBodySchema.parse({
+        vendor_id: VENDOR_ID,
+        ro_id: RO_ID,
+        lines: [
+          {
+            sku: 'ACD-PF63E',
+            description: 'Oil filter',
+            qty_ordered: 2,
+            unit_cost_cents: 685,
+          },
+        ],
+      });
+      expect(order.delivery_method).toBe('HOTSHOT_VAN');
+
+      const review = CreateSupplierPartReviewBodySchema.parse({
+        purchase_order_id: RO_ID,
+        rating: 5,
+        fitment_ok: true,
+        delivery_on_time: true,
+        comeback_flag: false,
+      });
+      expect(review.rating).toBe(5);
     });
   });
 });

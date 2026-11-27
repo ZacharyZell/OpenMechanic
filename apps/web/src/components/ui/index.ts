@@ -10,3 +10,6 @@ export * from './VinBarcodeScannerModal';
 export * from './QrCodeSvg';
 export * from './VehicleHealthVisualCard';
 export * from './ReportCharts';
+export * from './VehicleStatusBadge';
+export * from './StarRatingBadge';
+export * from './SupplierScorecardPill';

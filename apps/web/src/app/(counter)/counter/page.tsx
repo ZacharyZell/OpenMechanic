@@ -17,8 +17,15 @@ import {
   Table as TableIcon,
   Wrench,
 } from 'lucide-react';
-import type { RoLaneStatus } from '@openmechanic/contracts';
-import { Badge, Button, Card, Input } from '@/components/ui';
+import type { DispatchStage, RoLaneStatus } from '@openmechanic/contracts';
+import {
+  Badge,
+  Button,
+  Card,
+  Input,
+  VehicleStatusBadge,
+  resolveDispatchVisualState,
+} from '@/components/ui';
 import {
   ApiConflictError,
   ApiError,
@@ -58,6 +65,7 @@ export default function DispatchBoardPage() {
   const [movingRoId, setMovingRoId] = useState<string | null>(null);
   const [draggedCardId, setDraggedCardId] = useState<string | null>(null);
   const [dragOverLane, setDragOverLane] = useState<RoLaneStatus | null>(null);
+  const [macroFilter, setMacroFilter] = useState<'ALL' | DispatchStage>('ALL');
 
   const loadDispatch = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
@@ -137,6 +145,37 @@ export default function DispatchBoardPage() {
     selectedTech !== 'ALL' ||
     selectedLaneFilter !== 'ALL';
 
+  const macroCounts = useMemo(() => {
+    const counts = {
+      TO_START: 0,
+      WAITING_PARTS: 0,
+      PARTS_LATE: 0,
+      IN_PROGRESS: 0,
+      FINISHED: 0,
+    };
+    for (const card of cards) {
+      if (
+        !showClosed &&
+        (card.lane_status === 'INVOICED' ||
+          card.lane_status === 'CLOSED' ||
+          card.lane_status === 'VOIDED')
+      ) {
+        continue;
+      }
+      const desc = resolveDispatchVisualState(
+        card.dispatch_stage,
+        card.lane_status,
+        card.parts_eta_summary,
+      );
+      if (desc.stage === 'TO_START') counts.TO_START += 1;
+      if (desc.stage === 'WAITING_PARTS') counts.WAITING_PARTS += 1;
+      if (desc.key === 'PARTS_LATE') counts.PARTS_LATE += 1;
+      if (desc.stage === 'IN_PROGRESS') counts.IN_PROGRESS += 1;
+      if (desc.stage === 'FINISHED') counts.FINISHED += 1;
+    }
+    return counts;
+  }, [cards, showClosed]);
+
   const filteredCards = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return cards.filter((card) => {
@@ -145,6 +184,14 @@ export default function DispatchBoardPage() {
       }
       if (selectedLaneFilter !== 'ALL' && card.lane_status !== selectedLaneFilter) {
         return false;
+      }
+      if (macroFilter !== 'ALL') {
+        const desc = resolveDispatchVisualState(
+          card.dispatch_stage,
+          card.lane_status,
+          card.parts_eta_summary,
+        );
+        if (desc.stage !== macroFilter) return false;
       }
       if (waitersOnly && !card.is_waiter) return false;
       if (selectedTech !== 'ALL' && card.lead_tech_name !== selectedTech) return false;
@@ -166,7 +213,7 @@ export default function DispatchBoardPage() {
       }
       return true;
     });
-  }, [cards, showClosed, selectedLaneFilter, waitersOnly, selectedTech, searchQuery]);
+  }, [cards, showClosed, selectedLaneFilter, macroFilter, waitersOnly, selectedTech, searchQuery]);
 
   const visibleLanes = useMemo(() => {
     if (selectedLaneFilter !== 'ALL') {
@@ -180,6 +227,7 @@ export default function DispatchBoardPage() {
     setWaitersOnly(false);
     setSelectedTech('ALL');
     setSelectedLaneFilter('ALL');
+    setMacroFilter('ALL');
   }
 
   async function handleMoveLane(card: NormalizedDispatchCard, targetLane: RoLaneStatus) {
@@ -324,6 +372,85 @@ export default function DispatchBoardPage() {
         >
           <span>Bay Tablet QR Code</span>
         </Link>
+      </div>
+
+      {/* Z37: WCAG 2.2 4-State Macro-Status Shop Floor Summary Strip */}
+      <div
+        data-testid="dispatch-summary-strip"
+        className="grid grid-cols-2 md:grid-cols-4 gap-2"
+      >
+        {(
+          [
+            {
+              stage: 'TO_START' as const,
+              label: 'To Start',
+              count: macroCounts.TO_START,
+              sub: 'Check-In / Estimating',
+              badgeClass: 'dispatch-card-tostart',
+            },
+            {
+              stage: 'WAITING_PARTS' as const,
+              label: 'Waiting on Parts',
+              count: macroCounts.WAITING_PARTS,
+              sub:
+                macroCounts.PARTS_LATE > 0
+                  ? `${macroCounts.PARTS_LATE} Late / Overdue`
+                  : 'Parts En Route',
+              badgeClass:
+                macroCounts.PARTS_LATE > 0
+                  ? 'dispatch-card-partslate'
+                  : 'dispatch-card-waitparts',
+            },
+            {
+              stage: 'IN_PROGRESS' as const,
+              label: 'In Progress',
+              count: macroCounts.IN_PROGRESS,
+              sub: 'In Bay / Road Test',
+              badgeClass: 'dispatch-card-inprogress',
+            },
+            {
+              stage: 'FINISHED' as const,
+              label: 'Finished',
+              count: macroCounts.FINISHED,
+              sub: 'Ready for Pickup',
+              badgeClass: 'dispatch-card-finished',
+            },
+          ] as const
+        ).map((item) => {
+          const active = macroFilter === item.stage;
+          return (
+            <button
+              key={item.stage}
+              type="button"
+              onClick={() =>
+                setMacroFilter((prev) =>
+                  prev === item.stage ? 'ALL' : item.stage,
+                )
+              }
+              aria-pressed={active}
+              data-testid={`dispatch-filter-${item.stage}`}
+              className={[
+                item.badgeClass,
+                'rounded-lg border px-3 py-2 text-left transition-all cursor-pointer flex items-center justify-between gap-2',
+                active
+                  ? 'ring-2 ring-[var(--accent-solid)] border-[var(--accent-solid)]'
+                  : 'border-[var(--border-subtle)] hover:border-[var(--border-strong)]',
+              ].join(' ')}
+            >
+              <div className="min-w-0">
+                <div className="text-xs font-bold text-[var(--text-primary)] truncate">
+                  {item.label}
+                </div>
+                <div className="text-[11px] font-medium text-[var(--text-secondary)] truncate">
+                  {item.sub}
+                </div>
+              </div>
+              <span className="tabular-nums text-lg font-black text-[var(--text-primary)] shrink-0">
+                {item.count}
+              </span>
+            </button>
+          );
+        })}
       </div>
 
       {/* Filter Strip */}
@@ -589,6 +716,12 @@ export default function DispatchBoardPage() {
                     laneCards.map((card) => {
                       const isMoving = movingRoId === card.id;
                       const isDragging = draggedCardId === card.id;
+                      const visual = resolveDispatchVisualState(
+                        card.dispatch_stage,
+                        card.lane_status,
+                        card.parts_eta_summary,
+                      );
+                      const etaSummary = card.parts_eta_summary;
                       return (
                         <article
                           key={card.id}
@@ -604,11 +737,33 @@ export default function DispatchBoardPage() {
                           }}
                           data-testid={`dispatch-card-${card.id}`}
                           className={[
-                            'rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5 flex flex-col gap-1.5 hover:border-[var(--accent-primary)] transition-colors cursor-grab active:cursor-grabbing',
+                            visual.cardClass,
+                            'rounded-lg border p-2.5 flex flex-col gap-1.5 hover:border-[var(--accent-primary)] transition-colors cursor-grab active:cursor-grabbing',
+                            visual.key === 'PARTS_LATE'
+                              ? 'border-2 border-[var(--urgent-solid)]'
+                              : 'border-[var(--border-subtle)]',
                             isDragging ? 'opacity-60 border-[var(--accent-solid)]' : '',
                           ].join(' ')}
                         >
                           <div data-testid={`ro-card-${card.ro_number}`} className="flex flex-col gap-1.5">
+                          {/* Status Rail Pill + Parts ETA */}
+                          <div className="flex items-center justify-between gap-1 flex-wrap">
+                            <VehicleStatusBadge
+                              stage={card.dispatch_stage}
+                              laneStatus={card.lane_status}
+                              partsEtaSummary={etaSummary}
+                            />
+                            {(etaSummary && etaSummary.open_po_count > 0) && (
+                              <span
+                                data-testid={`dispatch-parts-eta-${card.id}`}
+                                className="text-[10px] font-semibold text-[var(--text-secondary)] truncate max-w-full"
+                              >
+                                {etaSummary.primary_branch_name ??
+                                  etaSummary.primary_vendor_name ??
+                                  `${etaSummary.open_po_count} PO`}
+                              </span>
+                            )}
+                          </div>
                           {/* Point 1: RO # + Key Tag + Waiter */}
                           <div className="flex items-center justify-between gap-1.5 flex-wrap">
                             <Link
@@ -725,6 +880,7 @@ export default function DispatchBoardPage() {
             <thead>
               <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface-alt)] text-[var(--text-secondary)]">
                 <th className="py-2 px-3 font-semibold">RO #</th>
+                <th className="py-2 px-3 font-semibold">Status</th>
                 <th className="py-2 px-3 font-semibold">Vehicle</th>
                 <th className="py-2 px-3 font-semibold">Customer</th>
                 <th className="py-2 px-3 font-semibold">Tags / Bay</th>
@@ -734,10 +890,17 @@ export default function DispatchBoardPage() {
               </tr>
             </thead>
             <tbody>
-              {filteredCards.map((card) => (
+              {filteredCards.map((card) => {
+                const visual = resolveDispatchVisualState(
+                  card.dispatch_stage,
+                  card.lane_status,
+                  card.parts_eta_summary,
+                );
+                return (
                 <tr
                   key={card.id}
-                  className="border-b border-[var(--border-subtle)] hover:bg-[var(--bg-surface-alt)] h-[36px]"
+                  data-testid={`dispatch-table-row-${card.id}`}
+                  className={`${visual.cardClass} border-b border-[var(--border-subtle)] hover:bg-[var(--bg-surface-alt)] h-[38px]`}
                 >
                   <td className="py-1.5 px-3">
                     <Link
@@ -746,6 +909,13 @@ export default function DispatchBoardPage() {
                     >
                       #{card.ro_number}
                     </Link>
+                  </td>
+                  <td className="py-1.5 px-3">
+                    <VehicleStatusBadge
+                      stage={card.dispatch_stage}
+                      laneStatus={card.lane_status}
+                      partsEtaSummary={card.parts_eta_summary}
+                    />
                   </td>
                   <td className="py-1.5 px-3 font-semibold text-[var(--text-primary)]">
                     <Link href={`/counter/ro/${card.id}`} className="hover:underline">
@@ -798,7 +968,8 @@ export default function DispatchBoardPage() {
                     {formatCents(card.subtotal_cents)}
                   </td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         </Card>

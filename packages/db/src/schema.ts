@@ -3,11 +3,14 @@ import {
   boolean,
   customType,
   date,
+  doublePrecision,
   integer,
   jsonb,
   numeric,
   pgTable,
+  smallint,
   text,
+  time,
   timestamp,
   uuid,
   varchar,
@@ -64,6 +67,8 @@ export const shops = pgTable('shops', {
   logoStorageKey: text('logo_storage_key'),
   logoMimeType: text('logo_mime_type'),
   logoUpdatedAt: timestamp('logo_updated_at', { withTimezone: true }),
+  latitude: doublePrecision('latitude'),
+  longitude: doublePrecision('longitude'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
@@ -528,6 +533,18 @@ export const purchaseOrders = pgTable('purchase_orders', {
   status: text('status').notNull().default('DRAFT'),
   expectedAt: timestamp('expected_at', { withTimezone: true }),
   orderedAt: timestamp('ordered_at', { withTimezone: true }),
+  supplierBranchId: uuid('supplier_branch_id'),
+  deliveryMethod: text('delivery_method').notNull().default('HOTSHOT_VAN'),
+  trackingNumber: text('tracking_number'),
+  promisedEtaAt: timestamp('promised_eta_at', { withTimezone: true }),
+  dispatchedAt: timestamp('dispatched_at', { withTimezone: true }),
+  deliveredAt: timestamp('delivered_at', { withTimezone: true }),
+  slaStatus: text('sla_status').notNull().default('PENDING'),
+  marketplaceCommissionBps: integer('marketplace_commission_bps').notNull().default(0),
+  estimatedMarketplaceFeeCents: bigint('estimated_marketplace_fee_cents', { mode: 'bigint' })
+    .notNull()
+    .default(0n),
+  poSource: text('po_source').notNull().default('MANUAL'),
   version: integer('version').notNull().default(1),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
@@ -938,6 +955,7 @@ export const vendorCatalogItems = pgTable('vendor_catalog_items', {
   listPriceCents: bigint('list_price_cents', { mode: 'bigint' }),
   packQty: integer('pack_qty').notNull().default(1),
   inStockQty: integer('in_stock_qty'),
+  supplierBranchId: uuid('supplier_branch_id'),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
@@ -1031,6 +1049,112 @@ export const inspectionDtcs = pgTable('inspection_dtcs', {
   freezeFrameNote: text('freeze_frame_note'),
   scanToolSource: text('scan_tool_source'),
   linkedJobId: uuid('linked_job_id').references(() => jobs.id),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+// ============================================================================
+// 15. Parts Marketplace, Interchange, Reviews & Job Intel Playbooks (V1.7)
+// ============================================================================
+
+export const supplierBranches = pgTable('supplier_branches', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id),
+  vendorId: uuid('vendor_id')
+    .notNull()
+    .references(() => vendors.id),
+  branchCode: text('branch_code').notNull(),
+  branchName: text('branch_name').notNull(),
+  address: text('address'),
+  city: text('city'),
+  stateCode: text('state_code'),
+  postalCode: text('postal_code'),
+  phone: text('phone'),
+  latitude: doublePrecision('latitude'),
+  longitude: doublePrecision('longitude'),
+  deliveryRadiusMiles: integer('delivery_radius_miles').notNull().default(25),
+  hotshotEtaMinutes: integer('hotshot_eta_minutes').notNull().default(45),
+  cutoffTimeLocal: time('cutoff_time_local').notNull().default('16:30:00'),
+  timezone: text('timezone').notNull().default('America/Los_Angeles'),
+  supportsHotshot: boolean('supports_hotshot').notNull().default(true),
+  supportsWillCall: boolean('supports_will_call').notNull().default(true),
+  marketplaceCommissionBps: integer('marketplace_commission_bps').notNull().default(0),
+  isActive: boolean('is_active').notNull().default(true),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const partInterchangeCodes = pgTable('part_interchange_codes', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id),
+  vendorCatalogItemId: uuid('vendor_catalog_item_id').references(() => vendorCatalogItems.id),
+  oemPartNumber: text('oem_part_number').notNull(),
+  oemPartNorm: text('oem_part_norm'),
+  interchangeSku: text('interchange_sku').notNull(),
+  interchangeSkuNorm: text('interchange_sku_norm'),
+  brand: text('brand'),
+  brandTier: text('brand_tier').notNull(),
+  yearFrom: smallint('year_from'),
+  yearTo: smallint('year_to'),
+  makeNorm: text('make_norm'),
+  modelNorm: text('model_norm'),
+  engineSpec: text('engine_spec'),
+  sourceType: text('source_type').notNull().default('SHOP_UPLOAD'),
+  confidenceScore: smallint('confidence_score').notNull().default(80),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const supplierPartReviews = pgTable('supplier_part_reviews', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id),
+  vendorId: uuid('vendor_id')
+    .notNull()
+    .references(() => vendors.id),
+  supplierBranchId: uuid('supplier_branch_id').references(() => supplierBranches.id),
+  purchaseOrderId: uuid('purchase_order_id')
+    .notNull()
+    .references(() => purchaseOrders.id),
+  reviewerUserId: uuid('reviewer_user_id')
+    .notNull()
+    .references(() => users.id),
+  rating: smallint('rating').notNull(),
+  fitmentOk: boolean('fitment_ok').notNull().default(true),
+  deliveryOnTime: boolean('delivery_on_time').notNull().default(true),
+  comebackFlag: boolean('comeback_flag').notNull().default(false),
+  comment: text('comment'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const jobIntelPlaybooks = pgTable('job_intel_playbooks', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id),
+  make: text('make'),
+  model: text('model'),
+  yearFrom: smallint('year_from'),
+  yearTo: smallint('year_to'),
+  enginePattern: text('engine_pattern'),
+  dtcCode: text('dtc_code'),
+  jobKeyword: text('job_keyword').notNull(),
+  title: text('title').notNull(),
+  likelyCausesJsonb: jsonb('likely_causes_jsonb').notNull().default([]),
+  preBidGotchas: text('pre_bid_gotchas').array().notNull().default([]),
+  companionPartsJsonb: jsonb('companion_parts_jsonb').notNull().default([]),
+  techStepsJsonb: jsonb('tech_steps_jsonb').notNull().default([]),
+  typicalHours: numeric('typical_hours', { precision: 6, scale: 2 }),
+  sourceType: text('source_type').notNull(),
+  attributionText: text('attribution_text'),
+  verifiedCount: integer('verified_count').notNull().default(0),
+  lastVerifiedAt: timestamp('last_verified_at', { withTimezone: true }),
+  lastVerifiedByUserId: uuid('last_verified_by_user_id').references(() => users.id),
+  createdByUserId: uuid('created_by_user_id').references(() => users.id),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });

@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  Award,
   CheckCircle2,
   ClipboardCheck,
   FileSpreadsheet,
@@ -12,13 +13,18 @@ import {
   Search,
   Send,
   ShoppingCart,
+  Star,
+  Store,
   Truck,
   Upload,
 } from 'lucide-react';
 import type {
   CoreReturn,
   CoreVendorStatus,
+  DeliveryMethod,
   PoLine,
+  PoSource,
+  PoSlaStatus,
   PurchaseOrder,
   Vendor,
 } from '@openmechanic/contracts';
@@ -29,20 +35,47 @@ import {
   CardHeader,
   CardTitle,
   Input,
+  ModalSheet,
   Select,
+  StarRatingBadge,
+  SupplierScorecardPill,
 } from '@/components/ui';
 import {
   ApiError,
   catalogApi,
   formatCents,
   generateIdempotencyKey,
+  marketplaceApi,
   partsApi,
   type InventoryItemSummary,
+  type SupplierPartReviewRecord,
+  type SupplierScorecardRow,
   type UnifiedCatalogItem,
   type VendorCatalogImportResult,
 } from '@/lib/api-client';
+import { MarketplacePartsTab } from '@/components/counter/MarketplacePartsTab';
 
-type HubTab = 'to_order' | 'open_pos' | 'receiving' | 'cores' | 'catalogs';
+type HubTab =
+  | 'to_order'
+  | 'open_pos'
+  | 'receiving'
+  | 'cores'
+  | 'catalogs'
+  | 'marketplace'
+  | 'scorecards';
+
+type ExtendedPurchaseOrder = PurchaseOrder & {
+  lines?: PoLine[];
+  vendor_name?: string;
+  branch_name?: string | null;
+  delivery_method?: DeliveryMethod;
+  tracking_number?: string | null;
+  promised_eta_at?: string | null;
+  sla_status?: PoSlaStatus;
+  estimated_marketplace_fee_cents?: number;
+  marketplace_commission_bps?: number;
+  po_source?: PoSource;
+};
 
 interface StagedPoLine {
   tempId: string;
@@ -66,9 +99,9 @@ export default function PartsHubPage() {
   const [inventory, setInventory] = useState<InventoryItemSummary[]>([]);
   const [invSearch, setInvSearch] = useState('');
   const [vendors, setVendors] = useState<Vendor[]>([]);
-  const [purchaseOrders, setPurchaseOrders] = useState<
-    Array<PurchaseOrder & { lines?: PoLine[] }>
-  >([]);
+  const [purchaseOrders, setPurchaseOrders] = useState<ExtendedPurchaseOrder[]>(
+    [],
+  );
   const [coreReturns, setCoreReturns] = useState<CoreReturn[]>([]);
   const [coreFilter, setCoreFilter] = useState<CoreVendorStatus | 'ALL'>('ALL');
 
@@ -103,18 +136,44 @@ export default function PartsHubPage() {
   const [catalogResults, setCatalogResults] = useState<UnifiedCatalogItem[]>([]);
   const [catalogSearching, setCatalogSearching] = useState(false);
 
+  // V1.7 Marketplace Scorecards, PO Delivery SLA & Verified Reviews
+  const [scorecards, setScorecards] = useState<SupplierScorecardRow[]>([]);
+  const [reviews, setReviews] = useState<SupplierPartReviewRecord[]>([]);
+  const [deliveryModalPo, setDeliveryModalPo] =
+    useState<ExtendedPurchaseOrder | null>(null);
+  const [deliveryTracking, setDeliveryTracking] = useState('');
+  const [deliveryMethodDraft, setDeliveryMethodDraft] =
+    useState<DeliveryMethod>('HOTSHOT_VAN');
+  const [deliveryMarkDispatched, setDeliveryMarkDispatched] = useState(true);
+  const [deliveryMarkDelivered, setDeliveryMarkDelivered] = useState(false);
+  const [reviewModalPo, setReviewModalPo] =
+    useState<ExtendedPurchaseOrder | null>(null);
+  const [reviewRating, setReviewRating] = useState('5');
+  const [reviewFitmentOk, setReviewFitmentOk] = useState(true);
+  const [reviewOnTime, setReviewOnTime] = useState(true);
+  const [reviewComeback, setReviewComeback] = useState(false);
+  const [reviewComment, setReviewComment] = useState('');
+
   const loadAll = useCallback(async () => {
     setLoading(true);
     setErrorMsg(null);
     try {
-      const [invRes, venRes, poRes, coreRes] = await Promise.all([
+      const [invRes, venRes, poRes, coreRes, scRes, revRes] = await Promise.all([
         partsApi.listInventory(invSearch.trim() || undefined),
         partsApi.listVendors(),
         partsApi.listPurchaseOrders(),
         partsApi.listCoreReturns(
           coreFilter === 'ALL' ? undefined : coreFilter,
         ),
+        marketplaceApi
+          .getScorecards({ window_days: 90 })
+          .catch(() => ({ window_days: 90, scorecards: [] as SupplierScorecardRow[] })),
+        marketplaceApi
+          .listReviews()
+          .catch(() => ({ reviews: [] as SupplierPartReviewRecord[] })),
       ]);
+      setScorecards(scRes.scorecards ?? []);
+      setReviews(revRes.reviews ?? []);
       setInventory(invRes.items);
       setVendors(venRes.vendors);
       if (!selectedVendorId && venRes.vendors[0]) {
@@ -351,6 +410,63 @@ export default function PartsHubPage() {
     setActiveTab('to_order');
   }
 
+  async function handleSaveDeliveryUpdate(e: React.FormEvent) {
+    e.preventDefault();
+    if (!deliveryModalPo) return;
+    setBusy(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      await marketplaceApi.updatePoDelivery(deliveryModalPo.id, {
+        delivery_method: deliveryMethodDraft,
+        tracking_number: deliveryTracking.trim() || null,
+        dispatched_at: deliveryMarkDispatched
+          ? new Date().toISOString()
+          : undefined,
+        delivered_at: deliveryMarkDelivered
+          ? new Date().toISOString()
+          : undefined,
+      });
+      setSuccessMsg(`Updated delivery tracking & SLA for PO #${deliveryModalPo.po_number}.`);
+      setDeliveryModalPo(null);
+      await loadAll();
+    } catch (err) {
+      setErrorMsg(
+        err instanceof ApiError ? err.message : 'Failed to update PO delivery.',
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSubmitVerifiedReview(e: React.FormEvent) {
+    e.preventDefault();
+    if (!reviewModalPo) return;
+    setBusy(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      await marketplaceApi.createReview({
+        purchase_order_id: reviewModalPo.id,
+        rating: Math.min(5, Math.max(1, Number.parseInt(reviewRating, 10) || 5)),
+        fitment_ok: reviewFitmentOk,
+        delivery_on_time: reviewOnTime,
+        comeback_flag: reviewComeback,
+        comment: reviewComment.trim() || null,
+      });
+      setSuccessMsg(`Recorded verified PO review for PO #${reviewModalPo.po_number}.`);
+      setReviewModalPo(null);
+      setReviewComment('');
+      await loadAll();
+    } catch (err) {
+      setErrorMsg(
+        err instanceof ApiError ? err.message : 'Unable to submit verified PO review.',
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleSubmitExistingPo(po: PurchaseOrder) {
     setBusy(true);
     setErrorMsg(null);
@@ -472,6 +588,16 @@ export default function PartsHubPage() {
             key: 'catalogs' as const,
             label: 'Catalogs',
             Icon: FileSpreadsheet,
+          },
+          {
+            key: 'marketplace' as const,
+            label: 'Marketplace',
+            Icon: Store,
+          },
+          {
+            key: 'scorecards' as const,
+            label: `Supplier Scorecards (${scorecards.length})`,
+            Icon: Award,
           },
         ].map(({ key, label, Icon }) => {
           const active = activeTab === key;
@@ -718,51 +844,102 @@ export default function PartsHubPage() {
             <thead>
               <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface-alt)] text-[var(--text-secondary)]">
                 <th className="py-2 px-3">PO #</th>
-                <th className="py-2 px-3">Status</th>
-                <th className="py-2 px-3">Lines</th>
-                <th className="py-2 px-3">Ordered At</th>
+                <th className="py-2 px-3">Status &amp; SLA</th>
+                <th className="py-2 px-3">Branch / Delivery</th>
+                <th className="py-2 px-3">Lines &amp; Est. Fee</th>
+                <th className="py-2 px-3">Ordered / ETA</th>
                 <th className="py-2 px-3 text-right">Actions</th>
               </tr>
             </thead>
             <tbody>
               {purchaseOrders.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="py-6 text-center text-[var(--text-muted)]">
+                  <td colSpan={6} className="py-6 text-center text-[var(--text-muted)]">
                     No purchase orders yet. Create one in &ldquo;To Order&rdquo;.
                   </td>
                 </tr>
               ) : (
-                purchaseOrders.map((po) => (
+                purchaseOrders.map((po) => {
+                  const canReview =
+                    po.status === 'PARTIALLY_RECEIVED' ||
+                    po.status === 'RECEIVED' ||
+                    po.status === 'BILLED';
+                  return (
                   <tr
                     key={po.id}
-                    className="border-b border-[var(--border-subtle)] h-[40px]"
+                    data-testid={`open-po-row-${po.id}`}
+                    className="border-b border-[var(--border-subtle)] h-[44px]"
                   >
                     <td className="py-2 px-3 mono-code font-bold">
-                      {po.po_number}
+                      <div>{po.po_number}</div>
+                      {po.po_source === 'MARKETPLACE' && (
+                        <Badge variant="accent" size="sm">
+                          Marketplace
+                        </Badge>
+                      )}
                     </td>
                     <td className="py-2 px-3">
-                      <Badge
-                        variant={
-                          po.status === 'RECEIVED' || po.status === 'BILLED'
-                            ? 'pass'
-                            : po.status === 'DRAFT'
-                              ? 'neutral'
-                              : 'monitor'
-                        }
-                      >
-                        {po.status}
-                      </Badge>
+                      <div className="flex flex-wrap items-center gap-1">
+                        <Badge
+                          variant={
+                            po.status === 'RECEIVED' || po.status === 'BILLED'
+                              ? 'pass'
+                              : po.status === 'DRAFT'
+                                ? 'neutral'
+                                : 'monitor'
+                          }
+                        >
+                          {po.status}
+                        </Badge>
+                        {po.sla_status && po.sla_status !== 'PENDING' && (
+                          <Badge
+                            variant={
+                              po.sla_status === 'ON_TIME'
+                                ? 'pass'
+                                : po.sla_status === 'LATE' ||
+                                    po.sla_status === 'MISSED'
+                                  ? 'urgent'
+                                  : 'monitor'
+                            }
+                            size="sm"
+                          >
+                            SLA: {po.sla_status}
+                          </Badge>
+                        )}
+                      </div>
+                    </td>
+                    <td className="py-2 px-3 text-[var(--text-secondary)]">
+                      <div className="font-semibold text-[var(--text-primary)]">
+                        {po.branch_name ?? po.vendor_name ?? 'Vendor PO'}
+                      </div>
+                      <div className="text-[11px] mono-code">
+                        {po.delivery_method ?? 'HOTSHOT'}
+                        {po.tracking_number ? ` · #${po.tracking_number}` : ''}
+                      </div>
                     </td>
                     <td className="py-2 px-3 tabular-nums">
-                      {po.lines?.length ?? 0} line(s)
+                      <div>{po.lines?.length ?? 0} line(s)</div>
+                      {typeof po.estimated_marketplace_fee_cents === 'number' &&
+                        po.estimated_marketplace_fee_cents > 0 && (
+                          <div className="text-[11px] text-[var(--text-muted)]">
+                            Fee: {formatCents(po.estimated_marketplace_fee_cents)}
+                          </div>
+                        )}
                     </td>
-                    <td className="py-2 px-3 text-[var(--text-muted)]">
-                      {po.ordered_at
-                        ? new Date(po.ordered_at).toLocaleString()
-                        : 'Draft'}
+                    <td className="py-2 px-3 text-[var(--text-muted)] tabular-nums">
+                      <div>
+                        {po.ordered_at
+                          ? new Date(po.ordered_at).toLocaleString()
+                          : 'Draft'}
+                      </div>
+                      {po.promised_eta_at && (
+                        <div className="text-[11px]">
+                          ETA {new Date(po.promised_eta_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}
+                        </div>
+                      )}
                     </td>
                     <td className="py-2 px-3 text-right">
-                      <div className="inline-flex items-center gap-1.5">
+                      <div className="inline-flex flex-wrap justify-end items-center gap-1.5">
                         {po.status === 'DRAFT' && (
                           <Button
                             type="button"
@@ -777,22 +954,61 @@ export default function PartsHubPage() {
                         {(po.status === 'SUBMITTED' ||
                           po.status === 'ACKNOWLEDGED' ||
                           po.status === 'PARTIALLY_RECEIVED') && (
+                          <>
+                            <Button
+                              type="button"
+                              variant="secondary"
+                              size="compact"
+                              onClick={() => {
+                                setDeliveryModalPo(po);
+                                setDeliveryTracking(po.tracking_number ?? '');
+                                setDeliveryMethodDraft(
+                                  po.delivery_method ?? 'HOTSHOT_VAN',
+                                );
+                                setDeliveryMarkDispatched(true);
+                                setDeliveryMarkDelivered(false);
+                              }}
+                              data-testid={`update-delivery-btn-${po.id}`}
+                            >
+                              Update Delivery
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="secondary"
+                              size="compact"
+                              onClick={() => {
+                                setReceivingPoId(po.id);
+                                setActiveTab('receiving');
+                              }}
+                            >
+                              Receive Shipment →
+                            </Button>
+                          </>
+                        )}
+                        {canReview && (
                           <Button
                             type="button"
                             variant="secondary"
                             size="compact"
                             onClick={() => {
-                              setReceivingPoId(po.id);
-                              setActiveTab('receiving');
+                              setReviewModalPo(po);
+                              setReviewRating('5');
+                              setReviewFitmentOk(true);
+                              setReviewOnTime(true);
+                              setReviewComeback(false);
+                              setReviewComment('');
                             }}
+                            leftIcon={<Star className="h-3 w-3" aria-hidden="true" />}
+                            data-testid={`leave-review-btn-${po.id}`}
                           >
-                            Receive Shipment →
+                            Leave Review
                           </Button>
                         )}
                       </div>
                     </td>
                   </tr>
-                ))
+                  );
+                })
               )}
             </tbody>
           </table>
@@ -1378,6 +1594,340 @@ export default function PartsHubPage() {
           </Card>
         </div>
       )}
+
+      {/* TAB 6: LOCAL PARTS MARKETPLACE (V1.7 Z35) */}
+      {activeTab === 'marketplace' && (
+        <Card density="compact" padding="md">
+          <CardHeader>
+            <div>
+              <CardTitle>Local Supplier Marketplace &amp; Cross-Reference Search</CardTitle>
+              <p className="text-xs text-[var(--text-secondary)] mt-0.5">
+                Compare nearby branches by hotshot ETA, SLA reliability, verified shop reviews, OEM interchange, and Parts Matrix retail price.
+              </p>
+            </div>
+            <Badge variant="pass" size="sm">
+              Zero Subscription Markup
+            </Badge>
+          </CardHeader>
+
+          <div className="mt-3">
+            <MarketplacePartsTab onOrderCreated={() => void loadAll()} />
+          </div>
+        </Card>
+      )}
+
+      {/* TAB 7: SUPPLIER ACCOUNTABILITY SCORECARDS & VERIFIED REVIEWS (V1.7 Z38) */}
+      {activeTab === 'scorecards' && (
+        <div
+          data-testid="z38-supplier-scorecards"
+          className="flex flex-col gap-4"
+        >
+          <Card density="compact" padding="md" className="flex flex-col gap-3">
+            <CardHeader className="mb-0">
+              <div>
+                <CardTitle>
+                  Supplier Accountability Scorecards (90-Day SLA &amp; Fitment)
+                </CardTitle>
+                <p className="text-xs text-[var(--text-secondary)] mt-0.5">
+                  Objective delivery punctuality, average ETA variance, comeback rate, and verified PO-gated shop reviews.
+                </p>
+              </div>
+              <Badge variant="outline" size="sm">
+                PO-Verified Only
+              </Badge>
+            </CardHeader>
+
+            {scorecards.length === 0 ? (
+              <div className="py-6 text-center text-xs text-[var(--text-muted)]">
+                No supplier scorecard history yet. Submit and receive Marketplace POs to build supplier metrics.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                {scorecards.map((sc) => (
+                  <div
+                    key={sc.vendor_id}
+                    data-testid={`scorecard-vendor-${sc.vendor_id}`}
+                    className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] p-3 flex flex-col gap-2"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-sm font-bold text-[var(--text-primary)]">
+                          {sc.vendor_name}
+                        </div>
+                        <div className="text-[11px] text-[var(--text-muted)] tabular-nums">
+                          {sc.delivered_orders} delivered / {sc.total_orders} orders
+                          {sc.avg_delivery_variance_minutes !== null &&
+                            ` · Avg variance ${sc.avg_delivery_variance_minutes > 0 ? '+' : ''}${sc.avg_delivery_variance_minutes}m`}
+                        </div>
+                      </div>
+                      <StarRatingBadge
+                        rating={sc.avg_rating}
+                        reviewCount={sc.review_count}
+                      />
+                    </div>
+
+                    <SupplierScorecardPill
+                      onTimePct={sc.on_time_pct}
+                      fitmentAccuracyPct={sc.fitment_accuracy_pct}
+                      avgRating={sc.avg_rating}
+                      reviewCount={sc.review_count}
+                    />
+
+                    <div className="grid grid-cols-3 gap-2 pt-2 border-t border-[var(--border-subtle)] text-[11px] tabular-nums">
+                      <div>
+                        <div className="text-[var(--text-muted)]">Parts Spend</div>
+                        <div className="font-bold text-[var(--text-primary)]">
+                          {formatCents(sc.total_parts_spend_cents)}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[var(--text-muted)]">Comeback Rate</div>
+                        <div className="font-bold text-[var(--text-primary)]">
+                          {sc.comeback_rate_pct !== null
+                            ? `${sc.comeback_rate_pct.toFixed(1)}%`
+                            : '0.0%'}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[var(--text-muted)]">Est. Mkt Fee</div>
+                        <div className="font-bold text-[var(--accent-primary)]">
+                          {formatCents(sc.total_estimated_marketplace_fee_cents)}
+                        </div>
+                      </div>
+                    </div>
+
+                    {sc.branches.length > 0 && (
+                      <div className="text-[11px] text-[var(--text-secondary)] flex flex-wrap gap-1.5 pt-1 border-t border-[var(--border-subtle)]">
+                        {sc.branches.map((b) => (
+                          <Badge key={b.id} variant="outline" size="sm">
+                            {b.branch_name} ({b.hotshot_eta_minutes}m)
+                          </Badge>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </Card>
+
+          <Card density="compact" padding="md" className="flex flex-col gap-2.5">
+            <CardHeader className="mb-0">
+              <CardTitle>
+                Verified Purchase-Order Reviews ({reviews.length})
+              </CardTitle>
+            </CardHeader>
+            {reviews.length === 0 ? (
+              <div className="py-4 text-center text-xs text-[var(--text-muted)]">
+                No verified PO reviews yet. Use Leave Review on any fulfilled PO in Open POs.
+              </div>
+            ) : (
+              <div className="flex flex-col gap-2">
+                {reviews.map((rev) => (
+                  <div
+                    key={rev.id}
+                    data-testid={`verified-review-${rev.id}`}
+                    className="rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5 text-xs flex flex-col gap-1"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-bold text-[var(--text-primary)]">
+                          {rev.vendor_name ?? 'Supplier'}
+                          {rev.branch_name ? ` · ${rev.branch_name}` : ''}
+                        </span>
+                        {rev.po_number && (
+                          <Badge variant="outline" mono size="sm">
+                            PO #{rev.po_number}
+                          </Badge>
+                        )}
+                      </div>
+                      <StarRatingBadge rating={rev.rating} />
+                    </div>
+                    <div className="flex flex-wrap gap-2 text-[11px]">
+                      <Badge variant={rev.fitment_ok ? 'pass' : 'urgent'} size="sm">
+                        {rev.fitment_ok ? 'Fitment OK' : 'Fitment Issue'}
+                      </Badge>
+                      <Badge
+                        variant={rev.delivery_on_time ? 'pass' : 'monitor'}
+                        size="sm"
+                      >
+                        {rev.delivery_on_time ? 'On-Time Delivery' : 'Late Delivery'}
+                      </Badge>
+                      {rev.comeback_flag && (
+                        <Badge variant="urgent" size="sm">
+                          Comeback Flagged
+                        </Badge>
+                      )}
+                    </div>
+                    {rev.comment && (
+                      <p className="text-[var(--text-secondary)]">{rev.comment}</p>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </Card>
+        </div>
+      )}
+
+      {/* Update PO Delivery SLA Modal */}
+      <ModalSheet
+        open={Boolean(deliveryModalPo)}
+        onClose={() => setDeliveryModalPo(null)}
+        title="Update Delivery & SLA Tracking"
+        description={
+          deliveryModalPo ? `PO #${deliveryModalPo.po_number}` : ''
+        }
+      >
+        <form
+          onSubmit={(e) => void handleSaveDeliveryUpdate(e)}
+          className="flex flex-col gap-3"
+        >
+          <Select
+            label="Delivery Method"
+            value={deliveryMethodDraft}
+            onChange={(e) =>
+              setDeliveryMethodDraft(e.target.value as DeliveryMethod)
+            }
+            options={[
+              { value: 'HOTSHOT_VAN', label: 'Hotshot Van' },
+              { value: 'COURIER', label: 'Express Courier' },
+              { value: 'SCHEDULED_ROUTE', label: 'Scheduled Route' },
+              { value: 'WILL_CALL', label: 'Counter Will-Call' },
+              { value: 'CARRIER', label: 'Parcel / Freight Carrier' },
+            ]}
+          />
+          <Input
+            label="Courier / Tracking #"
+            mono
+            value={deliveryTracking}
+            onChange={(e) => setDeliveryTracking(e.target.value)}
+            placeholder="HOT-88412"
+            data-testid="delivery-tracking-input"
+          />
+          <label className="inline-flex items-center gap-2 text-xs font-semibold cursor-pointer">
+            <input
+              type="checkbox"
+              checked={deliveryMarkDispatched}
+              onChange={(e) => setDeliveryMarkDispatched(e.target.checked)}
+              className="h-4 w-4 accent-[var(--accent-solid)]"
+            />
+            <span>Mark Dispatched (Driver Left Supplier)</span>
+          </label>
+          <label className="inline-flex items-center gap-2 text-xs font-semibold cursor-pointer">
+            <input
+              type="checkbox"
+              checked={deliveryMarkDelivered}
+              onChange={(e) => setDeliveryMarkDelivered(e.target.checked)}
+              className="h-4 w-4 accent-[var(--accent-solid)]"
+            />
+            <span>Mark Delivered at Shop Counter</span>
+          </label>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button
+              type="button"
+              variant="secondary"
+              size="md"
+              onClick={() => setDeliveryModalPo(null)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              variant="primary"
+              size="md"
+              loading={busy}
+              data-testid="submit-delivery-update-btn"
+            >
+              Save Delivery Update
+            </Button>
+          </div>
+        </form>
+      </ModalSheet>
+
+      {/* Verified PO-Gated Supplier Review Modal */}
+      <ModalSheet
+        open={Boolean(reviewModalPo)}
+        onClose={() => setReviewModalPo(null)}
+        title="Leave Verified Supplier Review"
+        description={
+          reviewModalPo
+            ? `Verified PO #${reviewModalPo.po_number} · ${reviewModalPo.vendor_name ?? 'Supplier'}`
+            : ''
+        }
+      >
+        <form
+          onSubmit={(e) => void handleSubmitVerifiedReview(e)}
+          className="flex flex-col gap-3"
+        >
+          <Select
+            label="Rating (1–5 Stars)"
+            value={reviewRating}
+            onChange={(e) => setReviewRating(e.target.value)}
+            data-testid="review-rating-select"
+            options={[
+              { value: '5', label: '5 Stars — Excellent' },
+              { value: '4', label: '4 Stars — Good' },
+              { value: '3', label: '3 Stars — Acceptable' },
+              { value: '2', label: '2 Stars — Issues' },
+              { value: '1', label: '1 Star — Unacceptable' },
+            ]}
+          />
+          <label className="inline-flex items-center gap-2 text-xs font-semibold cursor-pointer">
+            <input
+              type="checkbox"
+              checked={reviewFitmentOk}
+              onChange={(e) => setReviewFitmentOk(e.target.checked)}
+              className="h-4 w-4 accent-[var(--accent-solid)]"
+            />
+            <span>Part matched vehicle fitment without exchange</span>
+          </label>
+          <label className="inline-flex items-center gap-2 text-xs font-semibold cursor-pointer">
+            <input
+              type="checkbox"
+              checked={reviewOnTime}
+              onChange={(e) => setReviewOnTime(e.target.checked)}
+              className="h-4 w-4 accent-[var(--accent-solid)]"
+            />
+            <span>Arrived within promised ETA window</span>
+          </label>
+          <label className="inline-flex items-center gap-2 text-xs font-semibold cursor-pointer">
+            <input
+              type="checkbox"
+              checked={reviewComeback}
+              onChange={(e) => setReviewComeback(e.target.checked)}
+              className="h-4 w-4 accent-[var(--accent-solid)]"
+            />
+            <span>Flag part defect / comeback</span>
+          </label>
+          <Input
+            label="Review Comment (optional)"
+            value={reviewComment}
+            onChange={(e) => setReviewComment(e.target.value)}
+            placeholder="Exact OE fitment, delivered in 24 minutes..."
+            data-testid="review-comment-input"
+          />
+          <div className="flex justify-end gap-2 pt-2">
+            <Button
+              type="button"
+              variant="secondary"
+              size="md"
+              onClick={() => setReviewModalPo(null)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              variant="primary"
+              size="md"
+              loading={busy}
+              data-testid="submit-verified-review-btn"
+            >
+              Submit Verified Review
+            </Button>
+          </div>
+        </form>
+      </ModalSheet>
     </div>
   );
 }

@@ -46,6 +46,27 @@
   --urgent-solid: #B91C1C;
   --urgent-solid-fg: #FFFFFF;
 
+  /* V1.7 Dispatch Macro-Status Tokens (WCAG 2.2 SC 1.4.1 / 1.4.3 / 1.4.11) */
+  --dispatch-tostart-bg: #F1F5F9;
+  --dispatch-tostart-fg: #334155;
+  --dispatch-tostart-rail: #475569;
+
+  --dispatch-waitparts-bg: #FFFBEB;
+  --dispatch-waitparts-fg: #92400E;
+  --dispatch-waitparts-rail: #B45309;
+
+  --dispatch-partslate-bg: #FEF2F2;
+  --dispatch-partslate-fg: #991B1B;
+  --dispatch-partslate-rail: #B91C1C;
+
+  --dispatch-inprogress-bg: #EFF6FF;
+  --dispatch-inprogress-fg: #1E40AF;
+  --dispatch-inprogress-rail: #1D4ED8;
+
+  --dispatch-finished-bg: #F0FDF4;
+  --dispatch-finished-fg: #166534;
+  --dispatch-finished-rail: #15803D;
+
   /* Density defaults (Desktop Counter) */
   --hit-min: 36px;
   --hit-primary: 40px;
@@ -91,6 +112,27 @@
   --urgent-fg: #FECACA;
   --urgent-solid: #DC2626;
   --urgent-solid-fg: #FFFFFF;
+
+  /* V1.7 Dispatch Macro-Status Tokens (Under-Lift Dark, WCAG 2.2 AA/AAA) */
+  --dispatch-tostart-bg: #1E293B;
+  --dispatch-tostart-fg: #E2E8F0;
+  --dispatch-tostart-rail: #94A3B8;
+
+  --dispatch-waitparts-bg: #3B2305;
+  --dispatch-waitparts-fg: #FDE68A;
+  --dispatch-waitparts-rail: #FBBF24;
+
+  --dispatch-partslate-bg: #3B0D12;
+  --dispatch-partslate-fg: #FECACA;
+  --dispatch-partslate-rail: #F87171;
+
+  --dispatch-inprogress-bg: #172554;
+  --dispatch-inprogress-fg: #BFDBFE;
+  --dispatch-inprogress-rail: #60A5FA;
+
+  --dispatch-finished-bg: #052E16;
+  --dispatch-finished-fg: #BBF7D0;
+  --dispatch-finished-rail: #22C55E;
 
   --surface-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
 }

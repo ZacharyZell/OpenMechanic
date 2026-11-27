@@ -9,12 +9,17 @@ import {
   toPortalApprovalDTO,
 } from '@openmechanic/contracts';
 import {
+  MAX_MARKETPLACE_COMMISSION_BPS,
   STATE_TAX_PROFILES,
   calculateCoreReturnCredit,
   calculateInvoiceBalance,
   calculateLineSubtotal,
+  calculateMarketplaceFeeCents,
   calculatePartLinePricing,
+  calculatePoPartsSubtotalCents,
   calculateRoTotalsAndTax,
+  computePromisedEtaAt,
+  evaluatePoSlaStatus,
   expandCoreUnitsForLine,
   mulDivHalfUp,
   validateBarCeilingOverrun,
@@ -419,6 +424,78 @@ describe('@openmechanic/finance property-based invariants (10,000+ cases)', () =
         },
       ),
       { numRuns: 500 },
+    );
+  });
+
+  it('Property 7 (10,000 runs): V1.7 BigInt marketplace fee obeys exact half-up bounds, excludes cores/cancelled, and respects SLA invariants', () => {
+    fc.assert(
+      fc.property(
+        fc.array(
+          fc.record({
+            qtyInt: fc.integer({ min: 1, max: 50 }),
+            unitCostCents: fc.bigInt({ min: 0n, max: 500_000n }),
+            cancelled: fc.boolean(),
+          }),
+          { minLength: 1, maxLength: 6 },
+        ),
+        fc.integer({ min: 0, max: MAX_MARKETPLACE_COMMISSION_BPS }),
+        fc.boolean(),
+        fc.integer({ min: 5, max: 240 }),
+        fc.integer({ min: -120, max: 120 }),
+        (lines, commissionBps, poCancelled, etaMinutes, offsetFromEtaMinutes) => {
+          const subtotal = calculatePoPartsSubtotalCents(
+            lines.map((l) => ({
+              qtyMicro: BigInt(l.qtyInt) * 10_000n,
+              unitCostCents: l.unitCostCents,
+              cancelled: l.cancelled,
+            })),
+          );
+          const fee = calculateMarketplaceFeeCents({
+            partsSubtotalCents: subtotal,
+            commissionBps,
+            cancelled: poCancelled,
+          });
+
+          if (poCancelled || subtotal === 0n || commissionBps === 0) {
+            expect(fee).toBe(0n);
+          } else {
+            expect(fee >= 0n).toBe(true);
+            expect(fee <= subtotal).toBe(true);
+            const diff = 2n * 10_000n * fee - 2n * subtotal * BigInt(commissionBps);
+            const absDiff = diff < 0n ? -diff : diff;
+            expect(absDiff <= 10_000n).toBe(true);
+          }
+
+          const orderedAt = new Date('2026-11-27T17:00:00.000Z');
+          const promisedEta = computePromisedEtaAt({
+            orderedAt,
+            cutoffTimeLocal: '16:30:00',
+            timezone: 'America/Los_Angeles',
+            hotshotEtaMinutes: etaMinutes,
+          });
+          expect(promisedEta.getTime()).toBeGreaterThan(orderedAt.getTime());
+
+          const now = new Date(promisedEta.getTime() + offsetFromEtaMinutes * 60_000);
+          const sla = evaluatePoSlaStatus({
+            status: poCancelled ? 'CANCELLED' : 'SUBMITTED',
+            promisedEtaAt: promisedEta,
+            deliveredAt: null,
+            hasBackorderedLine: false,
+            now,
+          });
+          if (poCancelled) {
+            expect(sla.effective).toBe('MISSED');
+          } else if (offsetFromEtaMinutes > 0) {
+            expect(sla.effective).toBe('LATE');
+            expect(sla.lateMinutes).toBe(offsetFromEtaMinutes);
+          } else if (offsetFromEtaMinutes >= -15) {
+            expect(sla.effective).toBe('AT_RISK');
+          } else {
+            expect(sla.effective).toBe('ON_TIME');
+          }
+        },
+      ),
+      { numRuns: 10000 },
     );
   });
 });

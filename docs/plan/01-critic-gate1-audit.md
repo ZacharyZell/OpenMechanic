@@ -380,6 +380,66 @@ Stage 2 builders (`contracts-finance-builder`, `db-rls-builder`, `api-domain-bui
   - `@qa-security-verifier` (#123) verified `pnpm build` (9/9, 15/15 routes), `@openmechanic/finance` 17/17, `@openmechanic/db` 5/5, `@openmechanic/adapters` 8/8, `@openmechanic/worker` 6/6, and `pnpm --filter @openmechanic/e2e test:e2e` (7/7 files, 25/25 tests incl. `stage8-v16.spec.ts` 4/4, 0 `axe-core` `color-contrast` violations, 0 horizontal overflow across `1440px`/`720px`/`344px` in Daylight & Under-Lift).
   - **1:1 Screenshot Visual Audit:** Directly inspected all 8 V1.6 cropped close-ups (`Z27-GUIDED-SHELL` through `Z34-QUICK-ACTIONS`) plus 9 full V1.6 captures (`full-counter-v16-{daylight,underlift}`, `full-{ro,schedule,reports,portal,settings,print,booking}-v16-daylight`) — single slim topbar, custom PNG shop logo across Sidebar/Portal/Booking/BAR Print, clean Bay Timeline, crisp charts, and Top-Down Car Silhouette card all render cleanly with zero overlaps or contrast defects.
 
+---
+
+## Part XII: V1.7 Stage 1 Pre-Build Gate 1 Audit (`docs/plan/02-v17-marketplace-and-intel-plan.md`)
+
+### Round 1 Verdict: `[V1.7 GATE 1: BLOCK]` — 3 Concrete Schema / Path / State-Machine Blockers Found
+
+Audited [04-parts-marketplace-and-monetization.md](file:///Users/zacharyzell/OpenMechanic/docs/research/04-parts-marketplace-and-monetization.md), [05-job-intel-and-dispatch-ux.md](file:///Users/zacharyzell/OpenMechanic/docs/research/05-job-intel-and-dispatch-ux.md), and [02-v17-marketplace-and-intel-plan.md](file:///Users/zacharyzell/OpenMechanic/docs/plan/02-v17-marketplace-and-intel-plan.md) against `0001_initial_schema.sql`, `apps/api/src/routes/parts.ts`, `tests/e2e/`, and all Stage 1 Rubric invariants.
+
+The core `BigInt` math, `0008` RLS/`om_portal` isolation, ACES/PIES/OEM IP firewall, and WCAG 2.2 SC 1.4.1/1.4.3/1.4.11 color+icon+text contrast design are strong, **but 3 concrete contract defects will fail at runtime or in Stage 2 file ownership**:
+
+1. **Blocker 1 (`idempotency_keys.scope` CHECK Violation — Runtime SQL Crash):**
+   - `0001_initial_schema.sql:815` enforces `scope TEXT NOT NULL CHECK (scope IN ('PO_SUBMIT', 'PAYMENT', 'PORTAL_AUTH'))`.
+   - Plan §4.3 (`L368`) writes `scope = 'MARKETPLACE_ORDER'` to `idempotency_keys` without updating `idempotency_keys` in §2 (`0008_parts_marketplace_and_job_intel.sql`). Every `POST /v1/marketplace/orders` call would throw `23514 check_violation`.
+   - **Required Fix:** Either extend `idempotency_keys` inside `0008` (dynamically drop its `scope` CHECK constraint via `pg_constraint` and re-add `CHECK (scope IN ('PO_SUBMIT', 'MARKETPLACE_ORDER', 'PAYMENT', 'PORTAL_AUTH'))`), OR lock §4.3 to use `scope = 'PO_SUBMIT'` with `'marketplace:' || rawKey`. Also require a transaction-scoped `pg_advisory_xact_lock` (or claim-first `INSERT ... ON CONFLICT`) around `POST /v1/marketplace/orders` + `po_number` generation so concurrent duplicate `Idempotency-Key` requests never race into `23505`.
+2. **Blocker 2 (`purchase_orders.sla_status` vs. `po_lines.status` `'BACKORDERED'` Mismatch):**
+   - Plan §2.4 (`L154`) constrains `purchase_orders.sla_status` strictly to `('PENDING', 'ON_TIME', 'AT_RISK', 'LATE', 'MISSED')`.
+   - Plan §4.10 (`L471`) specifies `sla_status IN ('LATE', 'BACKORDERED')` for triggering `dispatch_stage = 'WAITING_PARTS'`. `'BACKORDERED'` is a **`po_lines.status`** value (`0001:604`), never a `purchase_orders.sla_status` value.
+   - **Required Fix:** Explicitly specify in §4.10 that `/v1/dispatch` & `/v1/bay/queue` check `EXISTS (SELECT 1 FROM po_lines pl WHERE pl.po_id = po.id AND pl.status = 'BACKORDERED')` (mapped into `parts_eta_summary.sla_status = 'BACKORDERED'`, while `purchase_orders.sla_status` stores `'MISSED'`), and clarify `POST /v1/purchase-orders/:id/receive` (§3.2/§4.4) recomputes `estimated_marketplace_fee_cents` strictly via `qtyToMicro`, `mulDivHalfUp`, and `calculateMarketplaceFeeCents` (setting `0n` if `CANCELLED`).
+3. **Blocker 3 (Stage 2 E2E Path & Filename Collision):**
+   - Plan §7 (`L550`) & §7.4 (`L556`) assign `qa-security-verifier` to `apps/e2e/tests/e2e/stage7-v17.spec.ts`.
+   - `apps/e2e/` does not exist (E2E suites live in `tests/e2e/`), and `tests/e2e/stage7-v15.spec.ts` already exists for V1.5 (`stage8-v16.spec.ts` is V1.6).
+   - **Required Fix:** Update §7 and §7.4 to `tests/e2e/stage9-v17.spec.ts` (and verify `@openmechanic/e2e` package path).
+
+### Round 2 Verdict: `[V1.7 GATE 1: APPROVED]` — All 3 Round 1 Blockers Resolved cleanly
+
+Verified directly in [02-v17-marketplace-and-intel-plan.md](file:///Users/zacharyzell/OpenMechanic/docs/plan/02-v17-marketplace-and-intel-plan.md) (#134):
+1. `0008` dynamically extends `idempotency_keys.scope` CHECK constraint to include `'MARKETPLACE_ORDER'` (§2.4 `L167-L186`), and §4.3 enforces transaction-scoped `pg_advisory_xact_lock`, `'marketplace:' || idempotencyKey`, and 6-hex-char `MKT-...` PO number uniqueness.
+2. §4.10 separates `po_lines.status = 'BACKORDERED'` detection from `purchase_orders.sla_status` (`'MISSED'` stored vs. `'BACKORDERED'` projected), and §4.4 locks `qtyToMicro(max(0, qty_received - qty_returned))` + `mulDivHalfUp` + `calculateMarketplaceFeeCents` (`0n` when `CANCELLED`) during `POST /v1/purchase-orders/:id/receive`.
+3. §7 & §7.4 assign `qa-security-verifier` exclusively to `tests/e2e/stage9-v17.spec.ts`.
+
+**Non-Negotiable V1.7 Stage 2 Engineering Guardrails:**
+- **RLS & Portal Firewall:** All 4 new tables (`supplier_branches`, `part_interchange_codes`, `supplier_part_reviews`, `job_intel_playbooks`) MUST enforce `ENABLE` + `FORCE ROW LEVEL SECURITY` (`om_app` symmetric policy) and `REVOKE ALL FROM om_portal`.
+- **Pure `BigInt` Attribution & Core/Tax Exclusion:** Marketplace commission math MUST use `mulDivHalfUp` + `qtyToMicro` (`0..2500` bps) and strictly exclude `core_cost_cents`, freight, and sales tax.
+- **Zero Copyright / IP Infringement:** Zero Auto Care ACES/PIES (`VCdb`/`PCdb`/`PAdb`/`Qdb`) dumps, zero OEM manual prose/diagrams, zero mirrored OEM TSB PDFs; `COMMUNITY_CC_BY_SA` playbooks require non-empty `attribution_text` and `[PBCU][13]` DTCs require non-empty `make`.
+- **WCAG 2.2 SC 1.4.1 / 1.4.3 / 1.4.11 & Seed Stability:** Every dispatch status uses 4-channel encoding (`border-l-4` + card tint + Lucide icon + text label) with `#B45309` Daylight Amber rail (`>= 4.8:1`) and `100%` foreground opacity; `seedTwoShops()` customer count MUST remain unchanged (all V1.7 fixtures in `seedGenuineMotorsDemoExtras()`).
+
+---
+
+## Part XIII: V1.7 Local Parts Marketplace, Monetization Attribution & Legal Job Intelligence (v0.7.0) Ship Audit
+
+### Final Verdict: `[V1.7 SHIP: APPROVED]` — All V1.7 Stage 2 Guardrails, Migration `0008` RLS, Pure `BigInt` Marketplace Fee Math, OEM/ACES Firewall, WCAG 2.2 Dispatch Tokens & 12 V1.7 Visual QA Captures Pass
+
+**Verified Implementation, Security & Visual Evidence:**
+- **Database Migration & RLS (`packages/db/migrations/0008_parts_marketplace_and_job_intel.sql`):**
+  - `supplier_branches`, `part_interchange_codes` (generated `*_norm` columns + composite B-tree `text_pattern_ops` + `gin_trgm_ops`), `supplier_part_reviews` (PO-verified unique gate), and `job_intel_playbooks` (CC-BY-SA non-empty attribution check + SAE J2012 OEM `[PBCU][13]` make-scoping check) ALL enforce `ENABLE` + `FORCE ROW LEVEL SECURITY` with symmetric `om_app` policies and `REVOKE ALL FROM om_portal`.
+  - `idempotency_keys.scope` CHECK constraint dynamically extended to include `'MARKETPLACE_ORDER'`; `purchase_orders` adds delivery SLA (`PENDING | ON_TIME | AT_RISK | LATE | MISSED`), tracking, `marketplace_commission_bps` (`0..2500`), `estimated_marketplace_fee_cents` (`>= 0`), and `po_source`.
+- **Pure `BigInt` Commission Math & Concurrency (`packages/finance/src/marketplace.ts`, `apps/api/src/routes/{marketplace,parts}.ts`):**
+  - `calculateMarketplaceFeeCents` & `calculatePoPartsSubtotalCents` compute exact `BigInt` half-up integer cents via `mulDivHalfUp` and `qtyToMicro`, strictly excluding `core_cost_cents`, freight, and taxes (`0n` when `CANCELLED`), verified across 10,000 property test runs (`Property 7`).
+  - `POST /v1/marketplace/orders` serializes concurrent duplicate `Idempotency-Key` calls with `pg_advisory_xact_lock(hashtext('mkt:' || $1 || ':' || $2))`, clamps Haversine distance (`3958.7613 * acos(LEAST(1.0, GREATEST(-1.0, ...)))`), and gates reviews strictly to `PARTIALLY_RECEIVED | RECEIVED | BILLED` POs (`422 PO_NOT_FULFILLED`).
+  - `POST /v1/purchase-orders/:id/receive` recalculates net parts subtotal `(qty_received - qty_returned)` and updates `sla_status` (`MISSED` when backordered past ETA) + `estimated_marketplace_fee_cents` atomically inside `runTenantTx`.
+- **Legal Job Intelligence & WCAG 2.2 Dispatch Tokens (`apps/api/src/routes/job-intel.ts`, `apps/web/src/styles/tokens.css`):**
+  - Zero OEM manual prose/diagrams or Auto Care ACES/PIES (`VCdb`/`PCdb`/`PAdb`) redistribution; uses NHTSA ODI public-domain endpoints (`2500ms` abort timeout), `classifySaeJ2012Dtc`, and shop/CC-BY-SA playbooks.
+  - Verified `--dispatch-waitparts-rail: #B45309` in `tokens.css` (Daylight) and `--dispatch-waitparts-rail: #FBBF24` (Under-Lift) alongside redundant icon + text status badges (`TO START`, `WAIT PARTS`, `PARTS LATE · +25m`, `IN PROGRESS`, `FINISHED`).
+- **Push Protection, Curated Screenshots & Executed Suites:**
+  - `NO_SECRET_LITERALS` regex scan clean; verified all 10 PNGs in `docs/screenshots/`.
+  - `pnpm typecheck`: 9/9 workspace packages pass.
+  - Directly executed suites after final V1.7 edits (#143): `@openmechanic/finance` 20/20 (incl. 10,000-run V1.7 property suite), `@openmechanic/contracts` 11/11, `@openmechanic/api` 26/26 across 8 files (`v17.test.ts` 3/3), `@openmechanic/rls-tests` 15/15 (PG 17; EXPLAIN ANALYZE 0.064 ms Dispatch Board / 0.061 ms 50-line RO, 0 Seq Scan).
+  - `@qa-security-verifier` (#145) verified `pnpm build` (9/9, 15/15 routes), `db` (5/5), `adapters` (8/8), `worker` (6/6), and `pnpm --filter @openmechanic/e2e test:e2e` (8/8 files, 28/28 tests incl. `stage9-v17.spec.ts` 3/3, 0 `axe-core` `color-contrast` violations, 0 horizontal overflow across `1440px`/`720px`/`344px` in Daylight & Under-Lift).
+  - **1:1 Screenshot Visual Audit:** Directly inspected all 4 V1.7 cropped captures (`Z35-PARTS-MARKETPLACE`, `Z36-JOB-INTEL`, `Z37-COLOR-CODED-DISPATCH`, `Z38-SUPPLIER-SCORECARDS`) and 8 full V1.7 captures (`full-{counter,parts,scorecards}-v17-{daylight,underlift}`, `full-ro-v17-daylight`, `full-bay-v17-daylight`) — tier badges, geo-radius + hotshot ETA + attribution fees, PO-verified reviews, job-bidding gotchas, and tri-modal color/icon/text `PARTS LATE · +25m` alerts render cleanly in both themes.
+
 
 
 

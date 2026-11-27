@@ -30,9 +30,12 @@ import {
   manualsApi,
   partsApi,
   type InventoryItemSummary,
+  type MarketplaceSearchOffer,
   type ShopFsmManual,
   type UnifiedCatalogItem,
 } from '@/lib/api-client';
+import { MarketplacePartsTab } from './MarketplacePartsTab';
+import { JobIntelPanel } from './JobIntelPanel';
 import type {
   NormalizedRoDetail,
   SafetyAlertsApiResponse,
@@ -46,6 +49,7 @@ export interface RoRightSplitPaneProps {
   onTabChange: (tab: SplitPaneTab) => void;
   selectedJobId: string;
   onAddPartToJob: (item: InventoryItemSummary) => Promise<void>;
+  onAddLaborToJob?: (hours: number, title: string) => Promise<void>;
   onCreateJobFromFinding: (title: string, description: string | null) => Promise<void>;
 }
 
@@ -55,8 +59,12 @@ export function RoRightSplitPane({
   onTabChange,
   selectedJobId,
   onAddPartToJob,
+  onAddLaborToJob,
   onCreateJobFromFinding,
 }: RoRightSplitPaneProps) {
+  const [partsSubMode, setPartsSubMode] = useState<'marketplace' | 'local'>(
+    'marketplace',
+  );
   const [partQuery, setPartQuery] = useState('');
   const [catalogItems, setCatalogItems] = useState<UnifiedCatalogItem[]>([]);
   const [vendors, setVendors] = useState<Vendor[]>([]);
@@ -389,9 +397,66 @@ export function RoRightSplitPane({
       </div>
 
       <div className="p-3 flex flex-col gap-3 max-h-[70dvh] overflow-y-auto">
-        {/* TAB 1: PARTS LOOKUP */}
+        {/* TAB 1: PARTS LOOKUP + MARKETPLACE (V1.7) */}
         {activeTab === 'parts' && (
           <>
+            <div className="inline-flex rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface-alt)] p-0.5 self-start">
+              <button
+                type="button"
+                onClick={() => setPartsSubMode('marketplace')}
+                aria-pressed={partsSubMode === 'marketplace'}
+                data-testid="split-parts-marketplace-tab"
+                className={[
+                  'min-h-[28px] px-2.5 rounded-md text-xs font-bold cursor-pointer',
+                  partsSubMode === 'marketplace'
+                    ? 'bg-[var(--accent-solid)] text-[var(--accent-solid-fg)]'
+                    : 'text-[var(--text-primary)] hover:bg-[var(--bg-surface)]',
+                ].join(' ')}
+              >
+                Marketplace Compare
+              </button>
+              <button
+                type="button"
+                onClick={() => setPartsSubMode('local')}
+                aria-pressed={partsSubMode === 'local'}
+                data-testid="split-parts-local-tab"
+                className={[
+                  'min-h-[28px] px-2.5 rounded-md text-xs font-bold cursor-pointer',
+                  partsSubMode === 'local'
+                    ? 'bg-[var(--accent-solid)] text-[var(--accent-solid-fg)]'
+                    : 'text-[var(--text-primary)] hover:bg-[var(--bg-surface)]',
+                ].join(' ')}
+              >
+                Quick Stock &amp; Catalog
+              </button>
+            </div>
+
+            {partsSubMode === 'marketplace' ? (
+              <MarketplacePartsTab
+                roId={detail.ro.id}
+                selectedJobId={selectedJobId}
+                year={detail.vehicle.year}
+                make={detail.vehicle.make}
+                model={detail.vehicle.model}
+                vin={detail.vehicle.vin}
+                compact
+                onAddOfferToJob={async (offer: MarketplaceSearchOffer) => {
+                  await onAddPartToJob({
+                    id: offer.id,
+                    sku: offer.sku,
+                    brand: offer.brand,
+                    description: offer.description,
+                    qty_on_hand: offer.in_stock_qty ?? 0,
+                    qty_reserved: 0,
+                    avg_cost_cents: offer.unit_cost_cents,
+                    default_retail_cents: offer.sell_price_cents,
+                    default_core_cents: offer.core_cents,
+                    bin_location: offer.branch_name ?? offer.vendor_name,
+                  });
+                }}
+              />
+            ) : (
+            <>
             <div className="flex flex-col gap-2">
               <Input
                 value={partQuery}
@@ -510,13 +575,40 @@ export function RoRightSplitPane({
                 ))}
               </div>
             )}
+            </>
+            )}
           </>
         )}
 
-        {/* TAB 2: REPAIR INFO (NHTSA + ExternalDeepLinkLauncher) */}
+        {/* TAB 2: REPAIR INFO (Job Intel + NHTSA + ExternalDeepLinkLauncher) */}
         {activeTab === 'repair' && (
           <div className="flex flex-col gap-3">
-            <div>
+            <JobIntelPanel
+              roId={detail.ro.id}
+              year={detail.vehicle.year}
+              make={detail.vehicle.make}
+              model={detail.vehicle.model}
+              engine={detail.vehicle.engine}
+              selectedJobId={selectedJobId}
+              compact
+              onAddCompanionPart={async (part) => {
+                await onAddPartToJob({
+                  id: `companion-${Date.now()}`,
+                  sku: part.sku ?? 'COMP-PART',
+                  brand: null,
+                  description: part.description,
+                  qty_on_hand: 0,
+                  qty_reserved: 0,
+                  avg_cost_cents: part.unit_cost_cents,
+                  default_retail_cents: part.unit_price_cents,
+                  default_core_cents: 0,
+                  bin_location: null,
+                });
+              }}
+              onAddLaborLine={onAddLaborToJob}
+            />
+
+            <div className="pt-2 border-t border-[var(--border-subtle)]">
               <h3 className="text-xs font-bold uppercase tracking-wide text-[var(--text-secondary)] mb-1.5">
                 External Repair Manuals (BYO Shop Subscription)
               </h3>

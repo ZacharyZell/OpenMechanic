@@ -329,6 +329,7 @@ export type TechTimeEntryKind = z.infer<typeof TechTimeEntryKindSchema>;
 
 export const IdempotencyScopeValues = [
   'PO_SUBMIT',
+  'MARKETPLACE_ORDER',
   'PAYMENT',
   'PORTAL_AUTH',
 ] as const;
@@ -344,3 +345,70 @@ export const LegacySourceSystemValues = [
 ] as const;
 export const LegacySourceSystemSchema = z.enum(LegacySourceSystemValues);
 export type LegacySourceSystem = z.infer<typeof LegacySourceSystemSchema>;
+
+// V1.7 Parts Marketplace & Job Intelligence Enums
+
+export const BrandTierValues = ['OEM', 'OE_EQUIVALENT', 'PREMIUM', 'ECONOMY'] as const;
+export const BrandTierSchema = z.enum(BrandTierValues);
+export type BrandTier = z.infer<typeof BrandTierSchema>;
+
+export const InterchangeSourceTypeValues = [
+  'SHOP_UPLOAD',
+  'SUPPLIER_FEED',
+  'PO_HISTORY',
+] as const;
+export const InterchangeSourceTypeSchema = z.enum(InterchangeSourceTypeValues);
+export type InterchangeSourceType = z.infer<typeof InterchangeSourceTypeSchema>;
+
+export const DeliveryMethodValues = [
+  'HOTSHOT_VAN',
+  'COURIER',
+  'SCHEDULED_ROUTE',
+  'WILL_CALL',
+  'CARRIER',
+] as const;
+export const DeliveryMethodSchema = z.enum(DeliveryMethodValues);
+export type DeliveryMethod = z.infer<typeof DeliveryMethodSchema>;
+
+export const PoSlaStatusValues = ['PENDING', 'ON_TIME', 'AT_RISK', 'LATE', 'MISSED'] as const;
+export const PoSlaStatusSchema = z.enum(PoSlaStatusValues);
+export type PoSlaStatus = z.infer<typeof PoSlaStatusSchema>;
+
+export const PoSourceValues = [
+  'MANUAL',
+  'MARKETPLACE',
+  'PARTSTECH',
+  'NEXPART',
+  'WORLDPAC',
+] as const;
+export const PoSourceSchema = z.enum(PoSourceValues);
+export type PoSource = z.infer<typeof PoSourceSchema>;
+
+export const JobIntelSourceTypeValues = [
+  'SHOP_AUTHORED',
+  'COMMUNITY_CC_BY_SA',
+  'NHTSA_DERIVED',
+  'HISTORICAL_LEARNED',
+] as const;
+export const JobIntelSourceTypeSchema = z.enum(JobIntelSourceTypeValues);
+export type JobIntelSourceType = z.infer<typeof JobIntelSourceTypeSchema>;
+
+export const DispatchStageValues = [
+  'TO_START',
+  'WAITING_PARTS',
+  'IN_PROGRESS',
+  'FINISHED',
+] as const;
+export const DispatchStageSchema = z.enum(DispatchStageValues);
+export type DispatchStage = z.infer<typeof DispatchStageSchema>;
+
+export const DispatchPartsSlaValues = [
+  'NONE',
+  'ON_TRACK',
+  'DUE_SOON',
+  'LATE',
+  'BACKORDERED',
+  'DELIVERED',
+] as const;
+export const DispatchPartsSlaSchema = z.enum(DispatchPartsSlaValues);
+export type DispatchPartsSla = z.infer<typeof DispatchPartsSlaSchema>;

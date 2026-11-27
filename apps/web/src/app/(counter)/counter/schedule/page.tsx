@@ -23,6 +23,7 @@ import {
   Input,
   ModalSheet,
   Select,
+  VehicleStatusBadge,
 } from '@/components/ui';
 import {
   ApiError,
@@ -775,6 +776,9 @@ export default function ScheduleAndCommsPage() {
                 >
                   <div className="min-w-0 flex flex-col gap-1">
                     <div className="flex flex-wrap items-center gap-1.5">
+                      <VehicleStatusBadge
+                        stage={appt.status === 'CHECKED_IN' ? 'IN_PROGRESS' : 'TO_START'}
+                      />
                       <Badge variant="outline" size="sm">
                         {appt.bay_label ?? 'Unassigned'}
                       </Badge>

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   FinanceMathError,
   InvalidStateTransitionError,
+  MAX_MARKETPLACE_COMMISSION_BPS,
   STATE_TAX_PROFILES,
   ShopSupplyComplianceError,
   assertTransitionCoreCustomerStatus,
@@ -12,11 +13,15 @@ import {
   calculateCoreReturnCredit,
   calculateInvoiceBalance,
   calculateLineSubtotal,
+  calculateMarketplaceFeeCents,
   calculatePartLinePricing,
   calculatePartSellPrice,
   calculatePartsGpBps,
+  calculatePoPartsSubtotalCents,
   calculateRoTotalsAndTax,
   calculateShopSuppliesFee,
+  computePromisedEtaAt,
+  evaluatePoSlaStatus,
   expandCoreUnitsForLine,
   hoursToHundredths,
   isRoRevisionSnapshotFrozen,
@@ -553,6 +558,98 @@ describe('@openmechanic/finance', () => {
       expect(() =>
         assertTransitionCoreVendorStatus('VENDOR_CREDITED', 'SHIPPED_TO_VENDOR'),
       ).toThrow(InvalidStateTransitionError);
+    });
+  });
+
+  describe('V1.7 Marketplace Commission & Delivery SLA Math', () => {
+    it('computes pure BigInt marketplace fees using both object and positional signatures and rejects out-of-range inputs', () => {
+      expect(
+        calculateMarketplaceFeeCents({
+          partsSubtotalCents: 12_550n,
+          commissionBps: 250,
+        }),
+      ).toBe(314n); // 12550 * 250 / 10000 = 313.75 -> 314n
+
+      expect(calculateMarketplaceFeeCents(10_000n, 350)).toBe(350n);
+      expect(
+        calculateMarketplaceFeeCents({
+          partsSubtotalCents: 50_000n,
+          commissionBps: 500,
+          cancelled: true,
+        }),
+      ).toBe(0n);
+
+      expect(() =>
+        calculateMarketplaceFeeCents({
+          partsSubtotalCents: -1n,
+          commissionBps: 100,
+        }),
+      ).toThrow(FinanceMathError);
+
+      expect(() =>
+        calculateMarketplaceFeeCents({
+          partsSubtotalCents: 10_000n,
+          commissionBps: MAX_MARKETPLACE_COMMISSION_BPS + 1,
+        }),
+      ).toThrow(FinanceMathError);
+
+      // Net PO parts subtotal excludes cancelled lines and any core/tax
+      const poSubtotal = calculatePoPartsSubtotalCents([
+        { qtyMicro: 20_000n, unitCostCents: 4450n }, // 8900
+        { qtyMicro: 15_000n, unitCostCents: 1000n }, // 1500
+        { qtyMicro: 10_000n, unitCostCents: 9999n, cancelled: true },
+      ]);
+      expect(poSubtotal).toBe(10_400n);
+      expect(calculateMarketplaceFeeCents({ partsSubtotalCents: poSubtotal, commissionBps: 250 })).toBe(260n);
+    });
+
+    it('computes cutoff-aware promised ETA and deterministic PO SLA states', () => {
+      // 10:00 AM Pacific -> before 16:30 cutoff -> +45 min
+      const beforeCutoff = new Date('2026-11-27T18:00:00.000Z'); // 10:00 PST (UTC-8)
+      const etaSameDay = computePromisedEtaAt({
+        orderedAt: beforeCutoff,
+        cutoffTimeLocal: '16:30:00',
+        timezone: 'America/Los_Angeles',
+        hotshotEtaMinutes: 45,
+      });
+      expect(etaSameDay.toISOString()).toBe('2026-11-27T18:45:00.000Z');
+
+      // 17:00 PM Saturday Pacific -> after 16:30 cutoff -> skips Sunday -> Monday 09:00 PST + 30 min
+      const satAfterCutoff = new Date('2026-11-29T01:00:00.000Z'); // Sat Nov 28 17:00 PST
+      const etaNextBiz = computePromisedEtaAt({
+        orderedAt: satAfterCutoff,
+        cutoffTimeLocal: '16:30:00',
+        timezone: 'America/Los_Angeles',
+        hotshotEtaMinutes: 30,
+      });
+      expect(etaNextBiz.toISOString()).toBe('2026-11-30T17:30:00.000Z'); // Mon Nov 30 09:30 PST
+
+      const slaAtRisk = evaluatePoSlaStatus({
+        status: 'SUBMITTED',
+        promisedEtaAt: new Date('2026-11-27T18:45:00.000Z'),
+        deliveredAt: null,
+        hasBackorderedLine: false,
+        now: new Date('2026-11-27T18:35:00.000Z'),
+      });
+      expect(slaAtRisk).toEqual({ stored: 'PENDING', effective: 'AT_RISK', lateMinutes: 0 });
+
+      const slaLate = evaluatePoSlaStatus({
+        status: 'SUBMITTED',
+        promisedEtaAt: new Date('2026-11-27T18:45:00.000Z'),
+        deliveredAt: null,
+        hasBackorderedLine: false,
+        now: new Date('2026-11-27T19:10:00.000Z'),
+      });
+      expect(slaLate).toEqual({ stored: 'PENDING', effective: 'LATE', lateMinutes: 25 });
+
+      const slaBackordered = evaluatePoSlaStatus({
+        status: 'SUBMITTED',
+        promisedEtaAt: new Date('2026-11-27T18:45:00.000Z'),
+        deliveredAt: null,
+        hasBackorderedLine: true,
+        now: new Date('2026-11-27T19:00:00.000Z'),
+      });
+      expect(slaBackordered).toEqual({ stored: 'MISSED', effective: 'MISSED', lateMinutes: 15 });
     });
   });
 });

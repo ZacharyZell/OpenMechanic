@@ -6,3 +6,4 @@ export * from './tax.js';
 export * from './cores.js';
 export * from './ledger.js';
 export * from './state-machines.js';
+export * from './marketplace.js';

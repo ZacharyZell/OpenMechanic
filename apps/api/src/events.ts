@@ -11,6 +11,7 @@ export type DomainEventType =
   | 'dvi.media_synced'
   | 'po.submitted'
   | 'po.parts_received'
+  | 'po.delivery_updated'
   | 'portal.customer_authorized'
   | 'tech.timer_changed'
   | 'tech.job_completed'

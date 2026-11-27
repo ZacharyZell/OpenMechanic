@@ -26,7 +26,9 @@ import { registerImportRoutes } from './routes/import.js';
 import { registerIntakeRoutes } from './routes/intake.js';
 import { registerIntegrationRoutes } from './routes/integrations.js';
 import { registerInvoicesExportsRoutes } from './routes/invoices-exports.js';
+import { registerJobIntelRoutes, type NhtsaComplaintsFetcher } from './routes/job-intel.js';
 import { registerManualsRoutes } from './routes/manuals.js';
+import { registerMarketplaceRoutes } from './routes/marketplace.js';
 import { registerPartsRoutes } from './routes/parts.js';
 import { registerPortalRoutes } from './routes/portal.js';
 import { registerPrintRoutes } from './routes/print.js';
@@ -44,6 +46,7 @@ export interface BuildAppOptions {
   mediaStore?: MediaStore;
   events?: ShopEventBus;
   nhtsaProvider?: NhtsaVehicleProvider;
+  complaintsFetcher?: NhtsaComplaintsFetcher;
   logger?: boolean;
 }
 
@@ -248,6 +251,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<{
   registerRetentionRoutes(app, ctx);
   registerPublicBookingRoutes(app, ctx);
   registerBackupRoutes(app, ctx);
+  registerMarketplaceRoutes(app, ctx);
+  registerJobIntelRoutes(app, ctx, options.nhtsaProvider, options.complaintsFetcher);
 
   app.addHook('onClose', async () => {
     await events.close();

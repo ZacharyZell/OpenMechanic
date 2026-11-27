@@ -46,6 +46,7 @@ export function registerBayTimecardRoutes(app: FastifyInstance, ctx: AppContext)
         string,
         'AT_COUNTER' | 'ORDERED_ETA' | 'BACKORDERED' | 'NONE'
       >();
+      const partsEtaByRo = new Map<string, string | null>();
 
       if (roIds.length > 0) {
         const jobsRes = await client.query(
@@ -58,8 +59,20 @@ export function registerBayTimecardRoutes(app: FastifyInstance, ctx: AppContext)
            ORDER BY j.sort_order ASC`,
           [roIds],
         );
-        const poRes = await client.query<{ ro_id: string; status: string }>(
-          `SELECT ro_id, status FROM purchase_orders WHERE ro_id = ANY($1::uuid[])`,
+        const poRes = await client.query<{
+          ro_id: string;
+          status: string;
+          promised_eta_at: string | null;
+          has_backordered: boolean;
+        }>(
+          `SELECT po.ro_id, po.status, po.promised_eta_at,
+                  EXISTS (
+                    SELECT 1 FROM po_lines pl
+                    WHERE pl.po_id = po.id AND pl.status = 'BACKORDERED'
+                  ) AS has_backordered
+           FROM purchase_orders po
+           WHERE po.ro_id = ANY($1::uuid[]) AND po.status <> 'CANCELLED'
+           ORDER BY po.promised_eta_at ASC NULLS LAST`,
           [roIds],
         );
 
@@ -77,10 +90,20 @@ export function registerBayTimecardRoutes(app: FastifyInstance, ctx: AppContext)
           const pos = poRes.rows.filter((p) => p.ro_id === roId);
           if (pos.length === 0) {
             partsReadinessByRo.set(roId, 'NONE');
+            partsEtaByRo.set(roId, null);
+          } else if (pos.some((p) => p.has_backordered && p.status !== 'RECEIVED' && p.status !== 'BILLED')) {
+            partsReadinessByRo.set(roId, 'BACKORDERED');
+            const firstEta = pos.find((p) => p.promised_eta_at)?.promised_eta_at ?? null;
+            partsEtaByRo.set(roId, firstEta);
           } else if (pos.every((p) => p.status === 'RECEIVED' || p.status === 'BILLED')) {
             partsReadinessByRo.set(roId, 'AT_COUNTER');
+            partsEtaByRo.set(roId, null);
           } else {
             partsReadinessByRo.set(roId, 'ORDERED_ETA');
+            const firstOpenEta =
+              pos.find((p) => p.status !== 'RECEIVED' && p.status !== 'BILLED' && p.promised_eta_at)
+                ?.promised_eta_at ?? null;
+            partsEtaByRo.set(roId, firstOpenEta);
           }
         }
       }
@@ -101,7 +124,7 @@ export function registerBayTimecardRoutes(app: FastifyInstance, ctx: AppContext)
           ro_id: ro.id,
           vehicle_label: [ro.year, ro.make, ro.model].filter(Boolean).join(' ') || 'Vehicle',
           parts_readiness: partsReadinessByRo.get(ro.id as string) ?? 'NONE',
-          parts_eta: null,
+          parts_eta: partsEtaByRo.get(ro.id as string) ?? null,
           jobs: jobsByRo.get(ro.id as string) ?? [],
         })),
         active_timer: activeTimerRes.rows[0] ?? null,

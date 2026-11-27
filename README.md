@@ -2,7 +2,7 @@
 
 An all-in-one, self-hostable and cloud-ready open-source **Shop Management System (SMS)**, **Bay Digital Vehicle Inspection (DVI) PWA**, **Customer Approval & Payment Portal**, and **Parts Procurement & Core-Return Ledger** for independent automotive repair shops.
 
-> **Release V1.6 (`v0.6.0`) — Boomer-Proof UX & Flagship UI Polish** — Introduces a single 52px topbar & collapsible plain-English **Left Sidebar** with **Simple / Pro Mode** (`+ Check In Car`, Quick Actions strip, HTML5 Drag-and-Drop Dispatch lanes), **4-Step Guided Repair Order Stepper**, **Interactive Hourly Bay 1–4 Timeline**, **Owner Sales Over Time & Mix Charts**, **Top-Down Car Silhouette Tire/Brake/Battery Health Card** on the Customer Portal, and **Custom Shop Logo Branding** (`PNG`/`JPEG`/`WebP` with strict magic-byte & `nosniff` enforcement) across Sidebar, Portal, Booking, and BAR Print — building on V1.5 (`v0.5.0`) competitor CSV presets, OBD-II DTC parser, Mobile Bay QR, Docker GHCR, macOS `.dmg`, and Windows `.zip` installers.
+> **Release V1.7 (`v0.7.0`) — Local Parts Marketplace, Job-Bidding Intelligence & Color-Coded Dispatch** — Adds **Zero-Markup Local Parts Marketplace & Interchange Cross-Reference Search** (Haversine geo-radius, `OEM` / `OE_EQUIVALENT` / `PREMIUM` / `ECONOMY` tiers, hotshot van ETA, Parts Matrix pricing, and `BigInt` attribution fee ledger on `/counter/parts`), **Supplier Accountability Scorecards & PO-Verified Reviews** (90-day on-time SLA %, fitment rate, comeback tracking), **Job-Bidding Intelligence & Pre-Bid Gotchas** (shop historical labor median/IQR, NHTSA/CC-BY-SA playbooks, SAE J2012 DTC classification, and `[+ Save Tech Tip]`), and **Color-Coded Shop Dispatch** (`To Start`, `Waiting on Parts` + `PARTS LATE` alerts, `In Progress`, `Finished` across `/counter`, `/counter/schedule`, and `/bay`) — building on V1.6 Boomer-Proof UX, V1.5 installers/QR/DTCs, V1.4 retention/booking/backups, and V1.3 integrations.
 
 ---
 
@@ -10,8 +10,9 @@ An all-in-one, self-hostable and cloud-ready open-source **Shop Management Syste
 
 Running any local or Docker setup initializes a realistic, multi-role demo environment for **Genuine Motors** (`68 Hamilton Dr, Suite H, Novato, CA 94949` · California BAR `ARD-00294812` / EPA `CAL000492811` · public booking link `/book/genuine-motors`) alongside an isolated second tenant (**Hudson Valley Motors**, `NY_82`) to verify `FORCE ROW LEVEL SECURITY` isolation:
 
-- **100+ Realistic Repair Orders & 4-Step Guided Builder** spanning `INTAKE`, `INSPECTION`, `AWAITING_AUTH`, `WAITING_PARTS`, `IN_BAY`, `QC_ROAD_TEST`, `READY_PICKUP`, `INVOICED`, and `CLOSED` workflow lanes (drag-and-drop Kanban + 50-line-item RO builder with 1-click next-step banner).
-- **27-Point Safety & Electrical DVI + OBD-II DTCs** with tire tread/PSI/DOT, brake pad mm, and battery CCA health matrix, scan-report DTC parser (`P0420`, `P0171` -> 1-click diagnostic labor job), bay tablet offline-first IndexedDB media outbox, and live technician timeclock.
+- **100+ Realistic Repair Orders & Color-Coded Dispatch** spanning `INTAKE`, `INSPECTION`, `AWAITING_AUTH`, `WAITING_PARTS`, `IN_BAY`, `QC_ROAD_TEST`, `READY_PICKUP`, `INVOICED`, and `CLOSED` workflow lanes with a 4-pill Shop Floor Summary Strip, `PARTS LATE` SLA alerts, drag-and-drop Kanban, 4-step guided RO builder, and Job-Bidding Intelligence (`Honda Accord`, `GMC Yukon`, `Toyota 4Runner`, `P0420`, `P0171` playbooks).
+- **Local Parts Marketplace & Supplier Accountability** with 4 Novato / North Bay supplier branches (`ACDelco Bay Area`, `NAPA Novato`, `Worldpac San Rafael`, `O'Reilly Petaluma`), OEM-to-aftermarket interchange cross-referencing, idempotent Marketplace PO ordering, hotshot ETA tracking, and PO-verified supplier reviews.
+- **27-Point Safety & Electrical DVI + OBD-II DTCs** with tire tread/PSI/DOT, brake pad mm, and battery CCA health matrix, scan-report DTC parser (`P0420`, `P0171` -> 1-click diagnostic labor job & Pre-Bid Gotchas), bay tablet offline-first IndexedDB media outbox, and live technician timeclock.
 - **Zero-Config Customer Magic-Link Portal & Public Booking** (`/approve/:token` with Top-Down Car Silhouette health card + line-item approve/decline & digital signature; `/book/genuine-motors` for 7-day slot requests synced to the `/counter/schedule` Bay 1–4 hourly timeline).
 - **Competitor CSV Migration, Retention Follow-Ups, Reports & Custom Branding** (`/counter/import` auto-detecting Mitchell 1 / Tekmetric / Shop-Ware / AutoLeap / Shopmonkey / RO Writer, `/counter/followups`, `/counter/reports` revenue trend & mix charts in `bigint` cents, and `/counter/settings` for Shop Logo upload, Mobile Bay QR connect & SHA-256 backups).
 
@@ -23,15 +24,21 @@ Running any local or Docker setup initializes a realistic, multi-role demo envir
 
 ## Screenshots
 
-### Service Counter Dispatch & 4-Step Guided Repair Order Builder
+### Color-Coded Service Counter Dispatch & Job-Bidding Intelligence
 
-| Daylight Light Theme (Simple Mode) | Under-Lift Dark Theme |
+| Daylight Light Theme (Dispatch + Parts ETA) | Under-Lift Dark Theme |
 | --- | --- |
 | ![Service Counter Daylight](docs/screenshots/full-counter-daylight.png) | ![Service Counter Under-Lift](docs/screenshots/full-counter-underlift.png) |
 
-| Guided Repair Order Builder | Bay Digital Vehicle Inspection |
+| Guided RO Builder & Job Intel Playbooks | Bay DVI Workbench & Queue |
 | --- | --- |
 | ![Guided Repair Order Builder](docs/screenshots/full-ro-daylight.png) | ![Bay DVI Daylight](docs/screenshots/full-bay-daylight.png) |
+
+### Local Parts Marketplace & Supplier Accountability Scorecards
+
+| Local Parts Marketplace & Cross-Ref Tiers | Supplier Accountability Scorecards & PO Reviews |
+| --- | --- |
+| ![Local Parts Marketplace](docs/screenshots/full-parts-daylight.png) | ![Supplier Scorecards](docs/screenshots/full-scorecards-daylight.png) |
 
 ### Customer Portal (Car Silhouette Health Card), Hourly Bay Timeline & Owner Charts
 

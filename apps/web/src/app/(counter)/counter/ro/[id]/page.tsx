@@ -750,6 +750,18 @@ export default function RoBuilderPage() {
               onTabChange={setSplitTab}
               selectedJobId={selectedJobId}
               onAddPartToJob={handleAddPartFromLookup}
+              onAddLaborToJob={async (hours, title) => {
+                if (!selectedJobId) return;
+                await handleAddLineItem({
+                  job_id: selectedJobId,
+                  line_type: 'REPAIR_LABOR',
+                  part_condition: 'OEM',
+                  description: title,
+                  qty: 1,
+                  billed_hours: hours,
+                  unit_cost_cents: 0,
+                });
+              }}
               onCreateJobFromFinding={handleCreateJobFromFinding}
             />
           </div>

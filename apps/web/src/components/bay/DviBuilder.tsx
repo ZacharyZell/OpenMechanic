@@ -57,6 +57,7 @@ import {
 } from '@/lib/offline/outbox';
 import { useOfflineOutbox } from './OfflineOutboxContext';
 import { PhotoAnnotatorModal } from './PhotoAnnotatorModal';
+import { JobIntelPanel } from '@/components/counter/JobIntelPanel';
 
 const MEASUREMENT_CHIPS = [
   '2mm',
@@ -203,6 +204,7 @@ export function DviBuilder({ roId }: { roId: string }) {
   const [scanText, setScanText] = useState('');
   const [dtcBusy, setDtcBusy] = useState(false);
   const [dtcStatusMsg, setDtcStatusMsg] = useState<string | null>(null);
+  const [expandedIntelDtc, setExpandedIntelDtc] = useState<string | null>(null);
 
   const loadInspection = useCallback(async () => {
     setErrorMsg(null);
@@ -1486,65 +1488,96 @@ export function DviBuilder({ roId }: { roId: string }) {
                 <div
                   key={dtc.id}
                   data-testid={`dtc-row-${dtc.code}`}
-                  className="rounded-xl border-2 border-[var(--border-strong)] bg-[var(--bg-canvas)] p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                  className="rounded-xl border-2 border-[var(--border-strong)] bg-[var(--bg-canvas)] p-3 flex flex-col gap-3"
                 >
-                  <div className="min-w-0 flex flex-col gap-1">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <Badge
-                        variant={
-                          dtc.severity === 'CRITICAL'
-                            ? 'urgent'
-                            : dtc.severity === 'WARNING'
-                              ? 'monitor'
-                              : 'accent'
-                        }
-                        solid
-                        mono
-                      >
-                        {dtc.code}
-                      </Badge>
-                      <Badge variant="outline">{dtc.system}</Badge>
-                      <Badge variant="neutral">{dtc.status}</Badge>
-                      {dtc.linked_job_id && (
-                        <Badge variant="pass">Diag Job Linked</Badge>
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                    <div className="min-w-0 flex flex-col gap-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Badge
+                          variant={
+                            dtc.severity === 'CRITICAL'
+                              ? 'urgent'
+                              : dtc.severity === 'WARNING'
+                                ? 'monitor'
+                                : 'accent'
+                          }
+                          solid
+                          mono
+                        >
+                          {dtc.code}
+                        </Badge>
+                        <Badge variant="outline">{dtc.system}</Badge>
+                        <Badge variant="neutral">{dtc.status}</Badge>
+                        {dtc.linked_job_id && (
+                          <Badge variant="pass">Diag Job Linked</Badge>
+                        )}
+                      </div>
+                      <div className="text-sm font-bold text-[var(--text-primary)]">
+                        {dtc.description}
+                      </div>
+                      {dtc.freeze_frame_note && (
+                        <div className="text-xs text-[var(--text-secondary)]">
+                          Freeze-frame: {dtc.freeze_frame_note}
+                        </div>
                       )}
                     </div>
-                    <div className="text-sm font-bold text-[var(--text-primary)]">
-                      {dtc.description}
-                    </div>
-                    {dtc.freeze_frame_note && (
-                      <div className="text-xs text-[var(--text-secondary)]">
-                        Freeze-frame: {dtc.freeze_frame_note}
-                      </div>
-                    )}
-                  </div>
 
-                  <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    {!dtc.linked_job_id && (
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
                       <Button
                         type="button"
                         variant="secondary"
                         size="touch"
-                        loading={dtcBusy}
-                        onClick={() => void handleCreateJobFromDtc(dtc.id)}
-                        leftIcon={<Wrench className="h-4 w-4" aria-hidden="true" />}
-                        data-testid={`dtc-create-job-${dtc.code}`}
+                        onClick={() =>
+                          setExpandedIntelDtc((prev) =>
+                            prev === dtc.code ? null : dtc.code,
+                          )
+                        }
+                        data-testid={`dtc-intel-toggle-${dtc.code}`}
                       >
-                        + Add Diag Job
+                        {expandedIntelDtc === dtc.code
+                          ? 'Hide Intel'
+                          : 'Tech Intel & Tip'}
                       </Button>
-                    )}
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="touch"
-                      loading={dtcBusy}
-                      onClick={() => void handleDeleteDtc(dtc.id)}
-                      aria-label={`Delete DTC ${dtc.code}`}
-                      data-testid={`dtc-delete-${dtc.code}`}
-                    >
-                      <Trash2 className="h-4 w-4" aria-hidden="true" />
-                    </Button>
+                      {!dtc.linked_job_id && (
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="touch"
+                          loading={dtcBusy}
+                          onClick={() => void handleCreateJobFromDtc(dtc.id)}
+                          leftIcon={<Wrench className="h-4 w-4" aria-hidden="true" />}
+                          data-testid={`dtc-create-job-${dtc.code}`}
+                        >
+                          + Add Diag Job
+                        </Button>
+                      )}
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="touch"
+                        loading={dtcBusy}
+                        onClick={() => void handleDeleteDtc(dtc.id)}
+                        aria-label={`Delete DTC ${dtc.code}`}
+                        data-testid={`dtc-delete-${dtc.code}`}
+                      >
+                        <Trash2 className="h-4 w-4" aria-hidden="true" />
+                      </Button>
+                    </div>
                   </div>
+
+                  {expandedIntelDtc === dtc.code && (
+                    <div className="pt-2 border-t border-[var(--border-subtle)]">
+                      <JobIntelPanel
+                        roId={roId}
+                        year={roDetail?.vehicle?.year}
+                        make={roDetail?.vehicle?.make}
+                        model={roDetail?.vehicle?.model}
+                        engine={roDetail?.vehicle?.engine}
+                        initialDtc={dtc.code}
+                        compact
+                      />
+                    </div>
+                  )}
                 </div>
               ))}
             </div>

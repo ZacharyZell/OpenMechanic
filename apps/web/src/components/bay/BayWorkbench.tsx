@@ -28,6 +28,7 @@ import {
   CardHeader,
   CardTitle,
   ModalSheet,
+  VehicleStatusBadge,
 } from '@/components/ui';
 import {
   ApiError,
@@ -536,6 +537,11 @@ export function BayWorkbench() {
                   </div>
 
                   <div className="flex flex-col items-start sm:items-end gap-2">
+                    <VehicleStatusBadge
+                      laneStatus={item.lane_status}
+                      partsEtaSummary={item.parts_eta_summary}
+                      size="md"
+                    />
                     <PartsReadinessPill
                       readiness={item.parts_readiness}
                       eta={item.parts_eta}

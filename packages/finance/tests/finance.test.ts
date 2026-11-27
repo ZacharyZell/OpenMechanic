@@ -1,0 +1,558 @@
+import { describe, expect, it } from 'vitest';
+import {
+  FinanceMathError,
+  InvalidStateTransitionError,
+  STATE_TAX_PROFILES,
+  ShopSupplyComplianceError,
+  assertTransitionCoreCustomerStatus,
+  assertTransitionCoreVendorStatus,
+  assertTransitionPurchaseOrder,
+  assertTransitionRepairOrder,
+  assertTransitionRoRevision,
+  calculateCoreReturnCredit,
+  calculateInvoiceBalance,
+  calculateLineSubtotal,
+  calculatePartLinePricing,
+  calculatePartSellPrice,
+  calculatePartsGpBps,
+  calculateRoTotalsAndTax,
+  calculateShopSuppliesFee,
+  expandCoreUnitsForLine,
+  hoursToHundredths,
+  isRoRevisionSnapshotFrozen,
+  mulDivHalfUp,
+  qtyToMicro,
+  resolveLaborRateCents,
+  validateBarCeilingOverrun,
+} from '../src/index.js';
+
+describe('@openmechanic/finance', () => {
+  describe('mulDivHalfUp & scaling primitives', () => {
+    it('rounds symmetric half-away-from-zero without pre-truncating division', () => {
+      // 1.5 * 3 = 4.5 -> 5 (not truncated 1*3=3 or 4)
+      expect(mulDivHalfUp(15_000n, 3n, 10_000n)).toBe(5n);
+      // -1.5 * 3 = -4.5 -> -5
+      expect(mulDivHalfUp(-15_000n, 3n, 10_000n)).toBe(-5n);
+      // 0.0049 * 100 -> 0
+      expect(mulDivHalfUp(49n, 100n, 10_000n)).toBe(0n);
+      // Exact half
+      expect(mulDivHalfUp(1n, 1n, 2n)).toBe(1n);
+      expect(mulDivHalfUp(-1n, 1n, 2n)).toBe(-1n);
+      expect(() => mulDivHalfUp(1n, 1n, 0n)).toThrow(FinanceMathError);
+
+      expect(qtyToMicro('2.5')).toBe(25_000n);
+      expect(hoursToHundredths('1.75')).toBe(175n);
+    });
+
+    it('calculates line subtotals accurately for parts, labor, and core-bearing parts', () => {
+      const part = calculateLineSubtotal({
+        lineType: 'PART',
+        qtyMicro: 20_000n, // 2
+        unitPriceCents: 4999n,
+        corePriceCents: 1500n,
+        hoursHundredths: 0n,
+        laborRateCents: 0n,
+        discountCents: 500n,
+      });
+      expect(part.grossLineCents).toBe(9998n);
+      expect(part.lineSubtotalCents).toBe(9498n);
+      expect(part.coreSubtotalCents).toBe(3000n);
+
+      const labor = calculateLineSubtotal({
+        lineType: 'REPAIR_LABOR',
+        qtyMicro: 0n,
+        unitPriceCents: 0n,
+        hoursHundredths: 155n, // 1.55 hrs
+        laborRateCents: 16500n, // $165/hr -> 25575 cents
+        discountCents: 0n,
+      });
+      expect(labor.lineSubtotalCents).toBe(25575n);
+
+      // Fractional qty rejected on core-bearing parts
+      expect(() =>
+        calculateLineSubtotal({
+          lineType: 'PART',
+          qtyMicro: 15_000n, // 1.5
+          unitPriceCents: 5000n,
+          corePriceCents: 1000n,
+          hoursHundredths: 0n,
+          laborRateCents: 0n,
+          discountCents: 0n,
+        }),
+      ).toThrow(FinanceMathError);
+    });
+  });
+
+  describe('Parts markup matrices & strict core exclusion', () => {
+    it('supports MULTIPLIER, TARGET_GP (< 9900n), COMPOUND_GRADUATED, and minGpFloorBps', () => {
+      const mult = calculatePartSellPrice(5000n, {
+        mode: 'MULTIPLIER',
+        minGpFloorBps: 4000n,
+        tiers: [{ minCostCents: 0n, maxCostCents: null, multiplierBps: 20_000n }],
+      });
+      expect(mult.unitSellCents).toBe(10_000n);
+      expect(mult.gpBps).toBe(5000n);
+      expect(mult.floorApplied).toBe(false);
+
+      // Floor enforcement clamps 1.2x (16.67% GP) up to 40% GP (1.6667x -> 8333)
+      const floored = calculatePartSellPrice(5000n, {
+        mode: 'MULTIPLIER',
+        minGpFloorBps: 4000n,
+        tiers: [{ minCostCents: 0n, maxCostCents: null, multiplierBps: 12_000n }],
+      });
+      expect(floored.floorApplied).toBe(true);
+      expect(floored.unitSellCents).toBe(8333n);
+
+      const targetGp = calculatePartSellPrice(6000n, {
+        mode: 'TARGET_GP',
+        minGpFloorBps: 0n,
+        tiers: [{ minCostCents: 0n, maxCostCents: null, targetGpBps: 4000n }],
+      });
+      expect(targetGp.unitSellCents).toBe(10_000n);
+
+      expect(() =>
+        calculatePartSellPrice(1000n, {
+          mode: 'TARGET_GP',
+          minGpFloorBps: 0n,
+          tiers: [{ minCostCents: 0n, maxCostCents: null, targetGpBps: 9900n }],
+        }),
+      ).toThrow(FinanceMathError);
+
+      // Compound graduated: $0-$10 @ 3.0x ($30), $10-$50 @ 2.0x ($80), $50+ @ 1.5x ($30 on $20) = $140 on $70 cost
+      const compound = calculatePartSellPrice(7000n, {
+        mode: 'COMPOUND_GRADUATED',
+        minGpFloorBps: 0n,
+        tiers: [
+          { minCostCents: 0n, maxCostCents: 1000n, multiplierBps: 30_000n },
+          { minCostCents: 1000n, maxCostCents: 5000n, multiplierBps: 20_000n },
+          { minCostCents: 5000n, maxCostCents: null, multiplierBps: 15_000n },
+        ],
+      });
+      expect(compound.unitSellCents).toBe(14_000n);
+    });
+
+    it('strictly excludes core deposits from markup and Parts GP%', () => {
+      const matrix = {
+        mode: 'MULTIPLIER' as const,
+        minGpFloorBps: 0n,
+        tiers: [{ minCostCents: 0n, maxCostCents: null, multiplierBps: 20_000n }],
+      };
+      const withCore = calculatePartLinePricing({
+        unitCostCents: 5000n,
+        corePriceCents: 4500n,
+        matrix,
+      });
+      const withoutCore = calculatePartLinePricing({
+        unitCostCents: 5000n,
+        corePriceCents: 0n,
+        matrix,
+      });
+
+      expect(withCore.unitSellCents).toBe(withoutCore.unitSellCents);
+      expect(withCore.gpBps).toBe(withoutCore.gpBps);
+      expect(withCore.corePriceCents).toBe(4500n);
+      expect(
+        calculatePartsGpBps({ partsRetailCents: 10_000n, partsCostCents: 5000n }),
+      ).toBe(5000n);
+    });
+  });
+
+  describe('Hierarchical labor rate resolution', () => {
+    const shopMatrix = {
+      baseRateCents: 15_000n,
+      mode: 'TIERED_HOURS' as const,
+      tiers: [
+        { minHoursHundredths: 0n, maxHoursHundredths: 100n, rateCents: 17_500n, label: 'Quick' },
+        { minHoursHundredths: 101n, maxHoursHundredths: null, rateCents: 15_500n, label: 'Std' },
+      ],
+    };
+    const customerMatrix = {
+      baseRateCents: 13_500n,
+      mode: 'FLAT' as const,
+      tiers: [],
+    };
+
+    it('resolves Line -> Vehicle -> Customer Matrix -> Shop Matrix -> Base Rate', () => {
+      expect(
+        resolveLaborRateCents({
+          hoursHundredths: 50n,
+          lineOverrideRateCents: 19_000n,
+          vehicleOverrideRateCents: 12_000n,
+          customerMatrix,
+          shopMatrix,
+          shopBaseRateCents: 14_000n,
+        }).source,
+      ).toBe('LINE_OVERRIDE');
+
+      expect(
+        resolveLaborRateCents({
+          hoursHundredths: 50n,
+          vehicleOverrideRateCents: 12_000n,
+          customerMatrix,
+          shopMatrix,
+          shopBaseRateCents: 14_000n,
+        }),
+      ).toEqual({ rateCents: 12_000n, source: 'VEHICLE_OVERRIDE', tierLabel: null });
+
+      expect(
+        resolveLaborRateCents({
+          hoursHundredths: 50n,
+          customerMatrix,
+          shopMatrix,
+          shopBaseRateCents: 14_000n,
+        }).rateCents,
+      ).toBe(13_500n);
+
+      expect(
+        resolveLaborRateCents({
+          hoursHundredths: 50n,
+          shopMatrix,
+          shopBaseRateCents: 14_000n,
+        }),
+      ).toEqual({ rateCents: 17_500n, source: 'SHOP_MATRIX', tierLabel: 'Quick' });
+
+      expect(
+        resolveLaborRateCents({
+          hoursHundredths: 50n,
+          shopBaseRateCents: 14_000n,
+        }).source,
+      ).toBe('SHOP_BASE_RATE');
+    });
+  });
+
+  describe('Shop supplies & environmental fee engine', () => {
+    it('enforces fee_exempt suppression, min/max caps, and CA_BAR unitemized block', () => {
+      const pctRule = {
+        enabled: true,
+        basis: 'LABOR' as const,
+        rateBps: 500n, // 5%
+        flatCents: 0n,
+        perTireCents: 0n,
+        minCents: 500n,
+        maxCapCents: 3500n,
+        itemizedOnly: false,
+      };
+
+      expect(() =>
+        calculateShopSuppliesFee({
+          complianceProfile: 'CA_BAR',
+          customerFeeExempt: false,
+          rule: pctRule,
+          laborSubtotalCents: 20_000n,
+          partsSubtotalCents: 10_000n,
+        }),
+      ).toThrow(ShopSupplyComplianceError);
+
+      // Exempt customer suppresses fee
+      expect(
+        calculateShopSuppliesFee({
+          complianceProfile: 'STANDARD',
+          customerFeeExempt: true,
+          rule: pctRule,
+          laborSubtotalCents: 20_000n,
+          partsSubtotalCents: 10_000n,
+        }),
+      ).toEqual({
+        feeCents: 0n,
+        suppressed: true,
+        suppressedReason: 'CUSTOMER_FEE_EXEMPT',
+      });
+
+      // Min cap & max cap
+      expect(
+        calculateShopSuppliesFee({
+          complianceProfile: 'STANDARD',
+          customerFeeExempt: false,
+          rule: pctRule,
+          laborSubtotalCents: 5000n, // 5% = 250 -> clamped to min 500
+          partsSubtotalCents: 0n,
+        }).feeCents,
+      ).toBe(500n);
+
+      expect(
+        calculateShopSuppliesFee({
+          complianceProfile: 'STANDARD',
+          customerFeeExempt: false,
+          rule: pctRule,
+          laborSubtotalCents: 100_000n, // 5% = 5000 -> clamped to max 3500
+          partsSubtotalCents: 0n,
+        }).feeCents,
+      ).toBe(3500n);
+    });
+  });
+
+  describe('Split-tax, discount_tax_scope, rate_ppm & state profiles', () => {
+    it('applies CA parts-only vs NY full-service taxability and all 4 discount_tax_scope modes', () => {
+      const caProfile = {
+        ...STATE_TAX_PROFILES.CA,
+        taxCalculationMode: 'BUCKET_HALF_UP' as const,
+        combinedRatePpm: 88_750n, // 8.875%
+        components: [
+          { name: 'CA State', level: 'STATE' as const, ratePpm: 60_000n },
+          { name: 'County/Local', level: 'COUNTY' as const, ratePpm: 28_750n },
+        ],
+      };
+
+      const lines = [
+        { id: 'p1', lineType: 'PART' as const, lineSubtotalCents: 10_000n },
+        { id: 'l1', lineType: 'REPAIR_LABOR' as const, lineSubtotalCents: 10_000n },
+      ];
+
+      // PRO_RATA_BY_SUBTOTAL: $20 discount splits $10 parts / $10 labor -> taxable base = $90 -> 9000 * 0.08875 = 798.75
+      // Component split: 9000 * 0.06 = 540; 9000 * 0.02875 = 258.75 -> 259 -> total 799
+      const proRata = calculateRoTotalsAndTax({
+        profile: caProfile,
+        customerTaxExempt: false,
+        lines: [
+          ...lines,
+          {
+            id: 'd1',
+            lineType: 'DISCOUNT',
+            lineSubtotalCents: -2000n,
+            discountAmountCents: 2000n,
+            discountTaxScope: 'PRO_RATA_BY_SUBTOTAL',
+          },
+        ],
+      });
+      expect(proRata.taxableBaseCents).toBe(9000n);
+      expect(proRata.nonTaxableBaseCents).toBe(9000n);
+      expect(proRata.taxCents).toBe(799n);
+      expect(proRata.grandTotalCents).toBe(18_799n);
+
+      // PARTS_ONLY reduces only taxable parts -> taxable base = $80
+      const partsOnly = calculateRoTotalsAndTax({
+        profile: caProfile,
+        customerTaxExempt: false,
+        lines: [
+          ...lines,
+          {
+            id: 'd1',
+            lineType: 'DISCOUNT',
+            lineSubtotalCents: -2000n,
+            discountAmountCents: 2000n,
+            discountTaxScope: 'PARTS_ONLY',
+          },
+        ],
+      });
+      expect(partsOnly.taxableBaseCents).toBe(8000n);
+
+      // LABOR_ONLY reduces only non-taxable labor -> taxable base stays $100
+      const laborOnly = calculateRoTotalsAndTax({
+        profile: caProfile,
+        customerTaxExempt: false,
+        lines: [
+          ...lines,
+          {
+            id: 'd1',
+            lineType: 'DISCOUNT',
+            lineSubtotalCents: -2000n,
+            discountAmountCents: 2000n,
+            discountTaxScope: 'LABOR_ONLY',
+          },
+        ],
+      });
+      expect(laborOnly.taxableBaseCents).toBe(10_000n);
+
+      // PRE_TAX_NON_TAXABLE never reduces taxable base
+      const preTaxNonTax = calculateRoTotalsAndTax({
+        profile: caProfile,
+        customerTaxExempt: false,
+        lines: [
+          ...lines,
+          {
+            id: 'd1',
+            lineType: 'DISCOUNT',
+            lineSubtotalCents: -2000n,
+            discountAmountCents: 2000n,
+            discountTaxScope: 'PRE_TAX_NON_TAXABLE',
+          },
+        ],
+      });
+      expect(preTaxNonTax.taxableBaseCents).toBe(10_000n);
+      expect(preTaxNonTax.nonTaxableBaseCents).toBe(8_000n);
+      expect(preTaxNonTax.discountCents).toBe(2_000n);
+
+      // Excessive discounts cap cleanly at eligible buckets, preserving conservation & >= 0n
+      const overDiscounted = calculateRoTotalsAndTax({
+        profile: caProfile,
+        customerTaxExempt: false,
+        lines: [
+          ...lines,
+          {
+            id: 'd-over-parts',
+            lineType: 'DISCOUNT',
+            lineSubtotalCents: -50_000n,
+            discountAmountCents: 50_000n,
+            discountTaxScope: 'PARTS_ONLY',
+          },
+          {
+            id: 'd-over-nontax',
+            lineType: 'DISCOUNT',
+            lineSubtotalCents: -50_000n,
+            discountAmountCents: 50_000n,
+            discountTaxScope: 'PRE_TAX_NON_TAXABLE',
+          },
+        ],
+      });
+      expect(overDiscounted.discountCents).toBe(20_000n);
+      expect(overDiscounted.taxableBaseCents).toBe(0n);
+      expect(overDiscounted.nonTaxableBaseCents).toBe(0n);
+      expect(overDiscounted.grandTotalCents).toBe(0n);
+
+      // NY full-service taxes both parts & repair labor
+      const ny = calculateRoTotalsAndTax({
+        profile: {
+          ...STATE_TAX_PROFILES.NY,
+          taxCalculationMode: 'LINE_HALF_UP',
+          combinedRatePpm: 80_000n, // 8%
+        },
+        customerTaxExempt: false,
+        lines,
+      });
+      expect(ny.taxableBaseCents).toBe(20_000n);
+      expect(ny.taxCents).toBe(1600n);
+
+      // Tax-exempt certificate zeroes all tax
+      const exempt = calculateRoTotalsAndTax({
+        profile: caProfile,
+        customerTaxExempt: true,
+        taxExemptCertNo: 'CA-RESALE-9988',
+        lines,
+      });
+      expect(exempt.taxExemptApplied).toBe(true);
+      expect(exempt.taxCents).toBe(0n);
+    });
+  });
+
+  describe('Core deposits, invoice balance, BAR ceilings & state machines', () => {
+    it('supports partial multi-unit core return credits with core tax reversal', () => {
+      const units = expandCoreUnitsForLine({
+        roLineItemId: 'line-caliper-1',
+        qty: 2,
+        unitCustomerCoreCents: 5000n,
+        unitVendorCoreCents: 4000n,
+        coreTaxable: true,
+        combinedRatePpm: 80_000n, // 8% -> 400 cents/unit
+      });
+      expect(units).toHaveLength(2);
+      expect(units[0]?.customerCoreTaxCents).toBe(400n);
+
+      // Return only 1 of 2 cores
+      const partialCredit = calculateCoreReturnCredit({
+        units: [units[0]!],
+        refundTaxOnCoreReturn: true,
+      });
+      expect(partialCredit).toEqual({
+        unitIndices: [1],
+        subtotalCents: 5000n,
+        taxCents: 400n,
+        totalCreditCents: 5400n,
+      });
+
+      // Prevent double-refunding an already credited unit
+      expect(() =>
+        calculateCoreReturnCredit({
+          units: [{ ...units[0]!, customerStatus: 'CREDITED_TO_CUSTOMER' }],
+          refundTaxOnCoreReturn: true,
+        }),
+      ).toThrow(FinanceMathError);
+    });
+
+    it('computes invoice balance equation ignoring PENDING/FAILED entries', () => {
+      const bal = calculateInvoiceBalance({
+        grandTotalCents: 50_000n,
+        payments: [
+          { amountCents: 20_000n, status: 'SETTLED' },
+          { amountCents: 15_000n, status: 'PENDING' },
+          { amountCents: 5_000n, status: 'FAILED' },
+        ],
+        refunds: [{ amountCents: 2_500n, status: 'SETTLED' }],
+        creditMemos: [{ totalCents: 5_400n }],
+      });
+      // 50000 - 20000 + 2500 - 5400 = 27100
+      expect(bal.balanceDueCents).toBe(27_100n);
+      expect(bal.derivedStatus).toBe('PARTIALLY_PAID');
+    });
+
+    it('enforces CA_BAR $0, NY_82 $0, and FL_559 max($10, 10%) capped at $50 boundaries', () => {
+      expect(
+        validateBarCeilingOverrun({
+          complianceProfile: 'CA_BAR',
+          authorizedCeilingCents: 50_000n,
+          proposedTotalCents: 50_001n,
+        }).allowed,
+      ).toBe(false);
+
+      expect(
+        validateBarCeilingOverrun({
+          complianceProfile: 'NY_82',
+          authorizedCeilingCents: 50_000n,
+          proposedTotalCents: 50_001n,
+        }).allowed,
+      ).toBe(false);
+
+      // FL_559 on $50 -> max($10, $5) = $10 (1000n)
+      const flSmall = validateBarCeilingOverrun({
+        complianceProfile: 'FL_559',
+        authorizedCeilingCents: 5000n,
+        proposedTotalCents: 6000n,
+      });
+      expect(flSmall.maxPermittedOverageCents).toBe(1000n);
+      expect(flSmall.allowed).toBe(true);
+
+      // FL_559 on $300 -> 10% = $30 (3000n)
+      const flMid = validateBarCeilingOverrun({
+        complianceProfile: 'FL_559',
+        authorizedCeilingCents: 30_000n,
+        proposedTotalCents: 33_001n,
+      });
+      expect(flMid.maxPermittedOverageCents).toBe(3000n);
+      expect(flMid.allowed).toBe(false);
+
+      // FL_559 on $1000 -> capped at $50 (5000n)
+      const flCap = validateBarCeilingOverrun({
+        complianceProfile: 'FL_559',
+        authorizedCeilingCents: 100_000n,
+        proposedTotalCents: 105_000n,
+      });
+      expect(flCap.maxPermittedOverageCents).toBe(5000n);
+      expect(flCap.allowed).toBe(true);
+    });
+
+    it('enforces forward-only state machine transitions across revisions, ROs, POs, and cores', () => {
+      expect(isRoRevisionSnapshotFrozen('DRAFT')).toBe(false);
+      expect(isRoRevisionSnapshotFrozen('SENT')).toBe(true);
+
+      expect(() => assertTransitionRoRevision('DRAFT', 'SENT')).not.toThrow();
+      expect(() => assertTransitionRoRevision('AUTHORIZED', 'DRAFT')).toThrow(
+        InvalidStateTransitionError,
+      );
+
+      expect(() => assertTransitionRepairOrder('INTAKE', 'AWAITING_AUTH')).not.toThrow();
+      expect(() => assertTransitionRepairOrder('INVOICED', 'IN_BAY')).toThrow(
+        InvalidStateTransitionError,
+      );
+
+      expect(() =>
+        assertTransitionPurchaseOrder('DRAFT', 'SUBMITTED'),
+      ).not.toThrow();
+      expect(() => assertTransitionPurchaseOrder('BILLED', 'RECEIVED')).toThrow(
+        InvalidStateTransitionError,
+      );
+
+      expect(() =>
+        assertTransitionCoreCustomerStatus('CHARGED_TO_CUSTOMER', 'OLD_CORE_RETURNED'),
+      ).not.toThrow();
+      expect(() =>
+        assertTransitionCoreCustomerStatus('CREDITED_TO_CUSTOMER', 'OLD_CORE_RETURNED'),
+      ).toThrow(InvalidStateTransitionError);
+
+      expect(() =>
+        assertTransitionCoreVendorStatus('PENDING_REMOVAL', 'IN_CORE_BIN'),
+      ).not.toThrow();
+      expect(() =>
+        assertTransitionCoreVendorStatus('VENDOR_CREDITED', 'SHIPPED_TO_VENDOR'),
+      ).toThrow(InvalidStateTransitionError);
+    });
+  });
+});

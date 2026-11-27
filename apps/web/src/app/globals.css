@@ -1,0 +1,125 @@
+@import 'tailwindcss';
+@import '../styles/tokens.css';
+
+@layer base {
+  html,
+  body {
+    max-width: 100%;
+    overflow-x: clip;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
+  *:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+  }
+
+  /* Prevent iOS Safari auto-zoom on form field focus */
+  @media (max-width: 768px) {
+    input,
+    select,
+    textarea {
+      font-size: 16px;
+    }
+  }
+}
+
+/* Mandatory tabular alignment for prices, GP%, timers, hours, and odometers */
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Technical monospace for 17-char VINs, DTCs, SKUs, Key Tags, and PO #s */
+.mono-code {
+  font-family: var(--font-mono);
+  font-variant-ligatures: none;
+  letter-spacing: -0.01em;
+}
+
+/* Dynamic viewport height utilities (iOS Safari toolbar-safe) */
+.min-h-safe-screen {
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+
+.h-safe-screen {
+  height: 100vh;
+  height: 100dvh;
+}
+
+/* Safe-area inset utilities (notch, Dynamic Island, Android gesture bar) */
+.safe-pt {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.safe-pb {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.safe-pl {
+  padding-left: env(safe-area-inset-left, 0px);
+}
+
+.safe-pr {
+  padding-right: env(safe-area-inset-right, 0px);
+}
+
+.safe-px {
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+}
+
+.safe-p {
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  padding-left: env(safe-area-inset-left, 0px);
+}
+
+.sticky-safe-bottom {
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom, 0px));
+}
+
+/* Flat glare-safe surface helper for Shop Bay density-touch */
+.density-touch .om-card {
+  border-width: 2px;
+  border-color: var(--border-strong);
+  box-shadow: none;
+}
+
+/* Statutory BAR Estimate & Invoice Print Layout */
+@media print {
+  @page {
+    size: letter portrait;
+    margin: 0.5in;
+  }
+
+  html,
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+    font-size: 11pt;
+    overflow: visible !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-paper {
+    background: #ffffff !important;
+    color: #000000 !important;
+    border-color: #334155 !important;
+    box-shadow: none !important;
+  }
+
+  .print-avoid-break {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+}

@@ -1,0 +1,125 @@
+/* ==========================================================================
+ * OpenMechanic Design System Tokens (WCAG 2.2 AA/AAA Verified)
+ * Source: docs/research/03-ui-ux-best-practices-and-blueprint.md (§ 3.1 - § 3.3)
+ * ========================================================================== */
+
+:root,
+[data-theme='daylight'] {
+  color-scheme: light;
+
+  /* Typography */
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto,
+    sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco,
+    Consolas, monospace;
+
+  /* Core Surface & Border Tokens (Daylight Light) */
+  --bg-canvas: #FFFFFF;
+  --bg-surface: #F8FAFC;
+  --bg-surface-alt: #F1F5F9;
+  --border-subtle: #CBD5E1;
+  --border-strong: #64748B;
+
+  /* Core Text & Accent Tokens (Daylight Light) */
+  --text-primary: #0F172A;
+  --text-secondary: #334155;
+  --text-muted: #475569;
+  --accent-primary: #1D4ED8;
+  --accent-primary-fg: #FFFFFF;
+  --accent-solid: #1D4ED8;
+  --accent-solid-fg: #FFFFFF;
+  --focus-ring: #1D4ED8;
+
+  /* Traffic-Light Inspection Tokens (WCAG 1.4.1 Colorblind-Safe) */
+  --pass-bg: #F0FDF4;
+  --pass-fg: #166534;
+  --pass-solid: #15803D;
+  --pass-solid-fg: #FFFFFF;
+
+  --monitor-bg: #FFFBEB;
+  --monitor-fg: #92400E;
+  --monitor-solid: #F59E0B;
+  --monitor-solid-fg: #0F172A;
+
+  --urgent-bg: #FEF2F2;
+  --urgent-fg: #991B1B;
+  --urgent-solid: #B91C1C;
+  --urgent-solid-fg: #FFFFFF;
+
+  /* Density defaults (Desktop Counter) */
+  --hit-min: 36px;
+  --hit-primary: 40px;
+  --target-gutter: 8px;
+  --row-height: 36px;
+  --border-weight: 1px;
+  --surface-border: var(--border-subtle);
+  --surface-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+}
+
+[data-theme='underlift'] {
+  color-scheme: dark;
+
+  /* Core Surface & Border Tokens (Under-Lift Dark) */
+  --bg-canvas: #090D12;
+  --bg-surface: #111827;
+  --bg-surface-alt: #1E293B;
+  --border-subtle: #334155;
+  --border-strong: #94A3B8;
+
+  /* Core Text & Accent Tokens (Under-Lift Dark) */
+  --text-primary: #F8FAFC;
+  --text-secondary: #CBD5E1;
+  --text-muted: #94A3B8;
+  --accent-primary: #60A5FA;
+  --accent-primary-fg: #090D12;
+  --accent-solid: #2563EB;
+  --accent-solid-fg: #FFFFFF;
+  --focus-ring: #93C5FD;
+
+  /* Traffic-Light Inspection Tokens (WCAG 1.4.1 Colorblind-Safe) */
+  --pass-bg: #052E16;
+  --pass-fg: #BBF7D0;
+  --pass-solid: #22C55E;
+  --pass-solid-fg: #090D12;
+
+  --monitor-bg: #3B2305;
+  --monitor-fg: #FDE68A;
+  --monitor-solid: #FBBF24;
+  --monitor-solid-fg: #090D12;
+
+  --urgent-bg: #3B0D12;
+  --urgent-fg: #FECACA;
+  --urgent-solid: #DC2626;
+  --urgent-solid-fg: #FFFFFF;
+
+  --surface-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
+}
+
+/* Surface Density Modes (§ 3.3) */
+.density-compact {
+  --hit-min: 32px;
+  --hit-primary: 36px;
+  --target-gutter: 6px;
+  --row-height: 36px;
+  --border-weight: 1px;
+  --surface-border: var(--border-subtle);
+}
+
+.density-touch {
+  --hit-min: 48px;
+  --hit-primary: 56px;
+  --target-gutter: 14px;
+  --row-height: 72px;
+  --border-weight: 2px;
+  --surface-border: var(--border-strong);
+  --surface-shadow: none;
+}
+
+.density-portal {
+  --hit-min: 48px;
+  --hit-primary: 52px;
+  --target-gutter: 12px;
+  --row-height: 56px;
+  --border-weight: 2px;
+  --surface-border: var(--border-subtle);
+}

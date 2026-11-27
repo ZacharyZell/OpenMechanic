@@ -1,0 +1,34 @@
+{
+  "name": "openmechanic",
+  "private": true,
+  "version": "0.1.0",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "packageManager": "pnpm@12.23.0",
+  "engines": {
+    "node": ">=22.0.0",
+    "pnpm": ">=10.0.0"
+  },
+  "scripts": {
+    "setup:mac": "bash scripts/setup-mac.sh",
+    "start:mac": "bash scripts/start-mac.sh",
+    "install:mac-app": "bash scripts/install-mac-app.sh",
+    "uninstall:mac-app": "bash scripts/uninstall-mac-app.sh",
+    "dev:api": "pnpm --filter @openmechanic/api dev",
+    "dev:web": "pnpm --filter @openmechanic/web dev",
+    "build": "turbo run build",
+    "typecheck": "turbo run typecheck",
+    "test": "turbo run test",
+    "test:e2e": "pnpm --filter @openmechanic/e2e test:e2e",
+    "lint": "turbo run lint"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "@types/pg": "^8.11.11",
+    "fast-check": "^3.23.2",
+    "tsx": "^4.19.3",
+    "turbo": "^2.5.0",
+    "typescript": "^5.8.2",
+    "vitest": "^3.1.1"
+  }
+}

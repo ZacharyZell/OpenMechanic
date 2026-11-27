@@ -1,0 +1,270 @@
+'use client';
+
+import React, { useState } from 'react';
+import Link from 'next/link';
+import {
+  ClipboardList,
+  LogIn,
+  LogOut,
+  Menu,
+  Package,
+  Settings,
+  Upload,
+  Wrench,
+  X,
+} from 'lucide-react';
+import { ThemeToggle } from './ThemeToggle';
+
+export interface AppTopBarUser {
+  fullName: string;
+  roleCode?: string;
+  shopName?: string;
+}
+
+export interface AppTopBarProps {
+  activeSurface?: 'home' | 'counter' | 'bay' | 'parts' | 'import' | 'settings';
+  user?: AppTopBarUser | null;
+  onLogout?: () => void | Promise<void>;
+  rightSlot?: React.ReactNode;
+  touchMode?: boolean;
+  className?: string;
+}
+
+const NAV_ITEMS = [
+  {
+    key: 'counter' as const,
+    label: 'Counter',
+    href: '/counter',
+    Icon: ClipboardList,
+  },
+  {
+    key: 'bay' as const,
+    label: 'Bay',
+    href: '/bay',
+    Icon: Wrench,
+  },
+  {
+    key: 'parts' as const,
+    label: 'Parts',
+    href: '/counter/parts',
+    Icon: Package,
+  },
+  {
+    key: 'import' as const,
+    label: 'Import',
+    href: '/counter/import',
+    Icon: Upload,
+  },
+  {
+    key: 'settings' as const,
+    label: 'Settings',
+    href: '/counter/settings',
+    Icon: Settings,
+  },
+];
+
+/**
+ * Cross-platform responsive application top bar.
+ * Switches cleanly between Counter, Bay, Parts, Import, Settings, and Login/Logout
+ * without header collision or horizontal overflow at 344px or 720px.
+ */
+export function AppTopBar({
+  activeSurface,
+  user,
+  onLogout,
+  rightSlot,
+  touchMode = false,
+  className = '',
+}: AppTopBarProps) {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const desktopInlineClass = 'hidden lg:flex';
+  const mobileDrawerClass = 'lg:hidden';
+
+  return (
+    <header
+      className={[
+        'no-print w-full border-b bg-[var(--bg-surface)] text-[var(--text-primary)] safe-pt',
+        touchMode
+          ? 'border-b-2 border-[var(--border-strong)]'
+          : 'border-[var(--border-subtle)]',
+        className,
+      ].join(' ')}
+    >
+      <div className="max-w-7xl mx-auto px-3 sm:px-5 py-2 flex items-center justify-between gap-2 min-w-0">
+        {/* Brand + Shop Context */}
+        <div className="flex items-center gap-2 min-w-0 flex-1 lg:flex-initial">
+          <Link
+            href="/"
+            className="inline-flex items-center gap-2 font-bold text-sm sm:text-base text-[var(--text-primary)] hover:opacity-90 min-h-[40px] min-w-0 max-w-full"
+          >
+            <span className="inline-flex h-7 w-7 items-center justify-center rounded-md bg-[var(--accent-solid)] text-[var(--accent-solid-fg)] shrink-0">
+              <Wrench className="h-4 w-4" aria-hidden="true" />
+            </span>
+            <span className="truncate">OpenMechanic</span>
+          </Link>
+          {user?.shopName && (
+            <span className="hidden xl:inline-block text-xs font-medium text-[var(--text-muted)] truncate max-w-[180px] border-l border-[var(--border-subtle)] pl-2">
+              {user.shopName}
+            </span>
+          )}
+        </div>
+
+        {/* Desktop / Wide-Tablet Primary Surface Switcher */}
+        <nav
+          aria-label="Primary surfaces"
+          className={`${desktopInlineClass} items-center gap-1.5 shrink-0`}
+        >
+          {NAV_ITEMS.map(({ key, label, href, Icon }) => {
+            const active = activeSurface === key;
+            return (
+              <Link
+                key={key}
+                href={href}
+                aria-current={active ? 'page' : undefined}
+                className={[
+                  'inline-flex items-center gap-1.5 rounded-lg font-semibold transition-colors whitespace-nowrap',
+                  touchMode
+                    ? 'min-h-[48px] px-3.5 text-sm'
+                    : 'min-h-[36px] px-3 text-xs sm:text-sm',
+                  active
+                    ? 'bg-[var(--accent-solid)] text-[var(--accent-solid-fg)]'
+                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface-alt)] hover:text-[var(--text-primary)]',
+                ].join(' ')}
+              >
+                <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>{label}</span>
+              </Link>
+            );
+          })}
+        </nav>
+
+        {/* Right Controls */}
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          {rightSlot}
+          <ThemeToggle
+            size={touchMode ? 'touch' : 'compact'}
+            compactLabel={true}
+          />
+          {user ? (
+            <div className={`${desktopInlineClass} items-center gap-2`}>
+              <span className="hidden xl:inline-block text-xs font-medium text-[var(--text-secondary)] truncate max-w-[140px]">
+                {user.fullName}
+              </span>
+              {onLogout && (
+                <button
+                  type="button"
+                  onClick={() => void onLogout()}
+                  className={[
+                    'inline-flex items-center gap-1.5 rounded-lg font-semibold border border-[var(--border-strong)]',
+                    'bg-[var(--bg-canvas)] text-[var(--text-primary)] hover:bg-[var(--bg-surface-alt)] cursor-pointer whitespace-nowrap',
+                    touchMode
+                      ? 'min-h-[48px] px-3 text-sm'
+                      : 'min-h-[36px] px-2.5 text-xs',
+                  ].join(' ')}
+                >
+                  <LogOut className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>Logout</span>
+                </button>
+              )}
+            </div>
+          ) : (
+            <Link
+              href="/"
+              className={[
+                desktopInlineClass,
+                'items-center gap-1.5 rounded-lg font-semibold border border-[var(--border-strong)]',
+                'bg-[var(--bg-canvas)] text-[var(--text-primary)] hover:bg-[var(--bg-surface-alt)] whitespace-nowrap',
+                touchMode
+                  ? 'min-h-[48px] px-3 text-sm'
+                  : 'min-h-[36px] px-2.5 text-xs',
+              ].join(' ')}
+            >
+              <LogIn className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>Sign In</span>
+            </Link>
+          )}
+
+          {/* Responsive Drawer Menu Toggle (prevents collision at 344px–720px) */}
+          <button
+            type="button"
+            onClick={() => setMenuOpen((prev) => !prev)}
+            aria-expanded={menuOpen}
+            aria-label={menuOpen ? 'Close navigation menu' : 'Open navigation menu'}
+            className={[
+              mobileDrawerClass,
+              'inline-flex items-center justify-center rounded-lg border-2 border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[var(--text-primary)] cursor-pointer shrink-0',
+              touchMode ? 'min-h-[48px] min-w-[48px]' : 'min-h-[44px] min-w-[44px]',
+            ].join(' ')}
+          >
+            {menuOpen ? (
+              <X className="h-5 w-5" aria-hidden="true" />
+            ) : (
+              <Menu className="h-5 w-5" aria-hidden="true" />
+            )}
+          </button>
+        </div>
+      </div>
+
+      {/* Narrow / Tablet Drawer (0 horizontal overflow at 320px–720px) */}
+      {menuOpen && (
+        <div
+          className={`${mobileDrawerClass} border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2.5 flex flex-col gap-2`}
+        >
+          <nav
+            aria-label="Mobile surfaces"
+            className="grid grid-cols-2 sm:grid-cols-3 gap-2"
+          >
+            {NAV_ITEMS.map(({ key, label, href, Icon }) => {
+              const active = activeSurface === key;
+              return (
+                <Link
+                  key={key}
+                  href={href}
+                  onClick={() => setMenuOpen(false)}
+                  aria-current={active ? 'page' : undefined}
+                  className={[
+                    'min-h-[48px] px-2 py-2 rounded-lg font-semibold text-xs flex flex-col items-center justify-center gap-1 border-2',
+                    active
+                      ? 'bg-[var(--accent-solid)] text-[var(--accent-solid-fg)] border-[var(--accent-solid)]'
+                      : 'bg-[var(--bg-surface)] text-[var(--text-primary)] border-[var(--border-strong)]',
+                  ].join(' ')}
+                >
+                  <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>{label}</span>
+                </Link>
+              );
+            })}
+          </nav>
+
+          <div className="flex items-center justify-between gap-2 pt-1 border-t border-[var(--border-subtle)]">
+            <span className="text-xs text-[var(--text-secondary)] truncate">
+              {user ? `${user.fullName}${user.shopName ? ` · ${user.shopName}` : ''}` : 'Not signed in'}
+            </span>
+            {user && onLogout ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  void onLogout();
+                }}
+                className="min-h-[44px] px-3 rounded-lg text-xs font-semibold border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)] inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+              >
+                <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Logout</span>
+              </button>
+            ) : (
+              <Link
+                href="/"
+                onClick={() => setMenuOpen(false)}
+                className="min-h-[44px] px-3 rounded-lg text-xs font-semibold border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)] inline-flex items-center gap-1.5 shrink-0"
+              >
+                <LogIn className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Sign In</span>
+              </Link>
+            )}
+          </div>
+        </div>
+      )}
+    </header>
+  );
+}

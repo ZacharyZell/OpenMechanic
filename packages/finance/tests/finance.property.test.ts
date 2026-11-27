@@ -1,0 +1,424 @@
+import { randomBytes } from 'node:crypto';
+import fc from 'fast-check';
+import { describe, expect, it } from 'vitest';
+import {
+  PortalApprovalDTOSchema,
+  TenantSecretCryptoError,
+  decryptTenantSecret,
+  encryptTenantSecret,
+  toPortalApprovalDTO,
+} from '@openmechanic/contracts';
+import {
+  STATE_TAX_PROFILES,
+  calculateCoreReturnCredit,
+  calculateInvoiceBalance,
+  calculateLineSubtotal,
+  calculatePartLinePricing,
+  calculateRoTotalsAndTax,
+  expandCoreUnitsForLine,
+  mulDivHalfUp,
+  validateBarCeilingOverrun,
+} from '../src/index.js';
+
+describe('@openmechanic/finance property-based invariants (10,000+ cases)', () => {
+  it('Property 1 (2,500 runs): mulDivHalfUp is exact, monotonic, and half-away-from-zero symmetric', () => {
+    fc.assert(
+      fc.property(
+        fc.bigInt({ min: -1_000_000_000n, max: 1_000_000_000n }),
+        fc.bigInt({ min: 0n, max: 1_000_000n }),
+        fc.bigInt({ min: 1n, max: 1_000_000n }),
+        (a, b, denom) => {
+          const pos = mulDivHalfUp(a, b, denom);
+          const neg = mulDivHalfUp(-a, b, denom);
+          expect(neg).toBe(-pos);
+
+          // Exact error bound: |2 * denom * pos - 2 * a * b| <= denom
+          const diff = 2n * denom * pos - 2n * a * b;
+          const absDiff = diff < 0n ? -diff : diff;
+          expect(absDiff <= denom).toBe(true);
+        },
+      ),
+      { numRuns: 2500 },
+    );
+  });
+
+  it('Property 2 (2,500 runs): split-tax & discount_tax_scope conserve totals with zero cent drift', () => {
+    fc.assert(
+      fc.property(
+        fc.array(
+          fc.record({
+            lineType: fc.constantFrom(
+              'PART' as const,
+              'REPAIR_LABOR' as const,
+              'DIAGNOSTIC_LABOR' as const,
+              'SUBLET' as const,
+              'SHOP_SUPPLY' as const,
+              'CORE_DEPOSIT' as const,
+            ),
+            qtyInt: fc.integer({ min: 1, max: 10 }),
+            unitPrice: fc.bigInt({ min: 0n, max: 500_000n }),
+            lineDiscount: fc.bigInt({ min: 0n, max: 5_000n }),
+            coreUnit: fc.bigInt({ min: 0n, max: 10_000n }),
+          }),
+          { minLength: 1, maxLength: 8 },
+        ),
+        fc.bigInt({ min: 0n, max: 500_000n }),
+        fc.constantFrom(
+          'PRO_RATA_BY_SUBTOTAL' as const,
+          'PARTS_ONLY' as const,
+          'LABOR_ONLY' as const,
+          'PRE_TAX_NON_TAXABLE' as const,
+        ),
+        fc.constantFrom('BUCKET_HALF_UP' as const, 'LINE_HALF_UP' as const),
+        fc.bigInt({ min: 0n, max: 150_000n }),
+        fc.boolean(),
+        fc.boolean(),
+        (rawLines, roDiscount, discountScope, taxMode, ratePpm, isNy, isTaxExempt) => {
+          const baseState = isNy ? STATE_TAX_PROFILES.NY : STATE_TAX_PROFILES.CA;
+          const lines = rawLines.map((rl, idx) => {
+            const isLabor =
+              rl.lineType === 'REPAIR_LABOR' || rl.lineType === 'DIAGNOSTIC_LABOR';
+            const qtyMicro = BigInt(rl.qtyInt) * 10_000n;
+            const hoursHundredths = BigInt(rl.qtyInt) * 100n;
+            const gross = isLabor
+              ? mulDivHalfUp(hoursHundredths, rl.unitPrice, 100n)
+              : mulDivHalfUp(qtyMicro, rl.unitPrice, 10_000n);
+            const disc = rl.lineDiscount <= gross ? rl.lineDiscount : gross;
+            const corePriceCents = rl.lineType === 'PART' ? rl.coreUnit : 0n;
+
+            const calc = calculateLineSubtotal({
+              lineType: rl.lineType,
+              qtyMicro,
+              unitPriceCents: rl.unitPrice,
+              corePriceCents,
+              hoursHundredths,
+              laborRateCents: rl.unitPrice,
+              discountCents: disc,
+            });
+
+            return {
+              id: `line-${idx}`,
+              lineType: rl.lineType,
+              lineSubtotalCents: calc.lineSubtotalCents,
+              coreSubtotalCents: calc.coreSubtotalCents,
+            };
+          });
+
+          const res = calculateRoTotalsAndTax({
+            profile: {
+              ...baseState,
+              taxCalculationMode: taxMode,
+              combinedRatePpm: ratePpm,
+            },
+            customerTaxExempt: isTaxExempt,
+            taxExemptCertNo: isTaxExempt ? 'CERT-123' : null,
+            lines: [
+              ...lines,
+              {
+                id: 'ro-disc',
+                lineType: 'DISCOUNT',
+                lineSubtotalCents: -roDiscount,
+                discountAmountCents: roDiscount,
+                discountTaxScope: discountScope,
+              },
+            ],
+          });
+
+          const preDiscount =
+            res.partsSubtotalCents +
+            res.laborSubtotalCents +
+            res.subletSubtotalCents +
+            res.feesSubtotalCents +
+            res.coresSubtotalCents;
+
+          expect(res.grandTotalCents).toBe(
+            preDiscount - res.discountCents + res.taxCents,
+          );
+          expect(res.taxableBaseCents + res.nonTaxableBaseCents).toBe(
+            preDiscount - res.discountCents,
+          );
+          expect(res.grandTotalCents >= 0n).toBe(true);
+          expect(res.taxableBaseCents >= 0n).toBe(true);
+          expect(res.nonTaxableBaseCents >= 0n).toBe(true);
+
+          if (isTaxExempt) {
+            expect(res.taxCents).toBe(0n);
+            expect(res.taxableBaseCents).toBe(0n);
+          }
+        },
+      ),
+      { numRuns: 2500 },
+    );
+  });
+
+  it('Property 3 (2,000 runs): parts markup & Parts GP% are strictly invariant to core charges and respect minGpFloorBps', () => {
+    fc.assert(
+      fc.property(
+        fc.bigInt({ min: 1n, max: 1_000_000n }),
+        fc.bigInt({ min: 0n, max: 200_000n }),
+        fc.bigInt({ min: 10_000n, max: 50_000n }),
+        fc.bigInt({ min: 0n, max: 7000n }),
+        fc.constantFrom('MULTIPLIER' as const, 'TARGET_GP' as const),
+        (unitCostCents, corePriceCents, multBps, floorBps, mode) => {
+          const matrix =
+            mode === 'MULTIPLIER'
+              ? {
+                  mode,
+                  minGpFloorBps: floorBps,
+                  tiers: [{ minCostCents: 0n, maxCostCents: null, multiplierBps: multBps }],
+                }
+              : {
+                  mode,
+                  minGpFloorBps: floorBps,
+                  tiers: [
+                    {
+                      minCostCents: 0n,
+                      maxCostCents: null,
+                      targetGpBps: floorBps < 9000n ? floorBps : 5000n,
+                    },
+                  ],
+                };
+
+          const withCore = calculatePartLinePricing({
+            unitCostCents,
+            corePriceCents,
+            matrix,
+          });
+          const withoutCore = calculatePartLinePricing({
+            unitCostCents,
+            corePriceCents: 0n,
+            matrix,
+          });
+
+          expect(withCore.unitSellCents).toBe(withoutCore.unitSellCents);
+          expect(withCore.gpBps).toBe(withoutCore.gpBps);
+          expect(withCore.corePriceCents).toBe(corePriceCents);
+
+          const minSell = mulDivHalfUp(unitCostCents, 10_000n, 10_000n - floorBps);
+          expect(withCore.unitSellCents >= minSell).toBe(true);
+        },
+      ),
+      { numRuns: 2000 },
+    );
+  });
+
+  it('Property 4 (2,000 runs): BAR ceiling boundaries hold strictly across CA_BAR, NY_82, and FL_559', () => {
+    fc.assert(
+      fc.property(
+        fc.bigInt({ min: 0n, max: 2_000_000n }),
+        fc.bigInt({ min: 0n, max: 10_000n }),
+        fc.constantFrom('CA_BAR' as const, 'NY_82' as const, 'FL_559' as const),
+        (ceiling, overage, profile) => {
+          const atCeiling = validateBarCeilingOverrun({
+            complianceProfile: profile,
+            authorizedCeilingCents: ceiling,
+            proposedTotalCents: ceiling,
+          });
+          expect(atCeiling.allowed).toBe(true);
+
+          const probe = validateBarCeilingOverrun({
+            complianceProfile: profile,
+            authorizedCeilingCents: ceiling,
+            proposedTotalCents: ceiling + overage,
+          });
+
+          if (profile === 'CA_BAR' || profile === 'NY_82') {
+            expect(probe.maxPermittedOverageCents).toBe(0n);
+            expect(probe.allowed).toBe(overage === 0n);
+          } else {
+            expect(probe.maxPermittedOverageCents >= 1000n).toBe(true);
+            expect(probe.maxPermittedOverageCents <= 5000n).toBe(true);
+            expect(probe.allowed).toBe(overage <= probe.maxPermittedOverageCents);
+          }
+        },
+      ),
+      { numRuns: 2000 },
+    );
+  });
+
+  it('Property 5 (1,000 runs): core unit expansion, partial core credits & invoice balance equation conserve cents', () => {
+    fc.assert(
+      fc.property(
+        fc.integer({ min: 1, max: 8 }),
+        fc.bigInt({ min: 100n, max: 25_000n }),
+        fc.bigInt({ min: 0n, max: 150_000n }),
+        fc.boolean(),
+        fc.bigInt({ min: 10_000n, max: 300_000n }),
+        fc.bigInt({ min: 0n, max: 100_000n }),
+        fc.bigInt({ min: 0n, max: 20_000n }),
+        (qty, unitCore, ratePpm, refundTax, grandTotal, settledPay, settledRefund) => {
+          const units = expandCoreUnitsForLine({
+            roLineItemId: 'line-1',
+            qty,
+            unitCustomerCoreCents: unitCore,
+            unitVendorCoreCents: unitCore,
+            coreTaxable: true,
+            combinedRatePpm: ratePpm,
+          });
+          expect(units).toHaveLength(qty);
+
+          const returnCount = Math.max(1, Math.floor(qty / 2));
+          const credit = calculateCoreReturnCredit({
+            units: units.slice(0, returnCount),
+            refundTaxOnCoreReturn: refundTax,
+          });
+          expect(credit.subtotalCents).toBe(BigInt(returnCount) * unitCore);
+          expect(credit.totalCreditCents).toBe(credit.subtotalCents + credit.taxCents);
+
+          const bal = calculateInvoiceBalance({
+            grandTotalCents: grandTotal,
+            payments: [
+              { amountCents: settledPay, status: 'SETTLED' },
+              { amountCents: 99_999n, status: 'PENDING' },
+            ],
+            refunds: [{ amountCents: settledRefund, status: 'SETTLED' }],
+            creditMemos: [{ totalCents: credit.totalCreditCents }],
+          });
+          expect(bal.balanceDueCents).toBe(
+            grandTotal - settledPay + settledRefund - credit.totalCreditCents,
+          );
+        },
+      ),
+      { numRuns: 1000 },
+    );
+  });
+
+  it('Property 6 (500 runs): crypto AAD tamper always fails and PortalApprovalDTO redacts arbitrary sensitive fields', () => {
+    const keyring = {
+      activeKeyId: 'k1',
+      keys: { k1: randomBytes(32) },
+    };
+
+    fc.assert(
+      fc.property(
+        fc.uuid(),
+        fc.uuid(),
+        fc.uuid(),
+        fc.string({ minLength: 1, maxLength: 64 }),
+        fc.integer({ min: 1, max: 100_000 }),
+        fc.string({ minLength: 1, maxLength: 80 }),
+        (shopA, shopB, entityId, secret, costCents, techNote) => {
+          fc.pre(shopA !== shopB);
+
+          const env = encryptTenantSecret(secret, {
+            shopId: shopA,
+            entityId,
+            keyring,
+          });
+          expect(
+            decryptTenantSecret(env, { shopId: shopA, entityId, keyring }),
+          ).toBe(secret);
+          expect(() =>
+            decryptTenantSecret(env, { shopId: shopB, entityId, keyring }),
+          ).toThrow(TenantSecretCryptoError);
+
+          const dto = toPortalApprovalDTO({
+            shop: {
+              name: 'Test Shop',
+              phone: '+14155550100',
+              address: '1 Main St',
+              state_reg_label: 'BAR ARD #',
+              state_reg_number: 'ARD1',
+              epa_number: null,
+              warranty_terms_text: null,
+              shop_supplies_disclosure_text: null,
+              compliance_profile: 'CA_BAR',
+            },
+            customer: { first_name: 'Sam', last_name: 'Mechanic' },
+            vehicle: {
+              year: 2020,
+              make: 'Ford',
+              model: 'F-150',
+              trim: null,
+              vin: null,
+              license_plate: null,
+              odometer_unit: 'MI',
+            },
+            ro: {
+              id: shopA,
+              ro_number: 1,
+              customer_concern: null,
+              is_teardown: false,
+              teardown_meta_jsonb: null,
+              old_parts_return_pref: 'NOT_REQUESTED',
+              promised_at: null,
+              odometer_in: 50000,
+            },
+            revision: {
+              id: shopB,
+              revision_number: 1,
+              revision_type: 'INITIAL_ESTIMATE',
+              status: 'SENT',
+              parts_subtotal_cents: costCents * 2,
+              labor_subtotal_cents: 0,
+              sublet_subtotal_cents: 0,
+              fees_subtotal_cents: 0,
+              cores_subtotal_cents: 0,
+              discount_cents: 0,
+              tax_cents: 0,
+              grand_total_cents: costCents * 2,
+              created_at: '2026-11-26T12:00:00Z',
+            },
+            dvi_items: [
+              {
+                id: entityId,
+                category: 'General',
+                label: 'Battery',
+                sort_order: 1,
+                condition: 'MONITOR',
+                measurement_text: '12.1V',
+                advisor_note: 'Weak cranking amps',
+                tech_note: techNote,
+                media: [],
+              },
+            ],
+            jobs: [
+              {
+                id: entityId,
+                option_group_id: null,
+                option_tier: 'SINGLE',
+                title: 'Battery Replace',
+                customer_description: null,
+                approval_status: 'PENDING',
+                sort_order: 1,
+                line_items: [
+                  {
+                    id: entityId,
+                    line_type: 'PART',
+                    part_condition: 'NEW',
+                    description: 'AGM Battery',
+                    sku: 'BAT-1',
+                    brand: 'Interstate',
+                    qty: 1,
+                    billed_hours: 0,
+                    unit_cost_cents: costCents,
+                    core_cost_cents: 1000,
+                    vendor_id: shopB,
+                    gp_percent: 50,
+                    tech_note: techNote,
+                    unit_price_cents: costCents * 2,
+                    core_price_cents: 1500,
+                    discount_cents: 0,
+                    line_subtotal_cents: costCents * 2,
+                    is_taxable: true,
+                    sort_order: 1,
+                  },
+                ],
+              },
+            ],
+            expires_at: '2026-12-01T00:00:00Z',
+          });
+
+          const serialized = JSON.stringify(dto);
+          expect(serialized).not.toContain('"unit_cost_cents"');
+          expect(serialized).not.toContain('"core_cost_cents"');
+          expect(serialized).not.toContain('"vendor_id"');
+          expect(serialized).not.toContain('"gp_percent"');
+          expect(serialized).not.toContain('"tech_note"');
+          expect(PortalApprovalDTOSchema.safeParse(dto).success).toBe(true);
+        },
+      ),
+      { numRuns: 500 },
+    );
+  });
+});

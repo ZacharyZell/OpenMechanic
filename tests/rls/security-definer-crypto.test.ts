@@ -1,0 +1,307 @@
+import { createHash, randomBytes } from 'node:crypto';
+import {
+  decryptTenantSecret,
+  encryptTenantSecret,
+  parseEncryptionKeyringFromEnv,
+  rotateTenantSecret,
+  TenantSecretCryptoError,
+  type EncryptedSecretEnvelope,
+} from '@openmechanic/contracts';
+import { withTenantTx } from '@openmechanic/db';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { startEphemeralPg17, type EphemeralPgCluster } from './pg-harness.js';
+
+describe('Stage 2A SECURITY DEFINER Hardening & Tenant Secret Encryption AAD/Rotation', () => {
+  let pg: EphemeralPgCluster;
+
+  beforeAll(async () => {
+    pg = await startEphemeralPg17();
+  });
+
+  afterAll(async () => {
+    if (pg) {
+      await pg.cleanup();
+    }
+  });
+
+  it('verifies search_path pinning and PUBLIC privilege revocation on all 4 SECURITY DEFINER helpers', async () => {
+    const fnRes = await pg.adminPool.query<{
+      proname: string;
+      prosecdef: boolean;
+      proconfig: string[] | null;
+      public_exec: boolean;
+      app_exec: boolean;
+      portal_exec: boolean;
+    }>(
+      `SELECT
+         p.proname,
+         p.prosecdef,
+         p.proconfig,
+         has_function_privilege('public', p.oid, 'EXECUTE') AS public_exec,
+         has_function_privilege('om_app', p.oid, 'EXECUTE') AS app_exec,
+         has_function_privilege('om_portal', p.oid, 'EXECUTE') AS portal_exec
+       FROM pg_proc p
+       JOIN pg_namespace n ON n.oid = p.pronamespace
+       WHERE n.nspname = 'public'
+         AND p.proname IN (
+           'authenticate_user_lookup',
+           'list_user_shops',
+           'resolve_webhook_shop',
+           'resolve_approval_token'
+         )
+       ORDER BY p.proname`,
+    );
+
+    expect(fnRes.rows).toHaveLength(4);
+    for (const fn of fnRes.rows) {
+      expect(fn.prosecdef, `${fn.proname} must be SECURITY DEFINER`).toBe(true);
+      expect(fn.proconfig ?? [], `${fn.proname} must pin search_path`).toContain(
+        'search_path=pg_catalog, public',
+      );
+      expect(fn.public_exec, `PUBLIC must not execute ${fn.proname}`).toBe(false);
+      expect(fn.app_exec, `om_app must be able to execute ${fn.proname}`).toBe(true);
+      if (fn.proname === 'resolve_approval_token') {
+        expect(fn.portal_exec).toBe(true);
+      } else {
+        expect(fn.portal_exec, `om_portal must NOT execute ${fn.proname}`).toBe(false);
+      }
+    }
+  });
+
+  it('exercises authenticate_user_lookup, list_user_shops, and resolve_webhook_shop safely without leaking cross-org users', async () => {
+    const {
+      orgAId,
+      shopAId,
+      shopBId,
+      advisorAId,
+      multiShopOwnerId,
+    } = pg.seed;
+
+    // Pre-tenant login lookup (outside withTenantTx)
+    const loginRes = await pg.appPool.query<{
+      user_id: string;
+      organization_id: string;
+      default_shop_id: string;
+      email: string;
+      is_active: boolean;
+      shop_memberships: Array<{ shop_id: string; role_code: string }>;
+    }>('SELECT * FROM public.authenticate_user_lookup($1)', ['  ADVISOR@SHOPA.LOCAL  ']);
+
+    expect(loginRes.rows).toHaveLength(1);
+    expect(loginRes.rows[0]!.user_id).toBe(advisorAId);
+    expect(loginRes.rows[0]!.organization_id).toBe(orgAId);
+    expect(loginRes.rows[0]!.default_shop_id).toBe(shopAId);
+    expect(loginRes.rows[0]!.shop_memberships).toEqual([
+      { shop_id: shopAId, role_code: 'SERVICE_ADVISOR' },
+    ]);
+
+    // Single-shop advisor cannot see Shop B via list_user_shops
+    const advisorShops = await pg.appPool.query<{ shop_id: string; role_code: string }>(
+      'SELECT shop_id, role_code FROM public.list_user_shops($1)',
+      [advisorAId],
+    );
+    expect(advisorShops.rows).toEqual([{ shop_id: shopAId, role_code: 'SERVICE_ADVISOR' }]);
+
+    // Multi-shop owner sees both Shop A and Shop B
+    const ownerShops = await pg.appPool.query<{ shop_id: string; role_code: string }>(
+      'SELECT shop_id, role_code FROM public.list_user_shops($1)',
+      [multiShopOwnerId],
+    );
+    expect(ownerShops.rows.map((r) => r.shop_id).sort()).toEqual([shopAId, shopBId].sort());
+
+    // Webhook account resolution
+    const webhookA = await pg.appPool.query<{ shop_id: string | null }>(
+      'SELECT public.resolve_webhook_shop($1, $2) AS shop_id',
+      ['STRIPE', 'acct_shop_a_001'],
+    );
+    expect(webhookA.rows[0]!.shop_id).toBe(shopAId);
+
+    const webhookUnknown = await pg.appPool.query<{ shop_id: string | null }>(
+      'SELECT public.resolve_webhook_shop($1, $2) AS shop_id',
+      ['STRIPE', 'acct_nonexistent'],
+    );
+    expect(webhookUnknown.rows[0]!.shop_id).toBeNull();
+
+    // om_portal is denied executing auth/webhook helpers
+    await expect(
+      pg.portalPool.query('SELECT * FROM public.authenticate_user_lookup($1)', ['advisor@shopa.local']),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    // Case-insensitive + trimmed email uniqueness (uq_users_email_lower) prevents login collision
+    await expect(
+      withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+        await client.query(
+          `INSERT INTO users (organization_id, shop_id, email, password_hash, full_name)
+           VALUES ($1, $2, '  ADVISOR@SHOPA.LOCAL  ', '$argon2id$dummy', 'Duplicate Case Advisor')`,
+          [orgAId, shopAId],
+        );
+      }),
+    ).rejects.toMatchObject({ code: '23505' });
+  });
+
+  it('enforces resolve_approval_token expiry and revocation checks under om_portal', async () => {
+    const { shopAId, fiftyLineRoId, shopARevisionId, rawApprovalTokenA } = pg.seed;
+    const validHash = createHash('sha256').update(rawApprovalTokenA).digest();
+
+    // Valid token resolves cleanly via om_portal
+    const validRes = await pg.portalPool.query<{
+      shop_id: string;
+      ro_id: string;
+      ro_revision_id: string;
+    }>('SELECT * FROM public.resolve_approval_token($1)', [validHash]);
+
+    expect(validRes.rows).toEqual([
+      { shop_id: shopAId, ro_id: fiftyLineRoId, ro_revision_id: shopARevisionId },
+    ]);
+
+    // Mutated / unknown token returns 0 rows
+    const badHash = createHash('sha256').update(`${rawApprovalTokenA}_tampered`).digest();
+    const badRes = await pg.portalPool.query('SELECT * FROM public.resolve_approval_token($1)', [badHash]);
+    expect(badRes.rows).toHaveLength(0);
+
+    // Expired token is rejected
+    const expiredRaw = 'expired_portal_token_256bit_value';
+    const expiredHash = createHash('sha256').update(expiredRaw).digest();
+    await pg.adminPool.query(
+      `INSERT INTO approval_tokens (shop_id, ro_id, ro_revision_id, token_hash, expires_at)
+       VALUES ($1, $2, $3, $4, now() - interval '1 minute')`,
+      [shopAId, fiftyLineRoId, shopARevisionId, expiredHash],
+    );
+    const expiredRes = await pg.portalPool.query('SELECT * FROM public.resolve_approval_token($1)', [expiredHash]);
+    expect(expiredRes.rows).toHaveLength(0);
+
+    // Revoked token is rejected
+    const revokedRaw = 'revoked_portal_token_256bit_value';
+    const revokedHash = createHash('sha256').update(revokedRaw).digest();
+    await pg.adminPool.query(
+      `INSERT INTO approval_tokens (shop_id, ro_id, ro_revision_id, token_hash, expires_at, revoked_at)
+       VALUES ($1, $2, $3, $4, now() + interval '7 days', now() - interval '1 second')`,
+      [shopAId, fiftyLineRoId, shopARevisionId, revokedHash],
+    );
+    const revokedRes = await pg.portalPool.query('SELECT * FROM public.resolve_approval_token($1)', [revokedHash]);
+    expect(revokedRes.rows).toHaveLength(0);
+  });
+
+  it('rejects cross-tenant AES-256-GCM AAD tampering and supports key rotation via encryption_key_id on persisted vendor credentials', async () => {
+    const { shopAId, shopBId, advisorAId, vendorAId, vendorBId } = pg.seed;
+    const key1Hex = randomBytes(32).toString('hex');
+    const key2Hex = randomBytes(32).toString('hex');
+
+    const initialKeyring = parseEncryptionKeyringFromEnv({
+      ENCRYPTION_KEYRING_JSON: JSON.stringify({
+        activeKeyId: '1',
+        keys: { '1': key1Hex },
+      }),
+    });
+
+    const plaintextSecret = JSON.stringify({
+      apiKey: 'pt_live_shopA_secret_9910',
+      webhookSecret: 'whsec_shopA_8812',
+    });
+
+    const envelopeV1 = encryptTenantSecret(plaintextSecret, {
+      shopId: shopAId,
+      entityId: vendorAId,
+      keyring: initialKeyring,
+    });
+
+    // Persist in PostgreSQL vendors table inside Shop A tenant tx
+    await withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+      await client.query(
+        `UPDATE vendors
+         SET encrypted_credentials_jsonb = $1::jsonb,
+             encryption_key_id = $2
+         WHERE id = $3`,
+        [JSON.stringify(envelopeV1), Number(envelopeV1.encryption_key_id), vendorAId],
+      );
+    });
+
+    const loaded = await withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+      const res = await client.query<{
+        encrypted_credentials_jsonb: EncryptedSecretEnvelope;
+        encryption_key_id: number;
+      }>('SELECT encrypted_credentials_jsonb, encryption_key_id FROM vendors WHERE id = $1', [vendorAId]);
+      return res.rows[0]!;
+    });
+
+    expect(loaded.encryption_key_id).toBe(1);
+    expect(
+      decryptTenantSecret(loaded.encrypted_credentials_jsonb, {
+        shopId: shopAId,
+        entityId: vendorAId,
+        keyring: initialKeyring,
+      }),
+    ).toBe(plaintextSecret);
+
+    // Tamper test 1: Decrypting Shop A ciphertext under Shop B AAD fails
+    expect(() =>
+      decryptTenantSecret(loaded.encrypted_credentials_jsonb, {
+        shopId: shopBId,
+        entityId: vendorBId,
+        keyring: initialKeyring,
+      }),
+    ).toThrow(TenantSecretCryptoError);
+
+    // Tamper test 2: Even if envelope.aad field is rewritten to Shop B's AAD, GCM auth tag fails
+    const tamperedEnvelope: EncryptedSecretEnvelope = {
+      ...loaded.encrypted_credentials_jsonb,
+      aad: `${shopBId}:${vendorBId}`,
+    };
+    expect(() =>
+      decryptTenantSecret(tamperedEnvelope, {
+        shopId: shopBId,
+        entityId: vendorBId,
+        keyring: initialKeyring,
+      }),
+    ).toThrow(TenantSecretCryptoError);
+
+    // Key rotation: introduce key '2' and rotate persisted Shop A vendor secret
+    const rotationKeyring = parseEncryptionKeyringFromEnv({
+      ENCRYPTION_KEYRING_JSON: JSON.stringify({
+        activeKeyId: '2',
+        keys: { '1': key1Hex, '2': key2Hex },
+      }),
+    });
+
+    const rotatedEnvelope = rotateTenantSecret(loaded.encrypted_credentials_jsonb, {
+      shopId: shopAId,
+      entityId: vendorAId,
+      keyring: rotationKeyring,
+      targetKeyId: '2',
+    });
+
+    await withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+      await client.query(
+        `UPDATE vendors
+         SET encrypted_credentials_jsonb = $1::jsonb,
+             encryption_key_id = $2
+         WHERE id = $3`,
+        [JSON.stringify(rotatedEnvelope), Number(rotatedEnvelope.encryption_key_id), vendorAId],
+      );
+    });
+
+    const retiredKey1Ring = parseEncryptionKeyringFromEnv({
+      ENCRYPTION_KEYRING_JSON: JSON.stringify({
+        activeKeyId: '2',
+        keys: { '2': key2Hex },
+      }),
+    });
+
+    const reloaded = await withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+      const res = await client.query<{
+        encrypted_credentials_jsonb: EncryptedSecretEnvelope;
+        encryption_key_id: number;
+      }>('SELECT encrypted_credentials_jsonb, encryption_key_id FROM vendors WHERE id = $1', [vendorAId]);
+      return res.rows[0]!;
+    });
+
+    expect(reloaded.encryption_key_id).toBe(2);
+    expect(
+      decryptTenantSecret(reloaded.encrypted_credentials_jsonb, {
+        shopId: shopAId,
+        entityId: vendorAId,
+        keyring: retiredKey1Ring,
+      }),
+    ).toBe(plaintextSecret);
+  });
+});

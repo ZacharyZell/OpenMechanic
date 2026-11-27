@@ -1,0 +1,646 @@
+import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import {
+  ComplianceProfileSchema,
+  LaborMatrixModeSchema,
+  LineTypeSchema,
+  PartsMatrixModeSchema,
+  StateRegLabelSchema,
+  TaxCalculationModeSchema,
+} from '@openmechanic/contracts';
+import { appendAuditLog, ApiError, requireAuth } from '../auth.js';
+import { runTenantTx, type AppContext } from '../db.js';
+import { toSafeNumber } from '../financial-service.js';
+
+const UpdateSettingsBodySchema = z.object({
+  shop: z
+    .object({
+      name: z.string().trim().min(1).optional(),
+      phone: z.string().trim().nullable().optional(),
+      address: z.string().trim().nullable().optional(),
+      state_code: z.string().trim().length(2).toUpperCase().optional(),
+      compliance_profile: ComplianceProfileSchema.optional(),
+      state_reg_label: StateRegLabelSchema.nullable().optional(),
+      state_reg_number: z.string().trim().nullable().optional(),
+      epa_number: z.string().trim().nullable().optional(),
+      warranty_terms_text: z.string().nullable().optional(),
+      shop_supplies_disclosure_text: z.string().nullable().optional(),
+      timezone: z.string().trim().min(1).optional(),
+      ro_number_offset: z.number().int().positive().optional(),
+      invoice_number_offset: z.number().int().positive().optional(),
+    })
+    .optional(),
+  tax_profile: z
+    .object({
+      name: z.string().trim().min(1).optional(),
+      parts_taxable: z.boolean().optional(),
+      repair_labor_taxable: z.boolean().optional(),
+      diag_labor_taxable: z.boolean().optional(),
+      sublet_taxable: z.boolean().optional(),
+      shop_supply_taxable: z.boolean().optional(),
+      hazmat_taxable: z.boolean().optional(),
+      core_taxable: z.boolean().optional(),
+      refund_tax_on_core_return: z.boolean().optional(),
+      tax_calculation_mode: TaxCalculationModeSchema.optional(),
+      combined_rate_ppm: z.number().int().min(0).max(1_000_000).optional(),
+      components_jsonb: z.array(z.record(z.string(), z.unknown())).optional(),
+      shop_supply_rule_jsonb: z.record(z.string(), z.unknown()).optional(),
+    })
+    .optional(),
+  labor_matrix: z
+    .object({
+      name: z.string().trim().min(1).optional(),
+      base_rate_cents: z.number().int().nonnegative().optional(),
+      mode: LaborMatrixModeSchema.optional(),
+      tiers_jsonb: z.array(z.record(z.string(), z.unknown())).optional(),
+    })
+    .optional(),
+  parts_matrix: z
+    .object({
+      name: z.string().trim().min(1).optional(),
+      mode: PartsMatrixModeSchema.optional(),
+      min_gp_floor_bps: z.number().int().min(0).max(9899).optional(),
+      tiers_jsonb: z.array(z.record(z.string(), z.unknown())).optional(),
+    })
+    .optional(),
+});
+
+const CannedJobLineInputSchema = z.object({
+  line_type: LineTypeSchema,
+  description: z.string().trim().min(1),
+  qty: z.number().finite().positive().optional().default(1),
+  billed_hours: z.number().finite().nonnegative().optional().default(0),
+  unit_cost_cents: z.number().int().nonnegative().optional().default(0),
+  unit_price_cents: z.number().int().nonnegative().optional().default(0),
+  is_placeholder: z.boolean().optional().default(false),
+});
+
+const CreateCannedJobBodySchema = z.object({
+  code: z.string().trim().min(1).max(32),
+  title: z.string().trim().min(1),
+  category: z.string().trim().min(1).optional().default('GENERAL'),
+  customer_description: z.string().nullable().optional(),
+  default_hours: z.number().finite().nonnegative().optional().default(0),
+  is_smart_job: z.boolean().optional().default(false),
+  lines: z.array(CannedJobLineInputSchema).optional().default([]),
+});
+
+const UpdateCannedJobBodySchema = z.object({
+  code: z.string().trim().min(1).max(32).optional(),
+  title: z.string().trim().min(1).optional(),
+  category: z.string().trim().min(1).nullable().optional(),
+  customer_description: z.string().nullable().optional(),
+  default_hours: z.number().finite().nonnegative().optional(),
+  is_smart_job: z.boolean().optional(),
+  is_active: z.boolean().optional(),
+  lines: z.array(CannedJobLineInputSchema).optional(),
+});
+
+async function loadSettingsSnapshot(
+  client: import('pg').PoolClient,
+  shopId: string,
+) {
+  const shopRes = await client.query(
+    `SELECT id, organization_id, name, phone, address, state_code, compliance_profile,
+            state_reg_label, state_reg_number, epa_number, warranty_terms_text,
+            shop_supplies_disclosure_text, timezone, next_ro_number, next_invoice_number,
+            ro_number_offset, invoice_number_offset, created_at
+     FROM shops WHERE id = $1`,
+    [shopId],
+  );
+  const taxRes = await client.query(
+    `SELECT * FROM tax_jurisdiction_profiles WHERE shop_id = $1 ORDER BY is_default DESC, created_at ASC LIMIT 1`,
+    [shopId],
+  );
+  const laborRes = await client.query(
+    `SELECT * FROM labor_matrices WHERE shop_id = $1 ORDER BY is_default DESC, created_at ASC LIMIT 1`,
+    [shopId],
+  );
+  const partsRes = await client.query(
+    `SELECT * FROM parts_matrices WHERE shop_id = $1 ORDER BY is_default DESC, created_at ASC LIMIT 1`,
+    [shopId],
+  );
+  const teamRes = await client.query(
+    `SELECT u.id, u.email, u.full_name, u.hourly_base_rate_cents, u.flat_rate_cents, u.is_active,
+            r.code AS role_code
+     FROM user_shop_roles usr
+     JOIN users u ON u.id = usr.user_id
+     JOIN roles r ON r.id = usr.role_id
+     WHERE usr.shop_id = $1
+     ORDER BY u.full_name ASC`,
+    [shopId],
+  );
+  const cjRes = await client.query(
+    `SELECT * FROM canned_jobs WHERE shop_id = $1 AND is_active = true ORDER BY category, title`,
+    [shopId],
+  );
+  const cjlRes = await client.query(
+    `SELECT * FROM canned_job_lines WHERE shop_id = $1 ORDER BY sort_order ASC`,
+    [shopId],
+  );
+  const linesByJob = new Map<string, Array<Record<string, unknown>>>();
+  for (const line of cjlRes.rows) {
+    const arr = linesByJob.get(line.canned_job_id as string) ?? [];
+    arr.push({
+      ...line,
+      qty: Number(line.qty),
+      billed_hours: Number(line.billed_hours),
+      unit_cost_cents: toSafeNumber(line.unit_cost_cents),
+      unit_price_cents: toSafeNumber(line.unit_price_cents),
+    });
+    linesByJob.set(line.canned_job_id as string, arr);
+  }
+
+  const labor = laborRes.rows[0] ?? null;
+  const parts = partsRes.rows[0] ?? null;
+
+  const adapters = [
+    { id: 'nhtsa-public', name: 'NHTSA vPIC & Recalls', category: 'VEHICLE_DATA', mode: 'BUILT_IN_FREE', configured: true, description: 'Public-domain VIN decoding & YMM safety recalls' },
+    { id: 'csv-iif-export', name: 'CSV / QuickBooks IIF / JSON Backup', category: 'ACCOUNTING', mode: 'BUILT_IN_FREE', configured: true, description: 'Zero-cost accounting & relational data portability' },
+    { id: 'external-terminal', name: 'Counter Terminal / Cash / Check / Fleet AR', category: 'PAYMENTS', mode: 'BUILT_IN_FREE', configured: true, description: 'Zero-spread external terminal & split-tender settlement' },
+    { id: 'sms-share-uri', name: 'Zero-Config OS SMS Share & Copy Link', category: 'SMS', mode: 'BUILT_IN_FREE', configured: true, description: 'Native sms: launcher & clipboard approval links' },
+    { id: 'stripe-byo', name: 'Stripe Hosted Checkout (BYO Key)', category: 'PAYMENTS', mode: 'BYO_CREDENTIALS', configured: Boolean(process.env['STRIPE_SECRET_KEY']), description: 'SAQ A tokenized Stripe Elements & webhooks' },
+    { id: 'square-byo', name: 'Square Web Payments (BYO Key)', category: 'PAYMENTS', mode: 'BYO_CREDENTIALS', configured: Boolean(process.env['SQUARE_ACCESS_TOKEN']), description: 'SAQ A Square hosted checkout & terminal sync' },
+    { id: 'helcim-byo', name: 'HelcimPay.js (BYO Key)', category: 'PAYMENTS', mode: 'BYO_CREDENTIALS', configured: Boolean(process.env['HELCIM_API_TOKEN']), description: 'Interchange-plus HelcimPay.js checkout' },
+    { id: 'qbo-xero', name: 'QuickBooks Online / Xero Clearing Sync', category: 'ACCOUNTING', mode: 'OUT_OF_PROCESS', configured: Boolean(process.env['QBO_CLIENT_ID'] || process.env['XERO_CLIENT_ID']), description: 'Out-of-process clearing-account journal sync' },
+    { id: 'twilio-byo', name: 'Twilio SMS Dispatch (BYO Key)', category: 'SMS', mode: 'BYO_CREDENTIALS', configured: Boolean(process.env['TWILIO_ACCOUNT_SID']), description: 'Automated SMS approval links via shop Twilio SID' },
+    { id: 'partstech-nexpart-worldpac', name: 'PartsTech / WHI Nexpart / Worldpac', category: 'PARTS', mode: 'OUT_OF_PROCESS', configured: Boolean(process.env['PARTSTECH_API_KEY'] || process.env['NEXPART_API_KEY'] || process.env['WORLDPAC_API_KEY']), description: 'Certified partner-gated punchout & OMS ordering' },
+  ];
+
+  return {
+    shop: shopRes.rows[0] ?? null,
+    tax_profile: taxRes.rows[0] ?? null,
+    labor_matrix: labor
+      ? { ...labor, base_rate_cents: toSafeNumber(labor.base_rate_cents) }
+      : null,
+    parts_matrix: parts ?? null,
+    team: teamRes.rows.map((u) => ({
+      ...u,
+      hourly_base_rate_cents: toSafeNumber(u.hourly_base_rate_cents),
+      flat_rate_cents: toSafeNumber(u.flat_rate_cents),
+    })),
+    canned_jobs: cjRes.rows.map((j) => ({
+      ...j,
+      default_hours: Number(j.default_hours),
+      lines: linesByJob.get(j.id as string) ?? [],
+    })),
+    adapters,
+    adapters_status: adapters,
+  };
+}
+
+export function registerSettingsRoutes(app: FastifyInstance, ctx: AppContext): void {
+  app.get('/v1/shop/settings', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+    const snapshot = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      return loadSettingsSnapshot(client, session.shopId);
+    });
+    return reply.send(snapshot);
+  });
+
+  app.get('/v1/team', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+    const team = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const res = await client.query(
+        `SELECT u.id, u.email, u.full_name, u.hourly_base_rate_cents, u.flat_rate_cents, u.is_active,
+                r.code AS role_code
+         FROM user_shop_roles usr
+         JOIN users u ON u.id = usr.user_id
+         JOIN roles r ON r.id = usr.role_id
+         WHERE usr.shop_id = $1
+         ORDER BY u.full_name ASC`,
+        [session.shopId],
+      );
+      return res.rows.map((u) => ({
+        ...u,
+        hourly_base_rate_cents: toSafeNumber(u.hourly_base_rate_cents),
+        flat_rate_cents: toSafeNumber(u.flat_rate_cents),
+      }));
+    });
+    return reply.send({ team });
+  });
+
+  app.patch('/v1/shop/settings', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+    const body = UpdateSettingsBodySchema.parse(request.body ?? {});
+
+    const updated = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const before = await loadSettingsSnapshot(client, session.shopId);
+
+      if (body.shop) {
+        const s = body.shop;
+        await client.query(
+          `UPDATE shops
+           SET name = COALESCE($1, name),
+               phone = CASE WHEN $2::boolean THEN $3 ELSE phone END,
+               address = CASE WHEN $4::boolean THEN $5 ELSE address END,
+               state_code = COALESCE($6, state_code),
+               compliance_profile = COALESCE($7, compliance_profile),
+               state_reg_label = CASE WHEN $8::boolean THEN $9 ELSE state_reg_label END,
+               state_reg_number = CASE WHEN $10::boolean THEN $11 ELSE state_reg_number END,
+               epa_number = CASE WHEN $12::boolean THEN $13 ELSE epa_number END,
+               warranty_terms_text = CASE WHEN $14::boolean THEN $15 ELSE warranty_terms_text END,
+               shop_supplies_disclosure_text = CASE WHEN $16::boolean THEN $17 ELSE shop_supplies_disclosure_text END,
+               timezone = COALESCE($18, timezone),
+               ro_number_offset = COALESCE($19, ro_number_offset),
+               invoice_number_offset = COALESCE($20, invoice_number_offset)
+           WHERE id = $21`,
+          [
+            s.name ?? null,
+            s.phone !== undefined,
+            s.phone ?? null,
+            s.address !== undefined,
+            s.address ?? null,
+            s.state_code ?? null,
+            s.compliance_profile ?? null,
+            s.state_reg_label !== undefined,
+            s.state_reg_label ?? null,
+            s.state_reg_number !== undefined,
+            s.state_reg_number ?? null,
+            s.epa_number !== undefined,
+            s.epa_number ?? null,
+            s.warranty_terms_text !== undefined,
+            s.warranty_terms_text ?? null,
+            s.shop_supplies_disclosure_text !== undefined,
+            s.shop_supplies_disclosure_text ?? null,
+            s.timezone ?? null,
+            s.ro_number_offset ?? null,
+            s.invoice_number_offset ?? null,
+            session.shopId,
+          ],
+        );
+      }
+
+      if (body.tax_profile) {
+        const tp = body.tax_profile;
+        const existingTax = await client.query<{ id: string }>(
+          'SELECT id FROM tax_jurisdiction_profiles WHERE shop_id = $1 ORDER BY is_default DESC, created_at ASC LIMIT 1',
+          [session.shopId],
+        );
+        if (existingTax.rows[0]) {
+          await client.query(
+            `UPDATE tax_jurisdiction_profiles
+             SET name = COALESCE($1, name),
+                 parts_taxable = COALESCE($2, parts_taxable),
+                 repair_labor_taxable = COALESCE($3, repair_labor_taxable),
+                 diag_labor_taxable = COALESCE($4, diag_labor_taxable),
+                 sublet_taxable = COALESCE($5, sublet_taxable),
+                 shop_supply_taxable = COALESCE($6, shop_supply_taxable),
+                 hazmat_taxable = COALESCE($7, hazmat_taxable),
+                 core_taxable = COALESCE($8, core_taxable),
+                 refund_tax_on_core_return = COALESCE($9, refund_tax_on_core_return),
+                 tax_calculation_mode = COALESCE($10, tax_calculation_mode),
+                 combined_rate_ppm = COALESCE($11, combined_rate_ppm),
+                 components_jsonb = COALESCE($12::jsonb, components_jsonb),
+                 shop_supply_rule_jsonb = COALESCE($13::jsonb, shop_supply_rule_jsonb)
+             WHERE id = $14`,
+            [
+              tp.name ?? null,
+              tp.parts_taxable ?? null,
+              tp.repair_labor_taxable ?? null,
+              tp.diag_labor_taxable ?? null,
+              tp.sublet_taxable ?? null,
+              tp.shop_supply_taxable ?? null,
+              tp.hazmat_taxable ?? null,
+              tp.core_taxable ?? null,
+              tp.refund_tax_on_core_return ?? null,
+              tp.tax_calculation_mode ?? null,
+              tp.combined_rate_ppm ?? null,
+              tp.components_jsonb ? JSON.stringify(tp.components_jsonb) : null,
+              tp.shop_supply_rule_jsonb ? JSON.stringify(tp.shop_supply_rule_jsonb) : null,
+              existingTax.rows[0].id,
+            ],
+          );
+        } else {
+          await client.query(
+            `INSERT INTO tax_jurisdiction_profiles (
+               shop_id, name, parts_taxable, repair_labor_taxable, diag_labor_taxable,
+               sublet_taxable, shop_supply_taxable, hazmat_taxable, core_taxable,
+               refund_tax_on_core_return, tax_calculation_mode, combined_rate_ppm,
+               components_jsonb, shop_supply_rule_jsonb, is_default
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb, $14::jsonb, true)`,
+            [
+              session.shopId,
+              tp.name ?? 'Default Shop Tax',
+              tp.parts_taxable ?? true,
+              tp.repair_labor_taxable ?? false,
+              tp.diag_labor_taxable ?? false,
+              tp.sublet_taxable ?? false,
+              tp.shop_supply_taxable ?? false,
+              tp.hazmat_taxable ?? false,
+              tp.core_taxable ?? true,
+              tp.refund_tax_on_core_return ?? true,
+              tp.tax_calculation_mode ?? 'BUCKET_HALF_UP',
+              tp.combined_rate_ppm ?? 85000,
+              JSON.stringify(tp.components_jsonb ?? []),
+              JSON.stringify(tp.shop_supply_rule_jsonb ?? {}),
+            ],
+          );
+        }
+      }
+
+      if (body.labor_matrix) {
+        const lm = body.labor_matrix;
+        const existingLm = await client.query<{ id: string }>(
+          'SELECT id FROM labor_matrices WHERE shop_id = $1 ORDER BY is_default DESC, created_at ASC LIMIT 1',
+          [session.shopId],
+        );
+        if (existingLm.rows[0]) {
+          await client.query(
+            `UPDATE labor_matrices
+             SET name = COALESCE($1, name),
+                 base_rate_cents = COALESCE($2, base_rate_cents),
+                 mode = COALESCE($3, mode),
+                 tiers_jsonb = COALESCE($4::jsonb, tiers_jsonb)
+             WHERE id = $5`,
+            [
+              lm.name ?? null,
+              lm.base_rate_cents ?? null,
+              lm.mode ?? null,
+              lm.tiers_jsonb ? JSON.stringify(lm.tiers_jsonb) : null,
+              existingLm.rows[0].id,
+            ],
+          );
+        } else {
+          await client.query(
+            `INSERT INTO labor_matrices (shop_id, name, base_rate_cents, mode, tiers_jsonb, is_default)
+             VALUES ($1, $2, $3, $4, $5::jsonb, true)`,
+            [
+              session.shopId,
+              lm.name ?? 'Standard Retail Labor',
+              lm.base_rate_cents ?? 17500,
+              lm.mode ?? 'FLAT',
+              JSON.stringify(lm.tiers_jsonb ?? []),
+            ],
+          );
+        }
+      }
+
+      if (body.parts_matrix) {
+        const pm = body.parts_matrix;
+        const existingPm = await client.query<{ id: string }>(
+          'SELECT id FROM parts_matrices WHERE shop_id = $1 ORDER BY is_default DESC, created_at ASC LIMIT 1',
+          [session.shopId],
+        );
+        if (existingPm.rows[0]) {
+          await client.query(
+            `UPDATE parts_matrices
+             SET name = COALESCE($1, name),
+                 mode = COALESCE($2, mode),
+                 min_gp_floor_bps = COALESCE($3, min_gp_floor_bps),
+                 tiers_jsonb = COALESCE($4::jsonb, tiers_jsonb)
+             WHERE id = $5`,
+            [
+              pm.name ?? null,
+              pm.mode ?? null,
+              pm.min_gp_floor_bps ?? null,
+              pm.tiers_jsonb ? JSON.stringify(pm.tiers_jsonb) : null,
+              existingPm.rows[0].id,
+            ],
+          );
+        } else {
+          await client.query(
+            `INSERT INTO parts_matrices (shop_id, name, mode, min_gp_floor_bps, tiers_jsonb, is_default)
+             VALUES ($1, $2, $3, $4, $5::jsonb, true)`,
+            [
+              session.shopId,
+              pm.name ?? 'Standard Parts Markup',
+              pm.mode ?? 'COMPOUND_GRADUATED',
+              pm.min_gp_floor_bps ?? 4000,
+              JSON.stringify(pm.tiers_jsonb ?? []),
+            ],
+          );
+        }
+      }
+
+      const after = await loadSettingsSnapshot(client, session.shopId);
+
+      await appendAuditLog(client, {
+        shopId: session.shopId,
+        actorUserId: session.userId,
+        actorRole: session.roleCode,
+        entityType: 'shop_settings',
+        entityId: session.shopId,
+        action: 'UPDATE_SHOP_SETTINGS',
+        before: {
+          shop: before.shop,
+          tax_profile: before.tax_profile,
+          labor_matrix: before.labor_matrix,
+          parts_matrix: before.parts_matrix,
+        },
+        after: {
+          shop: after.shop,
+          tax_profile: after.tax_profile,
+          labor_matrix: after.labor_matrix,
+          parts_matrix: after.parts_matrix,
+        },
+        ipAddress: request.ip,
+      });
+
+      return after;
+    });
+
+    return reply.send(updated);
+  });
+
+  app.post('/v1/canned-jobs', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+    const body = CreateCannedJobBodySchema.parse(request.body);
+
+    const cannedJob = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const inserted = await client.query(
+        `INSERT INTO canned_jobs (
+           shop_id, code, title, category, customer_description, default_hours, is_smart_job
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7)
+         RETURNING *`,
+        [
+          session.shopId,
+          body.code.toUpperCase(),
+          body.title,
+          body.category,
+          body.customer_description ?? null,
+          body.default_hours.toFixed(2),
+          body.is_smart_job,
+        ],
+      );
+      const cj = inserted.rows[0]!;
+      const lines: Array<Record<string, unknown>> = [];
+
+      for (let idx = 0; idx < body.lines.length; idx += 1) {
+        const l = body.lines[idx]!;
+        const lineRes = await client.query(
+          `INSERT INTO canned_job_lines (
+             shop_id, canned_job_id, line_type, description, qty, billed_hours,
+             unit_cost_cents, unit_price_cents, is_placeholder, sort_order
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+           RETURNING *`,
+          [
+            session.shopId,
+            cj.id,
+            l.line_type,
+            l.description,
+            l.qty.toFixed(4),
+            l.billed_hours.toFixed(2),
+            l.unit_cost_cents,
+            l.unit_price_cents,
+            l.is_placeholder,
+            idx + 1,
+          ],
+        );
+        lines.push({
+          ...lineRes.rows[0]!,
+          qty: Number(lineRes.rows[0]!.qty),
+          billed_hours: Number(lineRes.rows[0]!.billed_hours),
+          unit_cost_cents: toSafeNumber(lineRes.rows[0]!.unit_cost_cents),
+          unit_price_cents: toSafeNumber(lineRes.rows[0]!.unit_price_cents),
+        });
+      }
+
+      await appendAuditLog(client, {
+        shopId: session.shopId,
+        actorUserId: session.userId,
+        actorRole: session.roleCode,
+        entityType: 'canned_job',
+        entityId: cj.id as string,
+        action: 'CREATE_CANNED_JOB',
+        after: { code: cj.code, title: cj.title, line_count: lines.length },
+        ipAddress: request.ip,
+      });
+
+      return {
+        ...cj,
+        default_hours: Number(cj.default_hours),
+        lines,
+      };
+    });
+
+    return reply.code(201).send({ canned_job: cannedJob });
+  });
+
+  app.patch('/v1/canned-jobs/:id', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+    const { id } = request.params as { id: string };
+    const body = UpdateCannedJobBodySchema.parse(request.body ?? {});
+
+    const cannedJob = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const existingRes = await client.query('SELECT * FROM canned_jobs WHERE id = $1 FOR UPDATE', [
+        id,
+      ]);
+      const existing = existingRes.rows[0];
+      if (!existing) {
+        throw new ApiError(404, 'CANNED_JOB_NOT_FOUND', 'Canned job not found');
+      }
+
+      const updatedRes = await client.query(
+        `UPDATE canned_jobs
+         SET code = COALESCE($1, code),
+             title = COALESCE($2, title),
+             category = CASE WHEN $3::boolean THEN $4 ELSE category END,
+             customer_description = CASE WHEN $5::boolean THEN $6 ELSE customer_description END,
+             default_hours = COALESCE($7, default_hours),
+             is_smart_job = COALESCE($8, is_smart_job),
+             is_active = COALESCE($9, is_active)
+         WHERE id = $10
+         RETURNING *`,
+        [
+          body.code ? body.code.toUpperCase() : null,
+          body.title ?? null,
+          body.category !== undefined,
+          body.category ?? 'GENERAL',
+          body.customer_description !== undefined,
+          body.customer_description ?? null,
+          body.default_hours !== undefined ? body.default_hours.toFixed(2) : null,
+          body.is_smart_job ?? null,
+          body.is_active ?? null,
+          id,
+        ],
+      );
+
+      if (body.lines) {
+        await client.query('DELETE FROM canned_job_lines WHERE canned_job_id = $1', [id]);
+        for (let idx = 0; idx < body.lines.length; idx += 1) {
+          const l = body.lines[idx]!;
+          await client.query(
+            `INSERT INTO canned_job_lines (
+               shop_id, canned_job_id, line_type, description, qty, billed_hours,
+               unit_cost_cents, unit_price_cents, is_placeholder, sort_order
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+            [
+              session.shopId,
+              id,
+              l.line_type,
+              l.description,
+              l.qty.toFixed(4),
+              l.billed_hours.toFixed(2),
+              l.unit_cost_cents,
+              l.unit_price_cents,
+              l.is_placeholder,
+              idx + 1,
+            ],
+          );
+        }
+      }
+
+      const linesRes = await client.query(
+        'SELECT * FROM canned_job_lines WHERE canned_job_id = $1 ORDER BY sort_order ASC',
+        [id],
+      );
+
+      await appendAuditLog(client, {
+        shopId: session.shopId,
+        actorUserId: session.userId,
+        actorRole: session.roleCode,
+        entityType: 'canned_job',
+        entityId: id,
+        action: 'UPDATE_CANNED_JOB',
+        before: { code: existing.code, title: existing.title },
+        after: { code: updatedRes.rows[0]!.code, title: updatedRes.rows[0]!.title },
+        ipAddress: request.ip,
+      });
+
+      return {
+        ...updatedRes.rows[0]!,
+        default_hours: Number(updatedRes.rows[0]!.default_hours),
+        lines: linesRes.rows.map((l) => ({
+          ...l,
+          qty: Number(l.qty),
+          billed_hours: Number(l.billed_hours),
+          unit_cost_cents: toSafeNumber(l.unit_cost_cents),
+          unit_price_cents: toSafeNumber(l.unit_price_cents),
+        })),
+      };
+    });
+
+    return reply.send({ canned_job: cannedJob });
+  });
+
+  app.delete('/v1/canned-jobs/:id', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+    const { id } = request.params as { id: string };
+
+    await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const existingRes = await client.query('SELECT * FROM canned_jobs WHERE id = $1 FOR UPDATE', [
+        id,
+      ]);
+      if (!existingRes.rows[0]) {
+        throw new ApiError(404, 'CANNED_JOB_NOT_FOUND', 'Canned job not found');
+      }
+
+      await client.query('UPDATE canned_jobs SET is_active = false WHERE id = $1', [id]);
+
+      await appendAuditLog(client, {
+        shopId: session.shopId,
+        actorUserId: session.userId,
+        actorRole: session.roleCode,
+        entityType: 'canned_job',
+        entityId: id,
+        action: 'ARCHIVE_CANNED_JOB',
+        before: { is_active: true },
+        after: { is_active: false },
+        ipAddress: request.ip,
+      });
+    });
+
+    return reply.send({ ok: true, id });
+  });
+}

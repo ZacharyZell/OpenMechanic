@@ -1,0 +1,268 @@
+# OpenMechanic — Gate 1 (Pre-Build) Adversarial Critic Audit Rubric & Findings
+
+> **Role:** Adversarial Critic Gate (`critic-gate`) — Formal Pre-Build Go / No-Go Veto Authority  
+> **Status:** `PHASE B — ROUND 2 AUDIT COMPLETE: [GATE: APPROVED]`  
+> **Revision Loop Cap:** Closed in Round 2 of 2 (All 6 Round 1 blockers verified resolved in `docs/plan/00-openmechanic-master-plan.md`).
+
+---
+
+## Part I: Pre-Committed Gate 1 Audit Rubric
+
+Every criterion below is evaluated as **PASS**, **BLOCK (Critical/High)**, or **OPEN PRODUCT DECISION** once `@strategic-planner` submits `00-openmechanic-master-plan.md` alongside `01-competitor-and-ecosystem-teardown.md`, `02-reddit-and-review-insights.md`, and `03-ui-ux-best-practices-and-blueprint.md`. Any single **Critical** or **High** failure triggers an automatic `[GATE: BLOCK]`.
+
+---
+
+### Category 1: Financial & Accounting Traps
+
+| ID | Failure Mode / Trap | Mandatory Pre-Build Invariant & Pass Criteria | Severity if Missing |
+|---|---|---|---|
+| **F-01** | **Floating-Point Drift & Rounding Errors** | All monetary values (unit cost, markup, sell price, discount, tax, core deposit, payments, refunds) MUST be represented as integer minor units (`bigint` / `integer` cents) or fixed-scale exact `numeric`/`decimal` with an explicitly specified rounding rule (e.g., half-up per line vs. per-invoice tax calculation matching QuickBooks/jurisdiction rules). Hours (`labor_hours`, `flagged_hours`) must use fixed decimal scale (e.g., tenths/hundredths `numeric(8,2)`), never IEEE-754 floats. | **Critical** |
+| **F-02** | **US State-by-State Taxability Matrix** | Schema and tax engine must separate **Parts**, **Repair Labor**, **Diagnostic Labor**, **Sublet**, **Shop Supplies / Hazmat / Environmental Fees**, **Core Deposits**, and **Discounts** into independently tax-classified line types. Must support states where labor is exempt when itemized (e.g., CA, TX, FL, VA) vs. states where repair labor & fees are taxable (e.g., NY, OH, NM, WV, SD), plus mixed rules (e.g., fabrication labor, capped shop-supply percentage fees, tax-exempt fleet/resale certificates per customer/RO). | **Critical** |
+| **F-03** | **Core Deposit & Return Reversal Accounting** | Core charges (`core_amount_cents`) must be tracked distinctly from part sell price (`part_price_cents`) with explicit lifecycle states (`charged_to_customer` -> `old_core_returned_from_customer` -> `core_refunded_or_credited` and vendor-side `vendor_core_billed` -> `vendor_core_shipped` -> `vendor_core_credited`). Must define exact tax-on-core behavior (configurable per jurisdiction—whether tax is collected on the core deposit at sale and whether tax is reversed on customer core return) and prevent double-refunding or orphaned vendor core credits. | **High** |
+| **F-04** | **Partial Payments, Fleet AR, Split-Tender & Refunds** | Invoice total != single payment row. Data model must enforce an append-only `payments` / `ledger_entries` model supporting: deposits/pre-payments before RO completion, split tender (e.g., cash + card + warranty/extended-service-contract), Fleet / House Accounts (Net-15/Net-30 AR aging, statement generation, credit limits), partial payments, and reversals/refunds/chargebacks without mutating closed line items. | **Critical** |
+| **F-05** | **Immutable Invoice Numbering & Audit Trails** | Once an RO transitions to `invoiced` / `closed` / `paid`, financial line items, prices, tax rates, and totals MUST be immutable. Corrections require explicit **Credit Memos / Reversal Adjustments / Supplement Invoices** linked to the original invoice—never silent `UPDATE`/`DELETE` on closed invoices. Sequential, gap-free (or explicitly voided-with-reason) invoice numbers per shop are required for state tax & BAR audits. | **Critical** |
+| **F-06** | **Flat-Rate Flagged Hours vs. Clocked Hours Payroll Discrepancies** | Schema must separate `billed_hours` (what the customer pays), `flagged_hours` / `flat_rate_hours` (technician productivity/piece-rate credit, including split-tech assignments and comeback/warranty chargebacks), and `clocked_hours` (actual time-clock punch in/out on premises, separating productive vs. non-productive time/breaks). Plan must acknowledge FLSA / state piece-rate compliance traps (e.g., CA Labor Code § 226.2 *Gonzalez v. Downtown LA Motors* non-productive & rest-break separate pay + overtime regular-rate calculation) and avoid falsely conflating flagged hours with legal payroll compliance. | **High** |
+
+---
+
+### Category 2: Legal & Intellectual Property Traps
+
+| ID | Failure Mode / Trap | Mandatory Pre-Build Invariant & Pass Criteria | Severity if Missing |
+|---|---|---|---|
+| **L-01** | **OEM Repair Data Copyright & DMCA Boundaries** | OpenMechanic MUST NOT bundle, mirror, scrape, redistribute, or build ingestion pipelines that violate copyright/ToS of **ALLDATA**, **Mitchell 1**, **Identifix**, **MOTOR**, or **Operation CHARM (`charm.li`)**. Explicitly separate legally clean public-domain/open US government data (**NHTSA vPIC**, **NHTSA Recalls API**, **NHTSA ODI TSB flat files**, open **SAE J2012** DTC descriptions if cleanly licensed) from commercial repair-manual integrations (which must be shop-licensed external deep-links/punchouts or user-authored internal shop notes). Any mention of bundling `charm.li` dumps or scraping commercial manuals is an automatic **BLOCK**. | **Critical** |
+| **L-02** | **Auto Care Association ACES / PIES / VCdb Licensing** | Plan must recognize that Auto Care's **VCdb, PCdb, PAdb, Qdb** databases and ACES/PIES standards are proprietary, copyrighted datasets requiring paid annual licensing—NOT open-source data. OpenMechanic MUST NOT ship VCdb/PCdb lookup tables in its open-source repo. Any ACES/PIES support must be via shop/vendor-supplied licensed feeds or certified catalog partner APIs. | **Critical** |
+| **L-03** | **PartsTech / Nexpart Partner Punchout vs. Scraping** | Integration architecture for **PartsTech**, **Nexpart (WHI)**, **Worldpac**, **NAPA PROLink**, etc. MUST use official partner punchout/API specifications (`PartsTech External API` / `NEXLINK` / `ORDERLINK` or shop-owned official API credentials) behind a clean `PartsCatalogProvider` interface. Browser-automation / DOM scraping / credential-stuffing bots against supplier portals are strictly forbidden (ToS violation, Cloudflare breakage, risk of banning the shop's supplier account). Moreover, the plan must not falsely assume PartsTech/Nexpart offer free self-service open sandboxes if gated partner approval is required—it must define a clean fallback (manual PO + CSV/manual quote entry + open catalog adapter mock) for V1 self-hosters who lack partner keys. | **Critical** |
+| **L-04** | **US State BAR Estimate Authorization & Overrun Compliance** | Plan must NOT hardcode a naive "10% rule" across all US states. Must model state-configurable estimate & re-authorization rules: zero-tolerance states (e.g., **CA BPC § 9884.9 / 16 CCR § 3353.1** and **NY VTL § 398-d / 15 NYCRR § 82.5** where *any* overage requires prior consent) vs. capped-threshold states (e.g., **FL Stat. § 559.909** $10 or 10% up to $50; **IL 815 ILCS 306** 10% cap). Electronic authorization logs MUST immutably capture: timestamp, authorizing person's name, contact endpoint (phone/email/IP), exact estimate version/hash & dollar delta, teardown vs. repair estimate type, and customer old-parts return preference (`return_old_parts` flag). | **Critical** |
+| **L-05** | **PII, Payment PCI-DSS Scope & Customer Data Privacy** | OpenMechanic MUST NEVER store raw PAN/CVV card numbers, magnetic stripe data, or raw bank credentials. Card-present and card-not-present payments must use tokenized/hosted flows (Stripe Elements/Checkout, Square/Helcim SDKs, or external terminal reconciliation). Customer PII (driver's license, VIN, address, phone, signature/SMS logs) must have encryption-in-transit, tenant-isolated storage, and clear retention/export capabilities. | **Critical** |
+
+---
+
+### Category 3: Multi-Tenant Security & Concurrency Traps
+
+| ID | Failure Mode / Trap | Mandatory Pre-Build Invariant & Pass Criteria | Severity if Missing |
+|---|---|---|---|
+| **S-01** | **Postgres RLS Tenant Leakage & Pooler Safety** | If multi-tenant PostgreSQL RLS is used: (a) Application MUST connect via a non-superuser, non-table-owner DB role; (b) `ALTER TABLE ... ENABLE ROW LEVEL SECURITY` AND `FORCE ROW LEVEL SECURITY` must be required on every tenant-scoped table; (c) Both `USING` and `WITH CHECK` policies must be defined to block cross-tenant `INSERT`/`UPDATE`; (d) Under connection pooling (PgBouncer transaction mode / Supavisor), tenant context MUST be set via `SET LOCAL` / `set_config(..., true)` strictly inside an explicit transaction block (`BEGIN ... COMMIT`); (e) `SECURITY DEFINER` functions touching tenant tables must be banned or audited with explicit tenant checks; (f) Automated cross-tenant RLS penetration tests in CI must be specified. | **Critical** |
+| **S-02** | **Public Customer Approval & DVI Link Scoping** | Zero-login customer inspection/approval URLs MUST use high-entropy, unguessable, revocable, time-bounded cryptographic tokens (not sequential RO IDs or short codes), scoped strictly to a single RO/estimate snapshot. Accessing `/approve/:token` MUST NOT leak other customers, other vehicles, internal shop cost/markup margins, tech-private notes, or other shops' metadata—and must be isolated from multi-tenant RLS pitfalls (e.g., scoped lookup by hashed token resolving only the allowed projection). | **Critical** |
+| **S-03** | **Advisor Desktop vs. Bay Tablet Concurrent Edit Conflicts** | When a service advisor edits an RO/estimate on desktop while a mechanic simultaneously updates DVI findings, labor status, or parts requests on an offline/reconnecting bay tablet, blind last-write-wins overwrites MUST NOT silently drop customer authorizations, delete advisor price edits, or overwrite DVI media. Plan must specify conflict semantics: e.g., optimistic concurrency (`version` / `etag` on financial estimate lines), append-only/CRDT-friendly separation between **Technician Bay Actions** (DVI items, media, tech notes, status transitions) and **Advisor Commercial Actions** (pricing, markups, tax, customer approvals), plus explicit sync-conflict resolution UX. | **High** |
+| **S-04** | **Idempotency on PO Submission & Payment Webhooks** | Double-clicks, flaky shop Wi-Fi retries, and webhook redeliveries MUST NOT submit duplicate vendor parts orders or record duplicate payments/refunds. Plan must mandate client-generated `Idempotency-Key` headers / unique database constraints on PO submissions, payment intents, and webhook event IDs (`provider_event_id` unique index + atomic state transition). | **Critical** |
+
+---
+
+### Category 4: Shop-Floor UX & Performance Traps
+
+| ID | Failure Mode / Trap | Mandatory Pre-Build Invariant & Pass Criteria | Severity if Missing |
+|---|---|---|---|
+| **U-01** | **Greasy-Hand, Glare & Dim-Bay Usability** | Bay tablet/mobile UI must specify minimum touch targets (>=44–48px), high-contrast Light (outdoor/glare) and Dark (under-lift/dim-bay) themes with accessible contrast ratios, one-handed/minimal-typing workflows (canned inspection templates, quick voice-to-text notes, persistent vehicle/RO header), and zero hover-only interactions. | **High** |
+| **U-02** | **DVI Photo/Video Upload Resilience on Flaky Shop Wi-Fi** | Must enforce client-side image compression/downscaling (e.g., WebP/JPEG target bounds) and video size/duration guardrails, chunked/resumable uploads (e.g., tus / S3 presigned multipart) with local IndexedDB/OPFS offline queue + visible upload-progress/retry state, and immediate optimistic UI feedback so a mechanic walking between dead-zone bays never loses inspection photos. | **High** |
+| **U-03** | **Estimate Entry Speed & Keyboard-First Counter Flow** | Service advisors build 10–30+ estimates/day under phone pressure. Desktop UI must define keyboard-first/low-click estimate entry: fast VIN/plate lookup, instant canned-job insertion, automatic labor-rate/parts-matrix calculation, clear gross-profit % visibility (hidden from customer view), and concrete latency budgets (e.g., p95 RO load / line-add budgets). | **High** |
+| **U-04** | **Legacy SMS Migration Path** | Independent shops suffer "data-export hostage" trauma. Plan must include a realistic V1 import/migration strategy (at minimum structured CSV/JSON importers for customers, vehicles, service history, canned jobs, and inventory, plus adapter stubs/schema mapping for common exports like Mitchell 1/R.O. Writer/Tekmetric/Shopmonkey) with dry-run validation and duplicate VIN/customer deduplication. | **High** |
+
+---
+
+### Category 5: Scope, YAGNI & Maintainability Traps
+
+| ID | Failure Mode / Trap | Mandatory Pre-Build Invariant & Pass Criteria | Severity if Missing |
+|---|---|---|---|
+| **M-01** | **V1 Scope Discipline (Core RO/DVI/PO First)** | V1 must nail the core loop (**Customer/Vehicle -> Estimate & BAR-Compliant Approval -> Bay DVI -> Parts PO/Receiving -> Immutable Invoice & Payment -> Accounting Export**) before building speculative bloat (e.g., native full general-ledger accounting replacement, full CRM marketing automation suites, multi-location franchise rollups, custom AI diagnostics agents, or proprietary hardware telemetry). | **High** |
+| **M-02** | **Verified API & Capability Assumptions** | Every external integration named in the Master Plan (NHTSA vPIC/Recalls/TSB, PartsTech, Nexpart, Stripe/Square/Helcim, QuickBooks/Xero, etc.) MUST accurately distinguish **open/publicly callable APIs** from **partner-gated APIs requiring commercial certification**—zero hallucinated endpoints, zero unverified claims of "free OEM wiring diagrams" or "open PartsTech sandbox". | **Critical** |
+| **M-03** | **Open-Source License Compatibility & Open-Core Boundaries** | Proposed license (e.g., AGPLv3 vs. Apache 2.0 / MIT / BSL / ELv2) must be explicitly justified and checked against dependencies and vendor SDKs/partner agreements (e.g., proprietary QuickBooks/PartsTech/payment SDK terms vs. copyleft obligations, or if unresolved, flagged cleanly as an explicit user decision). Must not copy code from incompatible repos (e.g., Torqvoice ELv2 vs. MIT/AGPL). | **High** |
+| **M-04** | **Build Governance & Verification Plan** | Master plan must establish concrete Stage 2 directory ownership boundaries (preventing multi-agent file collisions), concrete performance/latency targets (`EXPLAIN ANALYZE`, upload bounds), and an explicit security + financial invariant test suite before any Stage 2 application code is written. | **High** |
+
+---
+
+## Part II: Gate 1 Audit Findings (Round 1)
+
+### Verdict: `[GATE: BLOCK]` — 6 Actionable Blockers (4 Critical, 2 High)
+
+**Documents Audited:**
+1. `docs/research/01-competitor-and-ecosystem-teardown.md` (`@competitor-researcher`) — **Solid.** Primary-source URLs verified across commercial SMS, legal/IP boundaries (`charm.li`, ACES/PIES, RockAuto/AutoZone/O'Reilly, `Wal33D/dtc-database`), OSS baselines, and CA/FL/NY repair statutes.
+2. `docs/research/02-reddit-and-review-insights.md` (`@voice-of-mechanic`) — **Solid.** Clean separation of verified recurring complaints vs. isolated anecdotes, crisp persona tradeoffs, prioritized V1/V1.5/anti-feature table, and realistic switching-friction blueprint.
+3. `docs/research/03-ui-ux-best-practices-and-blueprint.md` (`@ui-ux-planner`) — **Solid.** Dual-environment token architecture verified: independent luminance check confirmed every WCAG AA/AAA contrast claim (`#0F172A`/`#FFF` = `17.85:1`, `#F8FAFC`/`#090D12` = `18.62:1`, `#475569`/`#F8FAFC` = `7.24:1` AAA, all traffic-light pairs `>= 4.83:1`), plus explicit 8-zone Gate 2 visual QA contract.
+4. `docs/plan/00-openmechanic-master-plan.md` (`@strategic-planner`) — **Strong overall architecture, but contains 6 concrete spec contradictions, math/unit bugs, and RLS/protocol gaps that will break Stage 2 builders if left unresolved.**
+
+---
+
+### 1. Rubric Evaluation Matrix (Round 1)
+
+| ID | Criterion | Result | Evidence / Exact Finding |
+|---|---|---|---|
+| **F-01** | Floating-Point Drift & Rounding | **BLOCK (Critical)** | `00` § 3.2–3.3 uses `BIGINT` cents & `NUMERIC`, **but** § 3.3 #1 (L181, L183) passes `(qtyMicro * unitPriceCents) / 10_000` into `roundHalfUp(...)` (BigInt `/` truncates *before* rounding), and § 3.3 #5 (L201) mislabels `10^-5` (`100_000`ths) as `rate_micro` (`10^-6`) — a 10x tax calculation footgun. See **BLOCKER-1**. |
+| **F-02** | US State-by-State Taxability | **BLOCK (Critical)** | `00` § 3.2 `tax_jurisdiction_profiles` & § 3.3 #5 handle split line types cleanly, **but** omit how job/RO-level `DISCOUNT` lines allocate across taxable vs. non-taxable buckets under `BUCKET_HALF_UP`. See **BLOCKER-1**. |
+| **F-03** | Core Deposit & Return Reversal | **BLOCK (High)** | `00` § 3.2 `core_returns` (L162) & § 3.3 #6 (L204) enforce 1:1 `credit_memos.core_return_id` uniqueness without a `qty` / unit-split model, breaking partial core returns on multi-qty jobs (e.g., 2 calipers, 1 core returned). See **BLOCKER-2**. |
+| **F-04** | Partial Payments, Fleet AR & Refunds | **PASS** | `00` § 3.2 `payments`/`refunds`/`credit_memos` + § 3.3 #7 support deposits, split tender, Fleet Net-30, and credit memos. (Balance trigger issue tracked under **BLOCKER-2**.) |
+| **F-05** | Immutable Invoice Numbering & Audit | **BLOCK (Critical)** | `00` § 3.2 `ro_revisions` (L149) is marked `NO UPDATE/DELETE` while requiring `DRAFT -> SENT -> AUTHORIZED` status transitions; `invoices` (L164, L206) trigger-locks financial updates while storing mutable `amount_paid_cents`/`balance_due_cents`/`status` on `invoices`, and puts plain `UNIQUE (ro_id)` which blocks void-and-reissue. See **BLOCKER-2**. |
+| **F-06** | Flat-Rate Flagged vs. Clocked Hours | **PASS** | `00` § 3.2 `tech_time_entries` (L168) + § 3.3 #8 (L209–211) + `03` § 2(f) cleanly separate `billed_hours`, `flagged_hours`, `clocked_minutes`, and `NON_PRODUCTIVE_BREAK` with explicit CA Labor Code § 226.2 payroll boundary. |
+| **L-01** | OEM Repair Data & `charm.li` Firewall | **PASS** | `00` § 1.4 #1, #4 + § 4.2 + § 7.1 enforce zero-bundling of ALLDATA/ProDemand/Identifix/MOTOR/`charm.li`, public-domain NHTSA vPIC/Recalls/ODI TSBs, BYO deep-links, and shop-isolated local FSM PDFs. (`Wal33D/dtc-database` MIT provenance verified clean in search; avoid SAE J2012-DA endorsement claim.) |
+| **L-02** | Auto Care ACES/PIES Licensing | **PASS** | `00` § 1.4 #2 + § 7.1 explicitly ban shipping VCdb/PCdb/PAdb/Qdb tables in the repo. |
+| **L-03** | PartsTech / Nexpart Punchout vs. Scraping | **PASS** | `00` § 1.4 #3 + § 4.3 + § 7.1 forbid DOM scraping of RockAuto/AutoZone/O'Reilly and ship `LocalAndManualPartsProvider` fallback for V1 self-hosters without partner keys. |
+| **L-04** | US BAR Estimate Auth & Overruns | **BLOCK (High)** | `00` § 3.4.A enforces `CA_BAR` `$0`, `NY_82` `$0`, `FL_559` `$10/10%/$50`, and 5-field Teardown, **but** `shops` (L139) & `invoices.snapshot_jsonb` (L164) omit statutory fields required by `01` § 5 (NY DMV facility #, FL warranty terms & shop-supply disclosure text, `odometer_in`/`odometer_out`, and `authorization_events[]` frozen inside final invoice snapshots). See **BLOCKER-4**. |
+| **L-05** | PII & PCI-DSS Scope | **BLOCK (High)** | `00` § 1.4 #5 keeps payments at `SAQ A`, **but** `vendors.encrypted_credentials_jsonb` (L158) lacks key-versioning (`key_id`), GCM AAD tenant binding, and `ENCRYPTION_MASTER_KEY` deployment config. See **BLOCKER-6**. |
+| **S-01** | Postgres RLS & Pooler Safety | **BLOCK (Critical)** | `00` § 3.1 sets `om_app`, `FORCE ROW LEVEL SECURITY`, and `withTenantTx` `set_config(..., true)`, **but** leaves `POST /v1/auth/login` (`users`), multi-shop role discovery (`user_shop_roles`), and inbound webhooks (`webhook_events`) unable to resolve `shop_id` under `FORCE RLS`, and omits `SECURITY DEFINER` hardening (`SET search_path`, `REVOKE ALL FROM PUBLIC`, expiry checks). See **BLOCKER-3**. |
+| **S-02** | Public Customer Portal Token Scoping | **PASS** | `00` § 3.1 #4 + § 3.2 `approval_tokens` + § 6.4 #2 specify 256-bit base64url tokens, SHA-256 `token_hash`, strict DTO projection hiding costs/GP%/tech notes, and revocation/expiry. (Harden `resolve_approval_token` under **BLOCKER-3**.) |
+| **S-03** | Desktop vs. Bay Tablet Concurrency | **BLOCK (High)** | `00` § 3.4.C cleanly partitions Tech Bay vs. Advisor Commercial writes and routes closed-RO offline attachments to a review queue, **but** `inspection_items` LWW (L250) will clobber sibling fields unless `PATCH` is strictly dirty-field scoped with per-field timestamps or per-item `expected_version`. See **BLOCKER-5**. |
+| **S-04** | Idempotency on POs & Webhooks | **PASS** | `00` § 3.2 `idempotency_keys`, `webhook_events`, `purchase_orders.idempotency_key`, `payments.idempotency_key`, and `inspection_media.client_media_uuid` enforce DB-level idempotency. |
+| **U-01** | Greasy-Hand, Glare & Dim-Bay UX | **PASS** | `03` § 1.2, § 3.2–3.3 & `00` § 5 enforce `>=48px` (`56–64px` primary) touch targets, `12–16px` gutters, `2px` flat borders, 1-tap `Daylight`/`Under-Lift` toggle, and WCAG 1.4.1 icon+label states. |
+| **U-02** | DVI Media Resilience on Flaky Wi-Fi | **BLOCK (High)** | `00` § 5 #3 (L373) & § 6.3 (L412) specify IndexedDB `Blob` outbox + Garage presigned multipart `ListParts` resume, **but** browsers cannot call S3 `ListParts` directly with presigned `PUT` URLs and Garage requires explicit bucket CORS `ExposeHeader: ETag` for `CompleteMultipartUpload`. See **BLOCKER-5**. |
+| **U-03** | Estimate Entry Speed & Counter Flow | **PASS** | `03` § 1.1, § 2(c) & `00` § 5 #2, § 6.3 define `Cmd+K`, `F9`/`F10`, Nav/Edit grid modes, `/` canned jobs, sticky `tabular-nums` GP% strip, and `<120ms` p95 / `<15ms` `EXPLAIN ANALYZE` budgets. |
+| **U-04** | Legacy SMS Migration Path | **PASS** | `02` § 5.2 & `00` § 4.5, § 6.1 include CSV/JSON dry-run + dedup + `ro_number_offset`/`invoice_number_offset` + `legacy_ro_archive` in V1, with Shopmonkey/Tekmetric/R.O. Writer/Mitchell 1 specialized mappers in Stage 3. |
+| **M-01** | V1 Scope Discipline | **PASS** | `00` § 6.1 keeps Stage 2A/2B focused on core RO/DVI/PO/Portal/Invoice/CSV-IIF, deferring QBO/Xero OAuth, PartsTech/Nexpart adapters, Fleet AR statements, and FSM RAG to Stage 3. |
+| **M-02** | Verified API & Stack Assumptions | **PASS** | Verified via primary search: NHTSA vPIC/Recalls/ODI TSBs (public domain), Garage `dxflrs/garage` (AGPL-3.0, replacing MinIO archived Apr 2026), Valkey 8 (BSD-3-Clause), Open Labor Project (`$49–$499/mo` API), PartsTech/Nexpart/Worldpac partner gating with `LocalAndManualPartsProvider` fallback. |
+| **M-03** | License Compatibility & Boundaries | **PASS** | `00` § 1.3 & § 2.1 propose `AGPL-3.0-only` Core + `Apache-2.0` `packages/contracts` with out-of-process `apps/adapters/*` HTTP boundary, zero ELv2/SSPL/RSALv2 contamination, and surface `AGPL-3.0` vs `Apache-2.0` cleanly in § 7.2 for user sign-off. |
+| **M-04** | Build Governance & Verification | **PASS** | `00` § 6.2–6.4 defines disjoint directory ownership for 7 builder/verifier roles, concrete latency/upload budgets, and mandatory CI RLS/idempotency/property-test suites. |
+
+---
+
+### 2. Numbered Actionable Blockers for `@strategic-planner`
+
+#### BLOCKER-1 (Critical | `F-01`, `F-02`): Fix BigInt Division Bug, `rate_micro` 10x Unit Mismatch, and Discount Tax Allocation
+* **Citations:** `docs/plan/00-openmechanic-master-plan.md` § 3.2 `tax_jurisdiction_profiles` (L172), § 3.3 #1 (L179–183), § 3.3 #5 (L200–201).
+* **Exact Defects:**
+  1. L181 & L183 write `roundHalfUp((qtyMicro * unitPriceCents) / 10_000)` and `roundHalfUp((hoursHundredths * laborRateCents) / 100)`. In TypeScript `BigInt`, `/` is truncating integer division—the fractional remainder is discarded *before* `roundHalfUp` is called!
+  2. L201 defines `rate_micro` as `100_000ths, e.g., 8.875% = 8_875` (`10^-5`), while `micro` universally denotes `10^-6` (`8.875% = 88_750` ppm). Leaving this mismatch invites a 10x sales-tax miscalculation bug.
+  3. L153 allows `DISCOUNT` line items, and L182 subtracts `discountCents`, without specifying how a **job-level or RO-level discount** affects `taxableBaseCents` when an RO mixes taxable `PART` lines and non-taxable `REPAIR_LABOR` lines (e.g., CA/TX/FL).
+* **Required Fix in `00-openmechanic-master-plan.md`:**
+  1. Replace the `/` notation in § 3.3 #1 & #2 with a single canonical `mulDivHalfUp(a: bigint, b: bigint, denom: bigint): bigint` contract (operating on remainder `2n * abs(rem) >= denom` with symmetric half-away-from-zero for negative/credit lines).
+  2. Rename `rate_micro` to `rate_ppm` (`1_000_000`ths, `8.875% = 88_750`, stored as `INTEGER` or `NUMERIC(8,6)`)—or consistently `rate_hundred_thousandths` matching `NUMERIC(7,5)`.
+  3. Define explicit **Discount Tax Allocation**: line-level `discount_cents` reduces that line's own bucket before tax; RO/job-level `DISCOUNT` lines must specify `discount_tax_scope` (`PRO_RATA_BY_SUBTOTAL` default | `PARTS_ONLY` | `LABOR_ONLY` | `PRE_TAX_NON_TAXABLE`) so `BUCKET_HALF_UP` taxability is deterministic.
+
+#### BLOCKER-2 (Critical | `F-03`, `F-05`): Resolve Contradictory Immutability Triggers on `ro_revisions` / `invoices`, `ro_id` Uniqueness, and Multi-Unit `core_returns`
+* **Citations:** `docs/plan/00-openmechanic-master-plan.md` § 3.2 `ro_revisions` (L149), `core_returns` (L162), `invoices` (L164), `credit_memos` (L165), § 3.3 #6 (L204), § 3.3 #7 (L206).
+* **Exact Defects:**
+  1. `ro_revisions` (L149) is labeled **`Append-Only (NO UPDATE/DELETE)`**, yet its `status` column (`DRAFT | SENT | AUTHORIZED | DECLINED | SUPERSEDED`) MUST mutate during the estimate lifecycle. A strict `NO UPDATE` trigger or revoked `UPDATE` privilege breaks authorization on Day 1.
+  2. `invoices` (L164, L206) enforces `prevent_finalized_invoice_mutation`, yet stores mutable settlement state (`amount_paid_cents`, `balance_due_cents`, `status: OPEN | PARTIALLY_PAID | PAID | VOIDED`) on the same `invoices` row. Additionally, `invoices.ro_id` is marked `unique`—which prevents voiding an erroneous invoice (`VOIDED`) and issuing a replacement invoice on that RO.
+  3. `core_returns` (L162) has no `qty` column (`qty_charged`, `qty_returned`, `qty_credited`), while § 3.3 #6 (L204) mandates a unique constraint on `credit_memos.core_return_id`. If a job installs 2 calipers (`qty = 2`) with cores and the customer returns only 1 old core, a second return/credit cannot be recorded cleanly.
+* **Required Fix in `00-openmechanic-master-plan.md`:**
+  1. On `ro_revisions`: clarify that financial/snapshot columns (`snapshot_jsonb`, `snapshot_sha256`, `*_cents`, `authorized_ceiling_cents`) are immutable once `status != 'DRAFT'` via trigger, while `status` allows only valid forward transitions (`DRAFT -> SENT -> AUTHORIZED|DECLINED -> SUPERSEDED`), OR move mutable status into `ro_revision_status_events`.
+  2. On `invoices`: explicitly scope `prevent_finalized_invoice_mutation` to block `UPDATE`/`DELETE` on all billing/snapshot/tax columns while either (a) computing `amount_paid_cents`/`balance_due_cents`/`status` in a SQL view/query over `payments`/`refunds`/`credit_memos`, or (b) restricting updates strictly to `amount_paid_cents`, `balance_due_cents`, `status` inside the payment/credit ledger transaction; and change `ro_id` uniqueness to a partial unique index `UNIQUE (shop_id, ro_id) WHERE status <> 'VOIDED'`.
+  3. On `core_returns`: either enforce **one `core_returns` row per unit** (`unit_index` `1..N` auto-generated from `qty`, keeping 1:1 `credit_memos.core_return_id` uniqueness simple and exact) OR track `qty_charged`, `qty_credited_customer`, `qty_credited_vendor` with `(core_return_id, qty)` validation.
+
+#### BLOCKER-3 (Critical | `S-01`): Specify Pre-Tenant RLS Bootstrap Paths (Login, Multi-Shop Switching, Webhooks) & `SECURITY DEFINER` Hardening
+* **Citations:** `docs/plan/00-openmechanic-master-plan.md` § 3.1 (L108–131), § 3.2 `users` (L141), `user_shop_roles` (L142), `webhook_events` (L171).
+* **Exact Defects:**
+  1. Under `FORCE ROW LEVEL SECURITY` on `om_app` requiring `app.current_shop_id`, `POST /v1/auth/login` has no `shop_id` yet—queries to `users` and `user_shop_roles` fail closed with 0 rows. Furthermore, scoping `users` by `app.current_shop_id = users.shop_id` prevents a multi-shop owner/manager from listing or switching into a second shop in `user_shop_roles`!
+  2. Inbound provider webhooks (`Stripe`, `Square`, `Helcim`, `PartsTech`) arrive without an authenticated `shop_id` session context; § 3.1 and § 4.4 do not specify how `shop_id` is safely resolved before `withTenantTx` (and before inserting into `webhook_events`).
+  3. `resolve_approval_token` (L130) uses `SECURITY DEFINER` without mandating `SET search_path = pg_catalog, public`, `REVOKE ALL ON FUNCTION ... FROM PUBLIC`, or inside-function expiry/revocation enforcement.
+* **Required Fix in `00-openmechanic-master-plan.md`:**
+  1. Specify the exact RLS design for identity & multi-shop access: e.g., `users` scoped by `organization_id` (or queried during login solely via an audited `SECURITY DEFINER` `authenticate_user_lookup(p_email)` function with `SET search_path = pg_catalog, public`, `REVOKE ALL FROM PUBLIC`, `GRANT EXECUTE TO om_app`), returning `{ user_id, organization_id, password_hash, shop_memberships[] }` so `withTenantTx(selectedShopId, userId, ...)` can be established on login and shop-switch.
+  2. Specify webhook tenant resolution: mandate shop-scoped webhook URLs (`/v1/webhooks/:provider/:shopId` validated against that shop's encrypted webhook signing secret inside `withTenantTx(shopId, 'webhook_system', ...)`), or an audited `SECURITY DEFINER` `provider_account_id -> shop_id` lookup, before writing `webhook_events`.
+  3. Add explicit `SET search_path = pg_catalog, public`, `REVOKE ALL ... FROM PUBLIC`, and `expires_at > now() AND revoked_at IS NULL` invariants to `resolve_approval_token`.
+
+#### BLOCKER-4 (High | `L-04`): Add Missing Statutory Invoice & Shop Compliance Fields (`NY_82`, `FL_559`, `CA_BAR`)
+* **Citations:** `docs/plan/00-openmechanic-master-plan.md` § 3.2 `shops` (L139) & `invoices` (L164); `docs/research/01-competitor-and-ecosystem-teardown.md` § 5 (L190–194).
+* **Exact Defect:**
+  * `01` § 5 documents mandatory statutory invoice fields: NY DMV Facility Number (`15 NYCRR § 82.5`), Florida warranty terms (time/mileage), shop-supplies/waste disclosure text, and completion odometer (`Fla. Stat. §§ 559.905, 559.911`), plus oral/electronic authorization logs printed directly on the final invoice (`16 CCR § 3356(e)`, `15 NYCRR § 82.5(b)`).
+  * In `00` § 3.2, `shops` only includes `bar_ard_number` and `epa_number` (missing generic `state_reg_label`/`state_reg_number`, `warranty_terms_text`, `shop_supplies_disclosure_text`), and `invoices.snapshot_jsonb` does not explicitly specify snapshotting `odometer_in`, `odometer_out`, `old_parts_return_pref`, `authorization_events[]`, and shop registration/disclosure text at finalization time (needed for 3-year historical reprint integrity).
+* **Required Fix in `00-openmechanic-master-plan.md`:**
+  * Add `state_reg_label`, `state_reg_number` (or map `bar_ard_number`/DMV # uniformly), `warranty_terms_text`, and `shop_supplies_disclosure_text` to `shops`, and explicitly include `odometer_in`, `odometer_out`, `old_parts_return_pref`, `authorization_events[]`, and frozen shop regulatory disclosures in `invoices.snapshot_jsonb` (plus enforce `odometer_out` validation in `FL_559` / `CA_BAR` finalization).
+
+#### BLOCKER-5 (High | `U-02`, `S-03`): Fix Browser S3 Multipart `ListParts` / Garage CORS Gap and Per-Field DVI LWW Conflict Spec
+* **Citations:** `docs/plan/00-openmechanic-master-plan.md` § 3.4.C (L250), § 5 #3 (L373), § 6.3 (L412).
+* **Exact Defects:**
+  1. L373 says browsers `PUT` to Garage/S3 presigned multipart URLs "with `ListParts` resume". Browsers cannot call AWS S3 `ListParts` directly with a presigned `PUT` URL (it requires SigV4 bucket credentials), and browser-initiated `CompleteMultipartUpload` fails if Garage bucket CORS does not expose the `ETag` response header (`ExposeHeaders: ["ETag"]`).
+  2. L250 specifies "LWW per field ONLY on tech fields (`condition`, `measurement_text`, `tech_note`)" on `inspection_items`, which silently overwrites sibling fields if the client sends full-row `PUT`/`PATCH` payloads after reconnecting.
+* **Required Fix in `00-openmechanic-master-plan.md`:**
+  1. Specify the exact server-assisted multipart flow (`POST /v1/media/multipart/init`, `GET /v1/media/:id/upload-status` where `apps/api` calls S3 `ListParts` and returns uploaded parts + fresh presigned `UploadPart` URLs, and `POST /v1/media/:id/complete` which calls `CompleteMultipartUpload`), plus mandate `ExposeHeaders: ["ETag"]` in `deploy/` Garage bucket CORS initialization.
+  2. Require sparse dirty-field `PATCH` payloads with per-field client timestamps (or per-item `expected_version` with automatic field merge on non-overlapping fields) on `inspection_items`.
+
+#### BLOCKER-6 (High | `L-05`): Define Encryption Key Versioning, GCM AAD Tenant Binding, and Key Management for `vendors.encrypted_credentials_jsonb`
+* **Citations:** `docs/plan/00-openmechanic-master-plan.md` § 3.2 `vendors` (L158), § 2.3 (L92).
+* **Exact Defect:** `vendors.encrypted_credentials_jsonb` relies on AES-256-GCM without specifying `encryption_key_id` (making key rotation impossible without breaking existing vendor credentials), AAD tenant binding (`shop_id:vendor_id` to prevent cross-tenant ciphertext replay), or `ENCRYPTION_MASTER_KEY` provisioning in `deploy/compose.yaml`.
+* **Required Fix in `00-openmechanic-master-plan.md`:** Add `encryption_key_id` + GCM AAD (`shop_id || ':' || vendor_id`) invariant to `vendors` (and any future encrypted shop secrets such as Stripe/Twilio keys) plus `ENCRYPTION_MASTER_KEY` config in `deploy/`.
+
+---
+
+### 3. Open Product Decisions (Tracked for User Sign-Off Post-Resolution)
+Section 7.2 of `00-openmechanic-master-plan.md` cleanly documents the three product-owner choices (`AGPL-3.0-only + Apache-2.0 SDK` vs. `Apache-2.0 Everywhere`, Self-Hosted Compose Day-1 target, and BYO Twilio vs. `sms:` fallback). These do **not** block Gate 1 once Blockers 1–6 above are resolved.
+
+---
+
+## Part III: Gate 1 Audit Findings (Round 2 — Final Verdict)
+
+### Final Verdict: `[GATE: APPROVED]` — All 23 Rubric Criteria Pass
+
+`@strategic-planner` resolved all 6 Round 1 blockers in `docs/plan/00-openmechanic-master-plan.md` cleanly and without introducing new contradictions or scope bloat.
+
+| Round 1 Blocker | Verification in `00-openmechanic-master-plan.md` | Round 2 Status |
+|---|---|---|
+| **BLOCKER-1** (`F-01`, `F-02`) | § 3.3 #0–#2, #5 (L186–214) & `tax_jurisdiction_profiles` (L179): `mulDivHalfUp(a, b, denom)` eliminates pre-rounding BigInt truncation; `rate_ppm` (`10^-6`) fixes the 10x unit mismatch; `discount_tax_scope` (`PRO_RATA_BY_SUBTOTAL` default) makes `BUCKET_HALF_UP` discount taxability deterministic. | **PASS** |
+| **BLOCKER-2** (`F-03`, `F-05`) | `ro_revisions` (L156) triggers freeze non-`DRAFT` financial/snapshot columns while allowing forward status transitions; `invoices` (L171, L221) scopes `prevent_finalized_invoice_mutation` to billing/snapshot/tax columns and uses partial `UNIQUE (shop_id, ro_id) WHERE status <> 'VOIDED'`; `core_returns` (L169, L216–218) models 1 row per unit (`unit_index = 1..qty`) for partial multi-unit core returns. | **PASS** |
+| **BLOCKER-3** (`S-01`) | § 3.1 #4–#5 (L129–137): Pre-tenant `SECURITY DEFINER` functions (`authenticate_user_lookup`, `list_user_shops`, `resolve_webhook_shop`, hardened `resolve_approval_token`) mandate `SET search_path = pg_catalog, public`, `REVOKE ALL FROM PUBLIC`, and expiry/revocation checks; § 6.4 #1 verifies cross-org isolation in CI. | **PASS** |
+| **BLOCKER-4** (`L-04`) | `shops` (L146) adds `state_reg_label`, `state_reg_number`, `warranty_terms_text`, `shop_supplies_disclosure_text`; `invoices.snapshot_jsonb` (L171, L220) freezes `odometer_in`, `odometer_out`, `old_parts_return_pref`, `authorization_events[]`, and shop disclosures, with `odometer_out` validation for `CA_BAR` / `FL_559`. | **PASS** |
+| **BLOCKER-5** (`U-02`, `S-03`) | § 2.3 (L98) & § 5 #3 (L390–394) replace direct browser `ListParts` with server-assisted multipart endpoints (`multipart/init`, `upload-status`, `complete`) + Garage CORS `ExposeHeaders: ["ETag"]`; § 3.4.C (L265–275) mandates sparse dirty-field `PATCH` with per-field timestamps on `inspection_items`. | **PASS** |
+| **BLOCKER-6** (`L-05`) | `shops` (L146), `vendors` (L165), § 2.3 (L98), and § 6.4 #1 (L438) define `encryption_key_id`, AES-256-GCM AAD (`shop_id:vendor_id` / `shop_id:shop`), `ENCRYPTION_MASTER_KEY` / `ENCRYPTION_KEYRING_JSON`, and cross-tenant AAD tamper tests. | **PASS** |
+
+---
+
+### Non-Negotiable Stage 2 Engineering Guardrails
+
+Stage 2 builders (`contracts-finance-builder`, `db-rls-builder`, `api-domain-builder`, `counter-ui-builder`, `bay-portal-ui-builder`, `design-system-owner`, `qa-security-verifier`) MUST uphold all 12 guardrails below; violating any guardrail fails **Gate 2**:
+
+1. **Zero Floating-Point Money Math:** Every monetary calculation in `packages/finance` MUST use `BIGINT` minor-unit cents and `mulDivHalfUp(a, b, denom)`—zero IEEE-754 floats and zero pre-rounding truncating `/` division. Property tests (10,000+ randomized cases) must pass before Stage 2A exit.
+2. **Strict Tenant RLS & Pooler Discipline:** Application processes (`apps/api`, `apps/worker`) connect solely as `om_app` (`NOBYPASSRLS`) through `withTenantTx` using transaction-scoped `set_config('app.current_shop_id', ..., true)`. Every tenant table enables `FORCE ROW LEVEL SECURITY` with symmetric `USING` and `WITH CHECK` policies; all `SECURITY DEFINER` bootstrap helpers must enforce `SET search_path = pg_catalog, public` and `REVOKE ALL FROM PUBLIC`.
+3. **Immutable Regulatory & Financial Audit Trail:** Once non-`DRAFT`, `ro_revisions` financial/snapshot columns are trigger-locked; finalized `invoices` billing/snapshot/tax columns are trigger-locked with `DELETE` revoked from `om_app`; `audit_logs` and `authorization_events` are strictly append-only (`>= 3 years` retention). Post-finalization adjustments require `credit_memos` or `VOIDED` + replacement invoice.
+4. **US State BAR Ceiling & Statutory Disclosure Enforcement:** `CA_BAR` and `NY_82` hard-block exceeding `authorized_ceiling_cents` by `$0.01+` without a new logged `authorization_events` row; `FL_559` enforces `max($10, 10%)` capped at `$50`; `is_teardown` enforces all 5 `16 CCR § 3353(c)` fields; final invoice snapshots freeze `odometer_in`, `odometer_out`, `old_parts_return_pref`, `authorization_events[]`, and shop registration/disclosure text.
+5. **Hard IP, Copyright & Anti-Scraping Firewall:** Zero OEM repair manuals, wiring diagrams, `charm.li` dumps, Auto Care ACES/PIES (`VCdb`/`PCdb`/`PAdb`/`Qdb`) tables, or RockAuto/AutoZone/O'Reilly scraping scripts in the repo or images. Use exclusively NHTSA public-domain APIs/ETL, MIT-clean open DTC packs (without claiming SAE J2012-DA endorsement), shop-uploaded local FSMs under RLS, BYO deep-links, and official partner APIs (`PartsTech`, `Nexpart`, `Worldpac`) with `LocalAndManualPartsProvider` fallback.
+6. **Zero-Cost Data Portability & Anti-Lock-In:** 1-click full relational `JSON`/`CSV`/`SQL` + media export and `ExternalTerminalPaymentProvider` / `CSV/IIF` accounting exports remain 100% free and un-gated in V1.
+7. **Token & Secret Isolation (`SAQ A` + Encrypted Credentials):** Never store raw PAN/CVV; hash customer portal tokens (`SHA-256` of 256-bit random tokens) and never expose `unit_cost_cents`, GP%, or internal tech notes in `PortalApprovalDTO`; encrypt vendor/provider secrets with AES-256-GCM bound to tenant AAD (`shop_id:entity_id`) and `encryption_key_id`.
+8. **Idempotency Everywhere:** All PO submissions, payment charges/refunds, portal approvals, offline DVI media captures (`client_media_uuid`), and provider webhook deliveries (`provider_event_id`) must be idempotent at the PostgreSQL unique-constraint level.
+9. **Conflict-Safe Bay/Counter Sync & Server-Assisted Multipart Outbox:** Commercial mutations require `expected_version` (`409` on conflict); DVI tech updates use sparse dirty-field `PATCH` with per-field timestamps; offline bay media stores binary `Blob`s in IndexedDB (`<=1920px` JPEG `0.85`; video `<=60s`/`<=50MB`) uploaded via server-assisted S3 `ListParts` resume with Garage `ExposeHeaders: ["ETag"]`.
+10. **Flat-Rate vs. Clocked Hours Clarity:** Never conflate `billed_hours`, `flagged_hours`, and `clocked_minutes` (`tech_time_entries` single-active-job mutex); preserve explicit payroll export disclaimers for piece-rate jurisdictions (e.g., CA Labor Code § 226.2).
+11. **WCAG 2.2 AA/AAA & Dual-Environment Ergonomics:** Enforce `daylight` & `underlift` verified palettes, WCAG 1.4.1 icon+label+color traffic lights, `tabular-nums` on all numeric/financial columns, `>=48px` (`56–64px` primary) bay touch targets with `>=12px` gutters, and pass all 4 viewports (`VP-NARROW`..`VP-DESKTOP`) + 8 close-up zones (`Z1-GP-STRIP`..`Z8-PORTAL-SIGN`) at Gate 2.
+12. **User Sign-Off Prerequisite Before Stage 2A:** Confirm the 3 open product decisions in `00-openmechanic-master-plan.md` § 7.2 (License choice `AGPL-3.0-only + Apache-2.0` vs. `Apache-2.0` everywhere; Day-1 Compose self-hosted priority; BYO Twilio vs. `sms:` fallback) with the user before writing application code.
+
+---
+
+## Part IV: Stage 2A Contract Freeze Critic Review
+
+### Verdict: `[STAGE 2A: APPROVED]` — All Guardrails (#1–#10) & Full Monorepo Verification Pass
+
+**Verification Summary:**
+- **Round 1 Stage 2A Blockers Resolved:**
+  1. `packages/db/src/client.test.ts` (5/5 Vitest) added so root `pnpm test` passes cleanly across all 4 packages.
+  2. `deploy/postgres-init/01-sync-role-passwords.sh`, `packages/db/src/migrate.ts` (`syncRuntimeRolePasswords`), and `uq_users_email_lower` on `users (lower(btrim(email)))` resolve Compose credential alignment and case-insensitive email uniqueness.
+  3. `packages/finance/src/tax.ts` (`calculateRoTotalsAndTax`) tracks `appliedDiscountCents` across all 4 `discount_tax_scope` modes, preserving `taxableBaseCents + nonTaxableBaseCents === preDiscountSubtotal - discountCents` and `grandTotalCents >= 0n` (verified in `finance.property.test.ts`).
+- **Command Results Verified:**
+  - `pnpm typecheck`: 4/4 packages pass (`@openmechanic/contracts`, `@openmechanic/finance`, `@openmechanic/db`, `@openmechanic/rls-tests`).
+  - `pnpm test`: 7/7 Turbo tasks pass (`@openmechanic/contracts` 9/9, `@openmechanic/finance` 17/17 incl. 6 fast-check property suites / 10,500 runs, `@openmechanic/db` 5/5, `@openmechanic/rls-tests` 15/15 on ephemeral PG 17.12).
+  - `EXPLAIN ANALYZE`: Dispatch Board (100 ROs) `0.033 ms` via `idx_repair_orders_dispatch_board`; 50-Line RO Query `0.032 ms` via `idx_line_items_shop_ro_sort` (0 Seq Scan).
+  - Guardrails #1–#10 all verified **PASS**. Ready for Stage 2B.
+
+---
+
+## Part V: Stage 2B / Gate 2 Ship Audit
+
+### Final Verdict: `[SHIP: APPROVED]` — All 12 Guardrails, E2E Security Fixes & 14 Visual QA Captures Pass
+
+**Round 1 Gate 2 Blockers (#48) Verified Resolved (`apps/api`):**
+1. **Production CORS Security (`apps/api/src/server.ts` L67–78):** Disallowed origins in `NODE_ENV=production` now return `cb(null, false)` instead of `cb(null, true)` with `credentials: true`.
+2. **Portal Media Cross-RO IDOR (`apps/api/src/routes/dvi-media.ts` L651–680):** `GET /v1/media/:id/blob?token=...` resolves `{ shop_id, ro_id }` via `resolve_approval_token` and enforces `JOIN inspections ins ON ins.id = im.inspection_id WHERE im.id = $1 AND ins.ro_id = $2 AND im.needs_advisor_review = false` for `portal_guest`, returning `404` on cross-RO or unreviewed post-close media.
+3. **Compose Caddy Proxy Parity (`apps/api/src/server.ts` L61–64):** Fastify `rewriteUrl` maps `/api/v1/* -> /v1/*` so Caddy `/api/*` and Next.js `/api/v1/*` rewrites both resolve cleanly.
+
+**Verified Suite & Visual QA Evidence:**
+- `pnpm typecheck`: 7/7 packages pass.
+- `pnpm build`: 7/7 packages pass (`@openmechanic/web` Next.js 15.5.29 build 9/9 routes).
+- `pnpm test` (9/9 Turbo tasks pass): `@openmechanic/contracts` 9/9, `@openmechanic/finance` 17/17 (incl. 10,500 property runs), `@openmechanic/db` 5/5, `@openmechanic/rls-tests` 15/15 (PG 17.12), `@openmechanic/api` 4/4 (PG 17.12).
+- `pnpm --filter @openmechanic/e2e test:e2e`: 2/2 Playwright + `axe-core` suites pass against ephemeral PG 17 + live API (`127.0.0.1:4100`) + live Next.js (`127.0.0.1:3100`), 0 horizontal overflow, 0 WCAG `color-contrast` violations across `VP-NARROW`, `VP-MOBILE`, `VP-TABLET`, `VP-DESKTOP` in both `daylight` and `underlift` themes.
+- **1:1 Screenshot Visual Audit:** Directly inspected all 6 full-page Daylight/Under-Lift captures and all 8 1:1 cropped close-up zones (`Z1-GP-STRIP` through `Z8-PORTAL-SIGN`) — zero header collisions, `tabular-nums` alignment verified, WCAG 1.4.1 icon+label states verified, `>=48px` (`60px` DVI) touch targets with `>=12px` gutters verified, BAR lock & signature disclosures verified.
+- **Guardrails #1–#12:** All 12 Non-Negotiable Stage 2 Engineering Guardrails verified **PASS**. Ready to ship.
+
+---
+
+## Part VI: Stage 3 / V1.1 Ship Audit
+
+### Final Verdict: `[STAGE 3 SHIP: APPROVED]` — All 12 Guardrails, Licensing Boundary, Stage 3 Suites & 9 Visual QA Captures Pass
+
+**Round 1 Stage 3 Blocker (#67) Verified Resolved:**
+- **License Boundary (`apps/adapters/package.json`):** Removed unused `@openmechanic/finance` (`AGPL-3.0-only`) dependency from `@openmechanic/adapters` (`Apache-2.0`), updated `pnpm-lock.yaml`, and verified `pnpm install --frozen-lockfile` + `pnpm --filter @openmechanic/adapters typecheck` + `pnpm --filter @openmechanic/adapters test` (8/8 pass). `@openmechanic/adapters` now depends strictly on `@openmechanic/contracts` (`Apache-2.0`), `fastify` (`MIT`), and `zod` (`MIT`).
+
+**Verified Suite & Visual QA Evidence:**
+- `pnpm typecheck`: 9/9 packages pass (`contracts`, `finance`, `db`, `rls-tests`, `api`, `web`, `worker`, `adapters`, `e2e`).
+- `pnpm build`: 9/9 packages pass (`@openmechanic/web` Next.js 15.5.29 build: 11/11 routes).
+- `pnpm test` (11/11 Turbo tasks pass): `@openmechanic/contracts` 9/9, `@openmechanic/finance` 17/17 (incl. 10,500 property runs), `@openmechanic/db` 5/5, `@openmechanic/rls-tests` 15/15 (PG 17.12), `@openmechanic/api` 7/7 (PG 17.12), `@openmechanic/worker` 5/5, `@openmechanic/adapters` 8/8.
+- `pnpm --filter @openmechanic/e2e test:e2e`: 2/2 Playwright + `axe-core` files (6/6 tests) pass (`stage3-visual-qa.spec.ts` + `stage3-v11.spec.ts`), 0 horizontal overflow, 0 WCAG `color-contrast` violations across `daylight` and `underlift` themes (`1440px`, `720px`, `390px`, `344px`).
+- **1:1 Screenshot Visual Audit:** Directly inspected all 6 full Daylight/Under-Lift views and all 3 new Stage 3 cropped close-ups (`Z9-SETTINGS`, `Z10-PRINT-BAR`, `Z11-IMPORTER`) — zero header collisions, Genuine Motors BAR/EPA/16 CCR 3356 disclosures clean, zero internal cost/GP% leakage on print/portal views, CSV dry-run/commit/archive search verified, and `ADAPTER_SHARED_SECRET` / `PARTNER_CREDENTIALS_REQUIRED` / anti-scraping guards verified.
+
+
+
+
+

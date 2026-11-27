@@ -1,0 +1,453 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { withTenantTx } from '@openmechanic/db';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { startEphemeralPg17, type EphemeralPgCluster } from './pg-harness.js';
+
+describe('Stage 2A Immutability Triggers, Partial Uniqueness & DB Idempotency', () => {
+  let pg: EphemeralPgCluster;
+
+  beforeAll(async () => {
+    pg = await startEphemeralPg17();
+  });
+
+  afterAll(async () => {
+    if (pg) {
+      await pg.cleanup();
+    }
+  });
+
+  it('enforces ro_revisions non-DRAFT financial/snapshot immutability while allowing forward-only status transitions', async () => {
+    const { shopAId, shopARoIds, advisorAId } = pg.seed;
+    const roId = shopARoIds[1]!;
+
+    const revId = await withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+      const snapshot = { roId, lines: [{ desc: 'Oil Change', totalCents: 9500 }] };
+      const sha = createHash('sha256').update(JSON.stringify(snapshot)).digest('hex');
+      const res = await client.query<{ id: string }>(
+        `INSERT INTO ro_revisions (
+           shop_id, ro_id, revision_number, revision_type, status, snapshot_jsonb, snapshot_sha256,
+           authorized_ceiling_cents, parts_subtotal_cents, labor_subtotal_cents, grand_total_cents, created_by_user_id
+         ) VALUES (
+           $1, $2, 1, 'INITIAL_ESTIMATE', 'DRAFT', $3::jsonb, $4, 9500, 4500, 5000, 9500, $5
+         ) RETURNING id`,
+        [shopAId, roId, JSON.stringify(snapshot), sha, advisorAId],
+      );
+      return res.rows[0]!.id;
+    });
+
+    // While DRAFT, mutating draft financial total and transitioning DRAFT -> SENT succeeds
+    await withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+      await client.query(
+        `UPDATE ro_revisions
+         SET grand_total_cents = 10500, authorized_ceiling_cents = 10500, status = 'SENT'
+         WHERE id = $1`,
+        [revId],
+      );
+    });
+
+    // Once non-DRAFT (SENT), mutating snapshot or financial columns fails
+    await expect(
+      withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+        await client.query('UPDATE ro_revisions SET grand_total_cents = 99999 WHERE id = $1', [revId]);
+      }),
+    ).rejects.toThrow(/Cannot mutate financial or snapshot columns on non-DRAFT ro_revisions/);
+
+    await expect(
+      withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+        await client.query(`UPDATE ro_revisions SET snapshot_jsonb = '{"tampered":true}'::jsonb WHERE id = $1`, [revId]);
+      }),
+    ).rejects.toThrow(/Cannot mutate financial or snapshot columns on non-DRAFT ro_revisions/);
+
+    // Valid forward status transitions: SENT -> AUTHORIZED -> SUPERSEDED
+    await withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+      await client.query(`UPDATE ro_revisions SET status = 'AUTHORIZED' WHERE id = $1`, [revId]);
+      await client.query(`UPDATE ro_revisions SET status = 'SUPERSEDED' WHERE id = $1`, [revId]);
+    });
+
+    // Backward or post-SUPERSEDED status transition is rejected
+    await expect(
+      withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+        await client.query(`UPDATE ro_revisions SET status = 'AUTHORIZED' WHERE id = $1`, [revId]);
+      }),
+    ).rejects.toThrow(/Invalid ro_revisions status transition/);
+
+    // Trigger also blocks DELETE even for table owner
+    await expect(
+      pg.adminPool.query('DELETE FROM ro_revisions WHERE id = $1', [revId]),
+    ).rejects.toThrow(/ro_revisions records cannot be deleted/);
+  });
+
+  it('locks finalized invoice billing columns, allows settlement updates, and allows void-and-reissue via partial unique index', async () => {
+    const { shopAId, shopARoIds, advisorAId, customerAId } = pg.seed;
+    const roId = shopARoIds[2]!;
+
+    const revId = await withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+      const res = await client.query<{ id: string }>(
+        `INSERT INTO ro_revisions (
+           shop_id, ro_id, revision_number, revision_type, status, snapshot_jsonb, snapshot_sha256,
+           authorized_ceiling_cents, parts_subtotal_cents, labor_subtotal_cents, tax_cents, grand_total_cents, created_by_user_id
+         ) VALUES (
+           $1, $2, 1, 'INITIAL_ESTIMATE', 'AUTHORIZED', '{"v":1}'::jsonb, 'abc123',
+           54313, 30000, 20000, 2588, 52588, $3
+         ) RETURNING id`,
+        [shopAId, roId, advisorAId],
+      );
+      return res.rows[0]!.id;
+    });
+
+    const invoice1Id = await withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+      const res = await client.query<{ id: string }>(
+        `INSERT INTO invoices (
+           shop_id, ro_id, invoice_number, authorized_revision_id, snapshot_jsonb,
+           parts_subtotal_cents, labor_subtotal_cents, tax_cents, grand_total_cents,
+           amount_paid_cents, balance_due_cents, status, finalized_by_user_id
+         ) VALUES (
+           $1, $2, 1001, $3, '{"odometer_in":64255,"odometer_out":64260}'::jsonb,
+           30000, 20000, 2588, 52588, 0, 52588, 'OPEN', $4
+         ) RETURNING id`,
+        [shopAId, roId, revId, advisorAId],
+      );
+      return res.rows[0]!.id;
+    });
+
+    // Billing/snapshot/tax columns reject UPDATE
+    for (const [col, valSql] of [
+      ['grand_total_cents', '100'],
+      ['parts_subtotal_cents', '100'],
+      ['tax_cents', '0'],
+      ['invoice_number', '9999'],
+      ['snapshot_jsonb', `'{"tampered":true}'::jsonb`],
+    ] as const) {
+      await expect(
+        withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+          await client.query(`UPDATE invoices SET ${col} = ${valSql} WHERE id = $1`, [invoice1Id]);
+        }),
+      ).rejects.toThrow(/Cannot mutate immutable billing\/snapshot\/tax columns/);
+    }
+
+    // Trigger blocks DELETE even for table owner
+    await expect(
+      pg.adminPool.query('DELETE FROM invoices WHERE id = $1', [invoice1Id]),
+    ).rejects.toThrow(/Finalized invoices cannot be deleted/);
+
+    // Settlement columns update cleanly alongside payment insertion
+    await withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+      await client.query(
+        `INSERT INTO payments (
+           shop_id, invoice_id, ro_id, customer_id, idempotency_key, provider, tender_type,
+           amount_cents, status, settled_at, created_by_user_id
+         ) VALUES ($1, $2, $3, $4, 'pay_partial_1', 'CASH', 'CASH', 20000, 'SETTLED', now(), $5)`,
+        [shopAId, invoice1Id, roId, customerAId, advisorAId],
+      );
+      await client.query(
+        `UPDATE invoices
+         SET amount_paid_cents = 20000, balance_due_cents = 32588, status = 'PARTIALLY_PAID'
+         WHERE id = $1`,
+        [invoice1Id],
+      );
+    });
+
+    // Duplicate non-VOIDED invoice on same RO fails on partial unique index uq_invoices_shop_ro_active
+    await expect(
+      withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+        await client.query(
+          `INSERT INTO invoices (
+             shop_id, ro_id, invoice_number, authorized_revision_id, snapshot_jsonb,
+             grand_total_cents, balance_due_cents, status, finalized_by_user_id
+           ) VALUES ($1, $2, 1002, $3, '{}'::jsonb, 52588, 52588, 'OPEN', $4)`,
+          [shopAId, roId, revId, advisorAId],
+        );
+      }),
+    ).rejects.toMatchObject({ code: '23505' });
+
+    // Voiding without void_reason fails
+    await expect(
+      withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+        await client.query(`UPDATE invoices SET status = 'VOIDED', void_reason = '   ' WHERE id = $1`, [invoice1Id]);
+      }),
+    ).rejects.toThrow(/Voiding an invoice requires a non-empty void_reason/);
+
+    // Voiding with reason succeeds and allows issuing a replacement invoice on the same RO
+    const replacementId = await withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+      await client.query(
+        `UPDATE invoices SET status = 'VOIDED', void_reason = 'Re-billed under fleet account' WHERE id = $1`,
+        [invoice1Id],
+      );
+      const res = await client.query<{ id: string }>(
+        `INSERT INTO invoices (
+           shop_id, ro_id, invoice_number, authorized_revision_id, snapshot_jsonb,
+           grand_total_cents, balance_due_cents, status, finalized_by_user_id
+         ) VALUES ($1, $2, 1002, $3, '{"reissued":true}'::jsonb, 50000, 50000, 'OPEN', $4)
+         RETURNING id`,
+        [shopAId, roId, revId, advisorAId],
+      );
+      return res.rows[0]!.id;
+    });
+    expect(replacementId).not.toBe(invoice1Id);
+
+    // Settling a VOIDED invoice is blocked by trigger
+    await expect(
+      withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+        await client.query(`UPDATE invoices SET status = 'PAID', amount_paid_cents = 52588 WHERE id = $1`, [
+          invoice1Id,
+        ]);
+      }),
+    ).rejects.toThrow(/Cannot mutate or settle a VOIDED invoice/);
+  });
+
+  it('supports partial multi-unit core_returns (unit_index = 1, 2) and rejects duplicate credit_memos.core_return_id', async () => {
+    const { shopAId, shopARoIds, advisorAId, vendorAId } = pg.seed;
+    const roId = shopARoIds[3]!;
+
+    const setup = await withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+      const jobId = (
+        await client.query<{ id: string }>(
+          `INSERT INTO jobs (shop_id, ro_id, title, sort_order) VALUES ($1, $2, 'Caliper Pair', 1) RETURNING id`,
+          [shopAId, roId],
+        )
+      ).rows[0]!.id;
+
+      const lineItemId = (
+        await client.query<{ id: string }>(
+          `INSERT INTO line_items (
+             shop_id, ro_id, job_id, line_type, part_condition, description, sku,
+             qty, unit_cost_cents, unit_price_cents, core_cost_cents, core_price_cents,
+             line_subtotal_cents, is_taxable, tax_category, sort_order
+           ) VALUES (
+             $1, $2, $3, 'PART', 'REBUILT', 'Brake Caliper', 'CAL-100',
+             '2.0000', 8000, 16000, 5000, 5000, 32000, true, 'PARTS', 1
+           ) RETURNING id`,
+          [shopAId, roId, jobId],
+        )
+      ).rows[0]!.id;
+
+      const revId = (
+        await client.query<{ id: string }>(
+          `INSERT INTO ro_revisions (
+             shop_id, ro_id, revision_number, revision_type, status, snapshot_jsonb, snapshot_sha256,
+             authorized_ceiling_cents, parts_subtotal_cents, cores_subtotal_cents, grand_total_cents, created_by_user_id
+           ) VALUES ($1, $2, 1, 'INITIAL_ESTIMATE', 'AUTHORIZED', '{}'::jsonb, 'hash', 42000, 32000, 10000, 42000, $3)
+           RETURNING id`,
+          [shopAId, roId, advisorAId],
+        )
+      ).rows[0]!.id;
+
+      const invoiceId = (
+        await client.query<{ id: string }>(
+          `INSERT INTO invoices (
+             shop_id, ro_id, invoice_number, authorized_revision_id, snapshot_jsonb,
+             parts_subtotal_cents, cores_subtotal_cents, grand_total_cents, balance_due_cents, status, finalized_by_user_id
+           ) VALUES ($1, $2, 1003, $3, '{}'::jsonb, 32000, 10000, 42000, 42000, 'OPEN', $4)
+           RETURNING id`,
+          [shopAId, roId, revId, advisorAId],
+        )
+      ).rows[0]!.id;
+
+      const unit1Id = (
+        await client.query<{ id: string }>(
+          `INSERT INTO core_returns (
+             shop_id, ro_id, ro_line_item_id, unit_index, vendor_id, part_sku, description,
+             customer_core_cents, customer_core_tax_cents, vendor_core_cents
+           ) VALUES ($1, $2, $3, 1, $4, 'CAL-100', 'Brake Caliper Core #1', 5000, 431, 5000)
+           RETURNING id`,
+          [shopAId, roId, lineItemId, vendorAId],
+        )
+      ).rows[0]!.id;
+
+      const unit2Id = (
+        await client.query<{ id: string }>(
+          `INSERT INTO core_returns (
+             shop_id, ro_id, ro_line_item_id, unit_index, vendor_id, part_sku, description,
+             customer_core_cents, customer_core_tax_cents, vendor_core_cents
+           ) VALUES ($1, $2, $3, 2, $4, 'CAL-100', 'Brake Caliper Core #2', 5000, 431, 5000)
+           RETURNING id`,
+          [shopAId, roId, lineItemId, vendorAId],
+        )
+      ).rows[0]!.id;
+
+      return { lineItemId, invoiceId, unit1Id, unit2Id };
+    });
+
+    // Duplicate unit_index = 1 on same line item fails
+    await expect(
+      withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+        await client.query(
+          `INSERT INTO core_returns (
+             shop_id, ro_id, ro_line_item_id, unit_index, description, customer_core_cents
+           ) VALUES ($1, $2, $3, 1, 'Duplicate Core #1', 5000)`,
+          [shopAId, roId, setup.lineItemId],
+        );
+      }),
+    ).rejects.toMatchObject({ code: '23505' });
+
+    // Partial return: credit unit 1 while unit 2 remains CHARGED_TO_CUSTOMER
+    await withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+      await client.query(
+        `UPDATE core_returns SET customer_status = 'CREDITED_TO_CUSTOMER', credited_at = now() WHERE id = $1`,
+        [setup.unit1Id],
+      );
+      await client.query(
+        `INSERT INTO credit_memos (
+           shop_id, invoice_id, credit_memo_number, reason, lines_jsonb,
+           subtotal_cents, tax_cents, total_cents, core_return_id, created_by_user_id
+         ) VALUES ($1, $2, 'CM-1001', 'Core return unit 1', '[{"unit":1}]'::jsonb, 5000, 431, 5431, $3, $4)`,
+        [shopAId, setup.invoiceId, setup.unit1Id, advisorAId],
+      );
+    });
+
+    // Duplicate credit_memo for the same core_return_id (unit 1) fails
+    await expect(
+      withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+        await client.query(
+          `INSERT INTO credit_memos (
+             shop_id, invoice_id, credit_memo_number, reason, lines_jsonb,
+             subtotal_cents, tax_cents, total_cents, core_return_id, created_by_user_id
+           ) VALUES ($1, $2, 'CM-1002', 'Double refund attempt', '[{"unit":1}]'::jsonb, 5000, 431, 5431, $3, $4)`,
+          [shopAId, setup.invoiceId, setup.unit1Id, advisorAId],
+        );
+      }),
+    ).rejects.toMatchObject({ code: '23505' });
+
+    // Returning unit 2 later succeeds
+    await withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+      await client.query(
+        `INSERT INTO credit_memos (
+           shop_id, invoice_id, credit_memo_number, reason, lines_jsonb,
+           subtotal_cents, tax_cents, total_cents, core_return_id, created_by_user_id
+         ) VALUES ($1, $2, 'CM-1003', 'Core return unit 2', '[{"unit":2}]'::jsonb, 5000, 431, 5431, $3, $4)`,
+        [shopAId, setup.invoiceId, setup.unit2Id, advisorAId],
+      );
+    });
+  });
+
+  it('enforces single-active-job tech_time_entries mutex and DB-level idempotency / webhook uniqueness', async () => {
+    const { shopAId, shopBId, advisorAId, advisorBId, techAId, shopARoIds, vendorAId, customerAId } = pg.seed;
+    const ro1 = shopARoIds[4]!;
+    const ro2 = shopARoIds[5]!;
+
+    // Tech starts active JOB_WORK on ro1
+    const activeEntryId = await withTenantTx(pg.appPool, shopAId, techAId, async (client) => {
+      const res = await client.query<{ id: string }>(
+        `INSERT INTO tech_time_entries (shop_id, tech_user_id, entry_kind, ro_id)
+         VALUES ($1, $2, 'JOB_WORK', $3) RETURNING id`,
+        [shopAId, techAId, ro1],
+      );
+      // Concurrent SHIFT_CLOCK is permitted alongside active JOB_WORK
+      await client.query(
+        `INSERT INTO tech_time_entries (shop_id, tech_user_id, entry_kind)
+         VALUES ($1, $2, 'SHIFT_CLOCK')`,
+        [shopAId, techAId],
+      );
+      return res.rows[0]!.id;
+    });
+
+    // Simultaneous second active JOB_WORK fails on uq_tech_time_entries_single_active_job
+    await expect(
+      withTenantTx(pg.appPool, shopAId, techAId, async (client) => {
+        await client.query(
+          `INSERT INTO tech_time_entries (shop_id, tech_user_id, entry_kind, ro_id)
+           VALUES ($1, $2, 'JOB_WORK', $3)`,
+          [shopAId, techAId, ro2],
+        );
+      }),
+    ).rejects.toMatchObject({ code: '23505' });
+
+    // Closing the active JOB_WORK entry allows starting a new JOB_WORK entry
+    await withTenantTx(pg.appPool, shopAId, techAId, async (client) => {
+      await client.query(
+        `UPDATE tech_time_entries SET ended_at = now(), clocked_minutes = 30 WHERE id = $1`,
+        [activeEntryId],
+      );
+      await client.query(
+        `INSERT INTO tech_time_entries (shop_id, tech_user_id, entry_kind, ro_id)
+         VALUES ($1, $2, 'JOB_WORK', $3)`,
+        [shopAId, techAId, ro2],
+      );
+    });
+
+    // Duplicate idempotency_keys fails on (shop_id, scope, idempotency_key)
+    await withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+      await client.query(
+        `INSERT INTO idempotency_keys (shop_id, scope, idempotency_key, request_hash, response_status)
+         VALUES ($1, 'PO_SUBMIT', 'idem-po-1', 'sha256-req', 201)`,
+        [shopAId],
+      );
+    });
+    await expect(
+      withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+        await client.query(
+          `INSERT INTO idempotency_keys (shop_id, scope, idempotency_key, request_hash, response_status)
+           VALUES ($1, 'PO_SUBMIT', 'idem-po-1', 'sha256-req', 201)`,
+          [shopAId],
+        );
+      }),
+    ).rejects.toMatchObject({ code: '23505' });
+
+    // Duplicate webhook_events fails globally on (provider, provider_event_id)
+    await withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+      await client.query(
+        `INSERT INTO webhook_events (shop_id, provider, provider_event_id, payload_jsonb)
+         VALUES ($1, 'STRIPE', 'evt_12345', '{"type":"payment_intent.succeeded"}'::jsonb)`,
+        [shopAId],
+      );
+    });
+    await expect(
+      withTenantTx(pg.appPool, shopBId, advisorBId, async (client) => {
+        await client.query(
+          `INSERT INTO webhook_events (shop_id, provider, provider_event_id, payload_jsonb)
+           VALUES ($1, 'STRIPE', 'evt_12345', '{"type":"payment_intent.succeeded"}'::jsonb)`,
+          [shopBId],
+        );
+      }),
+    ).rejects.toMatchObject({ code: '23505' });
+
+    // Duplicate purchase_orders.idempotency_key and payments.idempotency_key fail
+    await withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+      await client.query(
+        `INSERT INTO purchase_orders (shop_id, po_number, ro_id, vendor_id, idempotency_key, status)
+         VALUES ($1, 'PO-1001', $2, $3, 'po-submit-key-1', 'SUBMITTED')`,
+        [shopAId, ro1, vendorAId],
+      );
+      await client.query(
+        `INSERT INTO payments (
+           shop_id, ro_id, customer_id, idempotency_key, provider, tender_type, amount_cents, status, created_by_user_id
+         ) VALUES ($1, $2, $3, 'pay-dep-1', 'STRIPE', 'CARD', 10000, 'SETTLED', $4)`,
+        [shopAId, ro1, customerAId, advisorAId],
+      );
+    });
+
+    await expect(
+      withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+        await client.query(
+          `INSERT INTO purchase_orders (shop_id, po_number, ro_id, vendor_id, idempotency_key, status)
+           VALUES ($1, 'PO-1002', $2, $3, 'po-submit-key-1', 'SUBMITTED')`,
+          [shopAId, ro1, vendorAId],
+        );
+      }),
+    ).rejects.toMatchObject({ code: '23505' });
+
+    await expect(
+      withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+        await client.query(
+          `INSERT INTO payments (
+             shop_id, ro_id, customer_id, idempotency_key, provider, tender_type, amount_cents, status, created_by_user_id
+           ) VALUES ($1, $2, $3, 'pay-dep-1', 'STRIPE', 'CARD', 10000, 'SETTLED', $4)`,
+          [shopAId, ro1, customerAId, advisorAId],
+        );
+      }),
+    ).rejects.toMatchObject({ code: '23505' });
+
+    // Append-only audit_logs & authorization_events also enforce trigger for table owner
+    const auditId = await withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+      const res = await client.query<{ id: string }>(
+        `INSERT INTO audit_logs (shop_id, actor_user_id, actor_role, entity_type, entity_id, action)
+         VALUES ($1, $2, 'SERVICE_ADVISOR', 'ro', $3, 'TEST') RETURNING id`,
+        [shopAId, advisorAId, randomUUID()],
+      );
+      return res.rows[0]!.id;
+    });
+    await expect(pg.adminPool.query('DELETE FROM audit_logs WHERE id = $1', [auditId])).rejects.toThrow(
+      /strictly append-only/,
+    );
+  });
+});

@@ -1,0 +1,26 @@
+{
+  "name": "@openmechanic/e2e",
+  "version": "0.1.0",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "scripts": {
+    "test:e2e": "vitest run",
+    "build": "tsc --noEmit",
+    "typecheck": "tsc --noEmit",
+    "lint": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "^4.10.1",
+    "@openmechanic/contracts": "workspace:*",
+    "@openmechanic/db": "workspace:*",
+    "@openmechanic/finance": "workspace:*",
+    "@types/node": "^22.15.0",
+    "@types/pg": "^8.11.11",
+    "pg": "^8.14.1",
+    "playwright-core": "^1.51.0",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2",
+    "vitest": "^3.1.1"
+  }
+}

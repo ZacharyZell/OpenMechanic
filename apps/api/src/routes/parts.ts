@@ -1,0 +1,871 @@
+import { randomUUID } from 'node:crypto';
+import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import {
+  CoreCustomerStatusSchema,
+  CoreVendorStatusSchema,
+} from '@openmechanic/contracts';
+import {
+  assertTransitionCoreCustomerStatus,
+  assertTransitionCoreVendorStatus,
+  assertTransitionPurchaseOrder,
+  assertTransitionRepairOrder,
+  calculateCoreReturnCredit,
+  calculateInvoiceBalance,
+  expandCoreUnitsForLine,
+} from '@openmechanic/finance';
+import { appendAuditLog, ApiError, requireAuth } from '../auth.js';
+import { runTenantTx, type AppContext } from '../db.js';
+import { loadShopPricingContext, sha256Json, toBigInt, toSafeNumber } from '../financial-service.js';
+
+const CreateInventoryBodySchema = z.object({
+  sku: z.string().trim().min(1),
+  brand: z.string().trim().nullable().optional(),
+  description: z.string().trim().min(1),
+  bin_location: z.string().trim().nullable().optional(),
+  qty_on_hand: z.number().finite().nonnegative().optional().default(0),
+  reorder_point: z.number().finite().nonnegative().optional().default(0),
+  avg_cost_cents: z.number().int().nonnegative().optional().default(0),
+  default_retail_cents: z.number().int().nonnegative().optional().default(0),
+  default_core_cents: z.number().int().nonnegative().optional().default(0),
+  is_consumable_supply: z.boolean().optional().default(false),
+});
+
+const CreatePoBodySchema = z.object({
+  vendor_id: z.string().uuid(),
+  ro_id: z.string().uuid().nullable().optional(),
+  expected_at: z.string().datetime({ offset: true }).nullable().optional(),
+  lines: z
+    .array(
+      z.object({
+        ro_line_item_id: z.string().uuid().nullable().optional(),
+        sku: z.string().trim().min(1),
+        brand: z.string().trim().nullable().optional(),
+        description: z.string().trim().min(1),
+        qty_ordered: z.number().finite().positive(),
+        unit_cost_cents: z.number().int().nonnegative(),
+        core_cost_cents: z.number().int().nonnegative().optional().default(0),
+        bin_location: z.string().trim().nullable().optional(),
+      }),
+    )
+    .min(1),
+});
+
+const ReceivePoLineItemSchema = z.object({
+  po_line_id: z.string().uuid(),
+  outcome: z.enum(['EXACT', 'SHORT_SHIP', 'BACKORDER', 'DAMAGED_RMA']),
+  qty_received: z.number().finite().nonnegative(),
+  bin_location: z.string().trim().nullable().optional(),
+  rma_number: z.string().trim().nullable().optional(),
+  rma_reason: z.string().trim().nullable().optional(),
+  notes: z.string().trim().nullable().optional(),
+});
+
+const ReceivePoBodySchema = z
+  .object({
+    vendor_invoice_no: z.string().trim().nullable().optional(),
+    items: z.array(ReceivePoLineItemSchema).min(1).optional(),
+    lines: z.array(ReceivePoLineItemSchema).min(1).optional(),
+  })
+  .refine((v) => Boolean(v.items?.length || v.lines?.length), {
+    message: 'items or lines array is required',
+  });
+
+const PatchCoreReturnBodySchema = z.object({
+  customer_status: CoreCustomerStatusSchema.optional(),
+  vendor_status: CoreVendorStatusSchema.optional(),
+  vendor_credit_memo_no: z.string().trim().nullable().optional(),
+  pickup_driver_name: z.string().trim().nullable().optional(),
+  pickup_slip_media_key: z.string().trim().nullable().optional(),
+  issue_customer_credit_memo: z.boolean().optional(),
+});
+
+export function registerPartsRoutes(app: FastifyInstance, ctx: AppContext): void {
+  app.get('/v1/inventory', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+    const query = request.query as { q?: string };
+
+    const data = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const q = query.q?.trim();
+      const invRes = q
+        ? await client.query(
+            `SELECT * FROM inventory_items
+             WHERE sku ILIKE $1 OR description ILIKE $1 OR brand ILIKE $1
+             ORDER BY sku ASC LIMIT 100`,
+            [`%${q}%`],
+          )
+        : await client.query('SELECT * FROM inventory_items ORDER BY sku ASC LIMIT 200');
+      const vendorsRes = await client.query(
+        'SELECT id, shop_id, name, account_number, adapter_type, payment_terms, is_active FROM vendors WHERE is_active = true ORDER BY name ASC',
+      );
+      return { inventory_items: invRes.rows, vendors: vendorsRes.rows };
+    });
+
+    const mappedItems = data.inventory_items.map((item) => ({
+      ...item,
+      qty_on_hand: Number(item.qty_on_hand),
+      qty_reserved: Number(item.qty_reserved),
+      reorder_point: Number(item.reorder_point),
+      avg_cost_cents: toSafeNumber(item.avg_cost_cents),
+      default_retail_cents: toSafeNumber(item.default_retail_cents),
+      default_core_cents: toSafeNumber(item.default_core_cents),
+    }));
+
+    return reply.send({
+      items: mappedItems,
+      inventory_items: mappedItems,
+      vendors: data.vendors,
+    });
+  });
+
+  app.get('/v1/vendors', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+    const vendors = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const res = await client.query(
+        'SELECT id, shop_id, name, account_number, adapter_type, payment_terms, is_active FROM vendors WHERE is_active = true ORDER BY name ASC',
+      );
+      return res.rows;
+    });
+    return reply.send({ vendors });
+  });
+
+  app.post('/v1/inventory', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+    const body = CreateInventoryBodySchema.parse(request.body);
+
+    const item = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const res = await client.query(
+        `INSERT INTO inventory_items (
+           shop_id, sku, brand, description, bin_location, qty_on_hand, reorder_point,
+           avg_cost_cents, default_retail_cents, default_core_cents, is_consumable_supply
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+         ON CONFLICT (shop_id, sku) DO UPDATE SET
+           brand = EXCLUDED.brand,
+           description = EXCLUDED.description,
+           bin_location = COALESCE(EXCLUDED.bin_location, inventory_items.bin_location),
+           qty_on_hand = EXCLUDED.qty_on_hand,
+           avg_cost_cents = EXCLUDED.avg_cost_cents,
+           default_retail_cents = EXCLUDED.default_retail_cents,
+           default_core_cents = EXCLUDED.default_core_cents,
+           updated_at = now()
+         RETURNING *`,
+        [
+          session.shopId,
+          body.sku,
+          body.brand ?? null,
+          body.description,
+          body.bin_location ?? null,
+          body.qty_on_hand.toFixed(4),
+          body.reorder_point.toFixed(4),
+          body.avg_cost_cents,
+          body.default_retail_cents,
+          body.default_core_cents,
+          body.is_consumable_supply,
+        ],
+      );
+      return res.rows[0]!;
+    });
+
+    return reply.code(201).send({
+      inventory_item: {
+        ...item,
+        qty_on_hand: Number(item.qty_on_hand),
+        qty_reserved: Number(item.qty_reserved),
+        reorder_point: Number(item.reorder_point),
+        avg_cost_cents: toSafeNumber(item.avg_cost_cents),
+        default_retail_cents: toSafeNumber(item.default_retail_cents),
+        default_core_cents: toSafeNumber(item.default_core_cents),
+      },
+    });
+  });
+
+  app.get('/v1/purchase-orders', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+
+    const purchaseOrders = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const posRes = await client.query(
+        `SELECT po.*, v.name AS vendor_name, ro.ro_number
+         FROM purchase_orders po
+         JOIN vendors v ON v.id = po.vendor_id
+         LEFT JOIN repair_orders ro ON ro.id = po.ro_id
+         ORDER BY po.created_at DESC
+         LIMIT 100`,
+      );
+      const linesRes = await client.query('SELECT * FROM po_lines ORDER BY id ASC');
+      const linesByPo = new Map<string, Array<Record<string, unknown>>>();
+      for (const l of linesRes.rows) {
+        const list = linesByPo.get(l.po_id as string) ?? [];
+        list.push({
+          ...l,
+          qty_ordered: Number(l.qty_ordered),
+          qty_received: Number(l.qty_received),
+          qty_returned: Number(l.qty_returned),
+          unit_cost_cents: toSafeNumber(l.unit_cost_cents),
+          core_cost_cents: toSafeNumber(l.core_cost_cents),
+        });
+        linesByPo.set(l.po_id as string, list);
+      }
+
+      return posRes.rows.map((po) => ({
+        ...po,
+        lines: linesByPo.get(po.id as string) ?? [],
+      }));
+    });
+
+    return reply.send({ purchase_orders: purchaseOrders });
+  });
+
+  app.post('/v1/purchase-orders', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+    const body = CreatePoBodySchema.parse(request.body);
+
+    const created = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const vendorRes = await client.query('SELECT id, name FROM vendors WHERE id = $1', [
+        body.vendor_id,
+      ]);
+      if (!vendorRes.rows[0]) {
+        throw new ApiError(404, 'VENDOR_NOT_FOUND', 'Vendor not found in active shop');
+      }
+
+      const poNumber = `PO-${Date.now().toString().slice(-6)}-${randomUUID().slice(0, 4).toUpperCase()}`;
+      const draftIdemKey = `draft:${randomUUID()}`;
+
+      const poRes = await client.query(
+        `INSERT INTO purchase_orders (
+           shop_id, po_number, ro_id, vendor_id, idempotency_key, status, expected_at
+         ) VALUES ($1, $2, $3, $4, $5, 'DRAFT', $6)
+         RETURNING *`,
+        [
+          session.shopId,
+          poNumber,
+          body.ro_id ?? null,
+          body.vendor_id,
+          draftIdemKey,
+          body.expected_at ?? null,
+        ],
+      );
+      const po = poRes.rows[0]!;
+
+      const lines = [];
+      for (const line of body.lines) {
+        const lineRes = await client.query(
+          `INSERT INTO po_lines (
+             shop_id, po_id, ro_line_item_id, sku, brand, description,
+             qty_ordered, unit_cost_cents, core_cost_cents, bin_location
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+           RETURNING *`,
+          [
+            session.shopId,
+            po.id,
+            line.ro_line_item_id ?? null,
+            line.sku,
+            line.brand ?? null,
+            line.description,
+            line.qty_ordered.toFixed(4),
+            line.unit_cost_cents,
+            line.core_cost_cents,
+            line.bin_location ?? null,
+          ],
+        );
+        const insertedLine = lineRes.rows[0]!;
+        if (line.ro_line_item_id) {
+          await client.query(
+            'UPDATE line_items SET po_line_id = $1 WHERE id = $2',
+            [insertedLine.id, line.ro_line_item_id],
+          );
+        }
+        lines.push({
+          ...insertedLine,
+          qty_ordered: Number(insertedLine.qty_ordered),
+          qty_received: Number(insertedLine.qty_received),
+          qty_returned: Number(insertedLine.qty_returned),
+          unit_cost_cents: toSafeNumber(insertedLine.unit_cost_cents),
+          core_cost_cents: toSafeNumber(insertedLine.core_cost_cents),
+        });
+      }
+
+      return {
+        ...po,
+        vendor_name: vendorRes.rows[0].name,
+        lines,
+      };
+    });
+
+    return reply.code(201).send({ purchase_order: created, lines: created.lines });
+  });
+
+  app.post('/v1/purchase-orders/:id/submit', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+    const { id } = request.params as { id: string };
+    const headerKey = request.headers['idempotency-key'];
+    const bodyObj = (request.body ?? {}) as { idempotency_key?: string };
+    const idempotencyKey =
+      (typeof headerKey === 'string' && headerKey.trim()) ||
+      bodyObj.idempotency_key?.trim() ||
+      '';
+
+    if (!idempotencyKey) {
+      throw new ApiError(
+        400,
+        'IDEMPOTENCY_KEY_REQUIRED',
+        'Idempotency-Key header is mandatory on PO submission',
+      );
+    }
+
+    const requestHash = sha256Json({ poId: id });
+
+    const result = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const existingIdem = await client.query<{
+        request_hash: string;
+        response_status: number;
+        response_jsonb: Record<string, unknown>;
+      }>(
+        `SELECT request_hash, response_status, response_jsonb
+         FROM idempotency_keys
+         WHERE shop_id = $1 AND scope = 'PO_SUBMIT' AND idempotency_key = $2`,
+        [session.shopId, idempotencyKey],
+      );
+
+      if (existingIdem.rows[0]) {
+        if (existingIdem.rows[0].request_hash !== requestHash) {
+          throw new ApiError(
+            409,
+            'IDEMPOTENCY_KEY_REUSED',
+            'Idempotency-Key was already used for a different PO request',
+          );
+        }
+        return {
+          status: existingIdem.rows[0].response_status,
+          payload: existingIdem.rows[0].response_jsonb,
+          replayed: true,
+        };
+      }
+
+      const poRes = await client.query('SELECT * FROM purchase_orders WHERE id = $1 FOR UPDATE', [
+        id,
+      ]);
+      const po = poRes.rows[0];
+      if (!po) throw new ApiError(404, 'PO_NOT_FOUND', 'Purchase order not found');
+
+      assertTransitionPurchaseOrder(po.status, 'SUBMITTED');
+
+      const vendorOrderId = `VND-${po.po_number}-${randomUUID().slice(0, 6).toUpperCase()}`;
+      const updatedPo = await client.query(
+        `UPDATE purchase_orders
+         SET status = 'SUBMITTED',
+             idempotency_key = $1,
+             vendor_order_id = $2,
+             ordered_at = now(),
+             version = version + 1,
+             updated_at = now()
+         WHERE id = $3
+         RETURNING *`,
+        [idempotencyKey, vendorOrderId, id],
+      );
+
+      const linesRes = await client.query('SELECT * FROM po_lines WHERE po_id = $1', [id]);
+      const responsePayload = {
+        purchase_order: {
+          ...updatedPo.rows[0]!,
+          lines: linesRes.rows.map((l) => ({
+            ...l,
+            qty_ordered: Number(l.qty_ordered),
+            qty_received: Number(l.qty_received),
+            qty_returned: Number(l.qty_returned),
+            unit_cost_cents: toSafeNumber(l.unit_cost_cents),
+            core_cost_cents: toSafeNumber(l.core_cost_cents),
+          })),
+        },
+        idempotent_replay: false,
+      };
+
+      await client.query(
+        `INSERT INTO idempotency_keys (
+           shop_id, scope, idempotency_key, request_hash, response_status, response_jsonb
+         ) VALUES ($1, 'PO_SUBMIT', $2, $3, 200, $4::jsonb)`,
+        [session.shopId, idempotencyKey, requestHash, JSON.stringify(responsePayload)],
+      );
+
+      await appendAuditLog(client, {
+        shopId: session.shopId,
+        actorUserId: session.userId,
+        actorRole: session.roleCode,
+        entityType: 'purchase_order',
+        entityId: id,
+        action: 'SUBMIT_PO',
+        after: { vendor_order_id: vendorOrderId, idempotency_key: idempotencyKey },
+        ipAddress: request.ip,
+      });
+
+      return { status: 200, payload: responsePayload, replayed: false };
+    });
+
+    if (!result.replayed) {
+      ctx.events.publish(session.shopId, 'po.submitted', { poId: id });
+    }
+
+    return reply.code(result.status).send({
+      ...result.payload,
+      idempotent_replay: result.replayed,
+    });
+  });
+
+  app.post('/v1/purchase-orders/:id/receive', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+    const { id } = request.params as { id: string };
+    const body = ReceivePoBodySchema.parse(request.body);
+
+    const out = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const poRes = await client.query('SELECT * FROM purchase_orders WHERE id = $1 FOR UPDATE', [
+        id,
+      ]);
+      const po = poRes.rows[0];
+      if (!po) throw new ApiError(404, 'PO_NOT_FOUND', 'Purchase order not found');
+
+      if (po.status === 'DRAFT' || po.status === 'CANCELLED' || po.status === 'BILLED') {
+        throw new ApiError(422, 'PO_INVALID_STATE', `Cannot receive PO in status ${po.status}`);
+      }
+
+      const pricingCtx = await loadShopPricingContext(client, session.shopId);
+      const createdCores: Array<Record<string, unknown>> = [];
+      const createdRmas: Array<Record<string, unknown>> = [];
+
+      for (const item of body.items ?? body.lines ?? []) {
+        const lineRes = await client.query(
+          'SELECT * FROM po_lines WHERE id = $1 AND po_id = $2 FOR UPDATE',
+          [item.po_line_id, id],
+        );
+        const line = lineRes.rows[0];
+        if (!line) {
+          throw new ApiError(404, 'PO_LINE_NOT_FOUND', `PO line ${item.po_line_id} not found`);
+        }
+
+        const ordered = Number(line.qty_ordered);
+        const prevReceived = Number(line.qty_received);
+        const totalReceived = prevReceived + item.qty_received;
+
+        if (item.outcome === 'EXACT') {
+          await client.query(
+            `UPDATE po_lines
+             SET qty_received = $1, status = 'RECEIVED', received_at = now(),
+                 bin_location = COALESCE($2, bin_location)
+             WHERE id = $3`,
+            [totalReceived.toFixed(4), item.bin_location ?? null, line.id],
+          );
+        } else if (item.outcome === 'SHORT_SHIP') {
+          const nextStatus = totalReceived >= ordered ? 'RECEIVED' : 'OPEN';
+          await client.query(
+            `UPDATE po_lines
+             SET qty_received = $1, status = $2,
+                 received_at = CASE WHEN $3 THEN now() ELSE received_at END,
+                 bin_location = COALESCE($4, bin_location)
+             WHERE id = $5`,
+            [
+              totalReceived.toFixed(4),
+              nextStatus,
+              nextStatus === 'RECEIVED',
+              item.bin_location ?? null,
+              line.id,
+            ],
+          );
+        } else if (item.outcome === 'BACKORDER') {
+          const remaining = Math.max(0, ordered - totalReceived);
+          const nextStatus = totalReceived > 0 ? 'RECEIVED' : 'BACKORDERED';
+          await client.query(
+            `UPDATE po_lines
+             SET qty_received = $1,
+                 status = $2,
+                 received_at = CASE WHEN $3 THEN now() ELSE received_at END,
+                 bin_location = COALESCE($4, bin_location)
+             WHERE id = $5`,
+            [
+              totalReceived.toFixed(4),
+              nextStatus,
+              totalReceived > 0,
+              item.bin_location ?? null,
+              line.id,
+            ],
+          );
+
+          if (remaining > 0 && totalReceived > 0) {
+            await client.query(
+              `INSERT INTO po_lines (
+                 shop_id, po_id, ro_line_item_id, sku, brand, description,
+                 qty_ordered, unit_cost_cents, core_cost_cents, status, bin_location
+               ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'BACKORDERED', $10)`,
+              [
+                session.shopId,
+                id,
+                line.ro_line_item_id,
+                line.sku,
+                line.brand,
+                `${line.description} (Backorder Split)`,
+                remaining.toFixed(4),
+                line.unit_cost_cents,
+                line.core_cost_cents,
+                item.bin_location ?? line.bin_location,
+              ],
+            );
+          }
+        } else if (item.outcome === 'DAMAGED_RMA') {
+          await client.query(
+            `UPDATE po_lines
+             SET qty_returned = qty_returned + $1, status = 'RETURNED'
+             WHERE id = $2`,
+            [(ordered - prevReceived).toFixed(4), line.id],
+          );
+          if (po.ro_id) {
+            const rmaRes = await client.query(
+              `INSERT INTO warranty_rma_claims (
+                 shop_id, original_ro_id, original_po_line_id, vendor_id,
+                 claim_type, rma_number, part_credit_cents, status
+               ) VALUES ($1, $2, $3, $4, 'DEFECTIVE_RMA', $5, $6, 'RMA_ISSUED')
+               RETURNING *`,
+              [
+                session.shopId,
+                po.ro_id,
+                line.id,
+                po.vendor_id,
+                item.rma_number ?? `RMA-${randomUUID().slice(0, 6).toUpperCase()}`,
+                Number(line.unit_cost_cents) * Math.max(1, Math.round(ordered - prevReceived)),
+              ],
+            );
+            createdRmas.push(rmaRes.rows[0]!);
+          }
+        }
+
+        // Update stock inventory if not directly tied to an RO line item
+        if (!line.ro_line_item_id && item.qty_received > 0 && item.outcome !== 'DAMAGED_RMA') {
+          await client.query(
+            `INSERT INTO inventory_items (
+               shop_id, sku, brand, description, bin_location, qty_on_hand, avg_cost_cents
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7)
+             ON CONFLICT (shop_id, sku) DO UPDATE SET
+               qty_on_hand = inventory_items.qty_on_hand + EXCLUDED.qty_on_hand,
+               avg_cost_cents = EXCLUDED.avg_cost_cents,
+               updated_at = now()`,
+            [
+              session.shopId,
+              line.sku,
+              line.brand,
+              line.description,
+              item.bin_location ?? line.bin_location ?? null,
+              item.qty_received.toFixed(4),
+              line.unit_cost_cents,
+            ],
+          );
+        }
+
+        // Auto-generate 1 core_returns row per unit (unit_index = 1..qty) when core_cost > 0 or customer core_price > 0
+        if (item.qty_received > 0 && item.outcome !== 'DAMAGED_RMA' && po.ro_id && line.ro_line_item_id) {
+          const roLiRes = await client.query<{
+            id: string;
+            qty: string;
+            core_price_cents: string;
+            core_cost_cents: string;
+          }>('SELECT id, qty, core_price_cents, core_cost_cents FROM line_items WHERE id = $1', [
+            line.ro_line_item_id,
+          ]);
+          const roLi = roLiRes.rows[0];
+          const unitVendorCore = toBigInt(line.core_cost_cents);
+          const unitCustomerCore = roLi ? toBigInt(roLi.core_price_cents) : unitVendorCore;
+
+          if (unitVendorCore > 0n || unitCustomerCore > 0n) {
+            const unitQty = Math.max(1, Math.round(Number(roLi?.qty ?? item.qty_received)));
+            const coreUnits = expandCoreUnitsForLine({
+              roLineItemId: line.ro_line_item_id as string,
+              qty: unitQty,
+              unitCustomerCoreCents: unitCustomerCore,
+              unitVendorCoreCents: unitVendorCore,
+              coreTaxable: pricingCtx.taxProfile.coreTaxable,
+              combinedRatePpm: pricingCtx.taxProfile.combinedRatePpm,
+            });
+
+            for (const cu of coreUnits) {
+              const coreIns = await client.query(
+                `INSERT INTO core_returns (
+                   shop_id, ro_id, ro_line_item_id, po_line_id, unit_index,
+                   vendor_id, part_sku, description, customer_core_cents,
+                   customer_core_tax_cents, vendor_core_cents, customer_status, vendor_status
+                 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'IN_CORE_BIN')
+                 ON CONFLICT (ro_line_item_id, unit_index) DO UPDATE SET
+                   po_line_id = EXCLUDED.po_line_id
+                 RETURNING *`,
+                [
+                  session.shopId,
+                  po.ro_id,
+                  cu.roLineItemId,
+                  line.id,
+                  cu.unitIndex,
+                  po.vendor_id,
+                  line.sku,
+                  line.description,
+                  cu.customerCoreCents.toString(),
+                  cu.customerCoreTaxCents.toString(),
+                  cu.vendorCoreCents.toString(),
+                  cu.customerStatus,
+                ],
+              );
+              createdCores.push(coreIns.rows[0]!);
+            }
+          }
+        }
+      }
+
+      const allLinesRes = await client.query('SELECT * FROM po_lines WHERE po_id = $1', [id]);
+      const allResolved = allLinesRes.rows.every(
+        (l) => l.status === 'RECEIVED' || l.status === 'RETURNED' || l.status === 'CANCELLED',
+      );
+      const nextPoStatus = allResolved ? 'RECEIVED' : 'PARTIALLY_RECEIVED';
+
+      assertTransitionPurchaseOrder(po.status, nextPoStatus);
+      const updatedPo = await client.query(
+        `UPDATE purchase_orders
+         SET status = $1,
+             vendor_invoice_no = COALESCE($2, vendor_invoice_no),
+             version = version + 1,
+             updated_at = now()
+         WHERE id = $3
+         RETURNING *`,
+        [nextPoStatus, body.vendor_invoice_no ?? null, id],
+      );
+
+      // If PO belongs to an RO in WAITING_PARTS and all POs for that RO are now received, transition RO -> IN_BAY
+      if (po.ro_id && nextPoStatus === 'RECEIVED') {
+        const roRes = await client.query<{ lane_status: string }>(
+          'SELECT lane_status FROM repair_orders WHERE id = $1 FOR UPDATE',
+          [po.ro_id],
+        );
+        if (roRes.rows[0]?.lane_status === 'WAITING_PARTS') {
+          const openPoRes = await client.query<{ cnt: string }>(
+            `SELECT count(*) AS cnt FROM purchase_orders
+             WHERE ro_id = $1 AND status NOT IN ('RECEIVED', 'BILLED', 'CANCELLED')`,
+            [po.ro_id],
+          );
+          if (Number(openPoRes.rows[0]?.cnt ?? '0') === 0) {
+            assertTransitionRepairOrder('WAITING_PARTS', 'IN_BAY');
+            await client.query(
+              `UPDATE repair_orders SET lane_status = 'IN_BAY', version = version + 1, updated_at = now() WHERE id = $1`,
+              [po.ro_id],
+            );
+          }
+        }
+      }
+
+      const mappedLines = allLinesRes.rows.map((l) => ({
+        ...l,
+        qty_ordered: Number(l.qty_ordered),
+        qty_received: Number(l.qty_received),
+        qty_returned: Number(l.qty_returned),
+        unit_cost_cents: toSafeNumber(l.unit_cost_cents),
+        core_cost_cents: toSafeNumber(l.core_cost_cents),
+      }));
+      return {
+        purchase_order: {
+          ...updatedPo.rows[0]!,
+          lines: mappedLines,
+        },
+        lines: mappedLines,
+        core_returns_created: createdCores,
+        rma_claims_created: createdRmas,
+        roId: po.ro_id as string | null,
+      };
+    });
+
+    ctx.events.publish(session.shopId, 'po.parts_received', {
+      poId: id,
+      roId: out.roId,
+    });
+
+    return reply.send(out);
+  });
+
+  app.get('/v1/core-returns', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+
+    const cores = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const res = await client.query(
+        `SELECT cr.*, ro.ro_number, v.name AS vendor_name
+         FROM core_returns cr
+         JOIN repair_orders ro ON ro.id = cr.ro_id
+         LEFT JOIN vendors v ON v.id = cr.vendor_id
+         ORDER BY cr.created_at DESC
+         LIMIT 200`,
+      );
+      return res.rows;
+    });
+
+    return reply.send({
+      core_returns: cores.map((c) => ({
+        ...c,
+        customer_core_cents: toSafeNumber(c.customer_core_cents),
+        customer_core_tax_cents: toSafeNumber(c.customer_core_tax_cents),
+        vendor_core_cents: toSafeNumber(c.vendor_core_cents),
+      })),
+    });
+  });
+
+  app.patch('/v1/core-returns/:id', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+    const { id } = request.params as { id: string };
+    const body = PatchCoreReturnBodySchema.parse(request.body);
+
+    const out = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const coreRes = await client.query('SELECT * FROM core_returns WHERE id = $1 FOR UPDATE', [
+        id,
+      ]);
+      const core = coreRes.rows[0];
+      if (!core) throw new ApiError(404, 'CORE_RETURN_NOT_FOUND', 'Core return not found');
+
+      if (body.customer_status && body.customer_status !== core.customer_status) {
+        assertTransitionCoreCustomerStatus(core.customer_status, body.customer_status);
+      }
+      if (body.vendor_status && body.vendor_status !== core.vendor_status) {
+        assertTransitionCoreVendorStatus(core.vendor_status, body.vendor_status);
+      }
+
+      let creditMemo = null;
+      let nextCustomerStatus = body.customer_status ?? core.customer_status;
+
+      if (body.issue_customer_credit_memo || body.customer_status === 'CREDITED_TO_CUSTOMER') {
+        const pricingCtx = await loadShopPricingContext(client, session.shopId);
+        const creditCalc = calculateCoreReturnCredit({
+          units: [
+            {
+              unitIndex: core.unit_index as number,
+              customerCoreCents: toBigInt(core.customer_core_cents),
+              customerCoreTaxCents: toBigInt(core.customer_core_tax_cents),
+              customerStatus: core.customer_status,
+            },
+          ],
+          refundTaxOnCoreReturn: pricingCtx.taxProfile.refundTaxOnCoreReturn,
+        });
+
+        // Transition CHARGED_TO_CUSTOMER -> OLD_CORE_RETURNED -> CREDITED_TO_CUSTOMER if needed
+        if (core.customer_status === 'CHARGED_TO_CUSTOMER') {
+          assertTransitionCoreCustomerStatus('CHARGED_TO_CUSTOMER', 'OLD_CORE_RETURNED');
+          assertTransitionCoreCustomerStatus('OLD_CORE_RETURNED', 'CREDITED_TO_CUSTOMER');
+        } else {
+          assertTransitionCoreCustomerStatus(core.customer_status, 'CREDITED_TO_CUSTOMER');
+        }
+        nextCustomerStatus = 'CREDITED_TO_CUSTOMER';
+
+        const invRes = await client.query(
+          `SELECT * FROM invoices WHERE ro_id = $1 AND status <> 'VOIDED' FOR UPDATE`,
+          [core.ro_id],
+        );
+        const inv = invRes.rows[0];
+        if (inv) {
+          const cmNumber = `CM-${inv.invoice_number}-${core.unit_index}-${randomUUID().slice(0, 4).toUpperCase()}`;
+          const cmRes = await client.query(
+            `INSERT INTO credit_memos (
+               shop_id, invoice_id, credit_memo_number, reason, lines_jsonb,
+               subtotal_cents, tax_cents, total_cents, core_return_id, created_by_user_id
+             ) VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10)
+             RETURNING *`,
+            [
+              session.shopId,
+              inv.id,
+              cmNumber,
+              `Core return credit for ${core.description} (Unit #${core.unit_index})`,
+              JSON.stringify([
+                {
+                  core_return_id: core.id,
+                  unit_index: core.unit_index,
+                  description: core.description,
+                  subtotal_cents: Number(creditCalc.subtotalCents),
+                  tax_cents: Number(creditCalc.taxCents),
+                },
+              ]),
+              creditCalc.subtotalCents.toString(),
+              creditCalc.taxCents.toString(),
+              creditCalc.totalCreditCents.toString(),
+              core.id,
+              session.userId,
+            ],
+          );
+          creditMemo = cmRes.rows[0]!;
+
+          // Recompute invoice balance from ledger
+          const payRes = await client.query<{ amount_cents: string; status: string }>(
+            'SELECT amount_cents, status FROM payments WHERE invoice_id = $1',
+            [inv.id],
+          );
+          const refRes = await client.query<{ amount_cents: string; status: string }>(
+            'SELECT amount_cents, status FROM refunds WHERE invoice_id = $1',
+            [inv.id],
+          );
+          const allCmRes = await client.query<{ total_cents: string }>(
+            'SELECT total_cents FROM credit_memos WHERE invoice_id = $1',
+            [inv.id],
+          );
+
+          const bal = calculateInvoiceBalance({
+            grandTotalCents: toBigInt(inv.grand_total_cents),
+            payments: payRes.rows.map((p) => ({
+              amountCents: toBigInt(p.amount_cents),
+              status: p.status as 'PENDING' | 'SETTLED' | 'FAILED',
+            })),
+            refunds: refRes.rows.map((r) => ({
+              amountCents: toBigInt(r.amount_cents),
+              status: r.status as 'PENDING' | 'SETTLED' | 'FAILED',
+            })),
+            creditMemos: allCmRes.rows.map((m) => ({
+              totalCents: toBigInt(m.total_cents),
+            })),
+          });
+
+          await client.query(
+            `UPDATE invoices SET amount_paid_cents = $1, balance_due_cents = $2, status = $3 WHERE id = $4`,
+            [
+              bal.amountPaidCents.toString(),
+              bal.balanceDueCents.toString(),
+              bal.derivedStatus,
+              inv.id,
+            ],
+          );
+        }
+      }
+
+      const nextVendorStatus = body.vendor_status ?? core.vendor_status;
+      const updated = await client.query(
+        `UPDATE core_returns
+         SET customer_status = $1,
+             vendor_status = $2,
+             vendor_credit_memo_no = COALESCE($3, vendor_credit_memo_no),
+             pickup_driver_name = COALESCE($4, pickup_driver_name),
+             pickup_slip_media_key = COALESCE($5, pickup_slip_media_key),
+             credited_at = CASE WHEN $2 = 'VENDOR_CREDITED' THEN COALESCE(credited_at, now()) ELSE credited_at END
+         WHERE id = $6
+         RETURNING *`,
+        [
+          nextCustomerStatus,
+          nextVendorStatus,
+          body.vendor_credit_memo_no ?? null,
+          body.pickup_driver_name ?? null,
+          body.pickup_slip_media_key ?? null,
+          id,
+        ],
+      );
+
+      return {
+        core_return: {
+          ...updated.rows[0]!,
+          customer_core_cents: toSafeNumber(updated.rows[0]!.customer_core_cents),
+          customer_core_tax_cents: toSafeNumber(updated.rows[0]!.customer_core_tax_cents),
+          vendor_core_cents: toSafeNumber(updated.rows[0]!.vendor_core_cents),
+        },
+        credit_memo: creditMemo
+          ? {
+              ...creditMemo,
+              subtotal_cents: toSafeNumber(creditMemo.subtotal_cents),
+              tax_cents: toSafeNumber(creditMemo.tax_cents),
+              total_cents: toSafeNumber(creditMemo.total_cents),
+            }
+          : null,
+      };
+    });
+
+    return reply.send(out);
+  });
+}

@@ -1,0 +1,35 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build & cache outputs
+dist/
+build/
+.next/
+.turbo/
+*.tsbuildinfo
+
+# Test & coverage outputs
+coverage/
+.vitest/
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Ephemeral PostgreSQL / local data dirs
+.data/
+tmp/
+.pgdata/
+pgdata/
+pgdata-*/
+*.pid
+*.sock
+*.log
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+*.swp
+*.swo

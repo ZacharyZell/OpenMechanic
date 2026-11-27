@@ -1,0 +1,346 @@
+import { z } from 'zod';
+
+export const ComplianceProfileValues = [
+  'CA_BAR',
+  'FL_559',
+  'NY_82',
+  'STANDARD',
+] as const;
+export const ComplianceProfileSchema = z.enum(ComplianceProfileValues);
+export type ComplianceProfile = z.infer<typeof ComplianceProfileSchema>;
+
+export const StateRegLabelValues = [
+  'BAR ARD #',
+  'NY DMV Facility #',
+  'FL MV Repair Reg #',
+  'State Reg #',
+] as const;
+export const StateRegLabelSchema = z.enum(StateRegLabelValues);
+export type StateRegLabel = z.infer<typeof StateRegLabelSchema>;
+
+export const RoleCodeValues = [
+  'OWNER',
+  'MANAGER',
+  'SERVICE_ADVISOR',
+  'PARTS_MANAGER',
+  'TECH',
+  'BOOKKEEPER',
+] as const;
+export const RoleCodeSchema = z.enum(RoleCodeValues);
+export type RoleCode = z.infer<typeof RoleCodeSchema>;
+
+export const CustomerTypeValues = ['RETAIL', 'FLEET'] as const;
+export const CustomerTypeSchema = z.enum(CustomerTypeValues);
+export type CustomerType = z.infer<typeof CustomerTypeSchema>;
+
+export const OdometerUnitValues = ['MI', 'KM'] as const;
+export const OdometerUnitSchema = z.enum(OdometerUnitValues);
+export type OdometerUnit = z.infer<typeof OdometerUnitSchema>;
+
+export const InspectionModeValues = ['QUICK_CHECK', 'FULL_DVI'] as const;
+export const InspectionModeSchema = z.enum(InspectionModeValues);
+export type InspectionMode = z.infer<typeof InspectionModeSchema>;
+
+export const InspectionStatusValues = ['DRAFT', 'IN_PROGRESS', 'SUBMITTED'] as const;
+export const InspectionStatusSchema = z.enum(InspectionStatusValues);
+export type InspectionStatus = z.infer<typeof InspectionStatusSchema>;
+
+export const InspectionConditionValues = [
+  'UNCHECKED',
+  'PASS',
+  'MONITOR',
+  'URGENT',
+  'NA',
+] as const;
+export const InspectionConditionSchema = z.enum(InspectionConditionValues);
+export type InspectionCondition = z.infer<typeof InspectionConditionSchema>;
+
+export const MediaTypeValues = ['PHOTO', 'VIDEO'] as const;
+export const MediaTypeSchema = z.enum(MediaTypeValues);
+export type MediaType = z.infer<typeof MediaTypeSchema>;
+
+export const MediaUploadStatusValues = ['PENDING', 'UPLOADED', 'FAILED'] as const;
+export const MediaUploadStatusSchema = z.enum(MediaUploadStatusValues);
+export type MediaUploadStatus = z.infer<typeof MediaUploadStatusSchema>;
+
+export const RoLaneStatusValues = [
+  'INTAKE',
+  'INSPECTION',
+  'AWAITING_AUTH',
+  'WAITING_PARTS',
+  'IN_BAY',
+  'QC_ROAD_TEST',
+  'READY_PICKUP',
+  'INVOICED',
+  'CLOSED',
+  'VOIDED',
+] as const;
+export const RoLaneStatusSchema = z.enum(RoLaneStatusValues);
+export type RoLaneStatus = z.infer<typeof RoLaneStatusSchema>;
+
+export const OldPartsReturnPrefValues = [
+  'NOT_REQUESTED',
+  'RETURN_REQUESTED',
+  'WAIVED',
+  'EXEMPT_CORE_OR_WARRANTY',
+] as const;
+export const OldPartsReturnPrefSchema = z.enum(OldPartsReturnPrefValues);
+export type OldPartsReturnPref = z.infer<typeof OldPartsReturnPrefSchema>;
+
+export const RoRevisionTypeValues = [
+  'INITIAL_ESTIMATE',
+  'SUPPLEMENT',
+  'TEARDOWN',
+  'REVERSAL',
+] as const;
+export const RoRevisionTypeSchema = z.enum(RoRevisionTypeValues);
+export type RoRevisionType = z.infer<typeof RoRevisionTypeSchema>;
+
+export const RoRevisionStatusValues = [
+  'DRAFT',
+  'SENT',
+  'AUTHORIZED',
+  'DECLINED',
+  'SUPERSEDED',
+] as const;
+export const RoRevisionStatusSchema = z.enum(RoRevisionStatusValues);
+export type RoRevisionStatus = z.infer<typeof RoRevisionStatusSchema>;
+
+export const AuthorizationChannelValues = [
+  'PORTAL_ESIGN',
+  'SMS_CONFIRM',
+  'PHONE_ORAL',
+  'IN_PERSON_SIGN',
+  'FLEET_PO',
+] as const;
+export const AuthorizationChannelSchema = z.enum(AuthorizationChannelValues);
+export type AuthorizationChannel = z.infer<typeof AuthorizationChannelSchema>;
+
+export const JobOptionTierValues = ['SINGLE', 'GOOD', 'BETTER', 'BEST'] as const;
+export const JobOptionTierSchema = z.enum(JobOptionTierValues);
+export type JobOptionTier = z.infer<typeof JobOptionTierSchema>;
+
+export const JobApprovalStatusValues = [
+  'PENDING',
+  'AUTHORIZED',
+  'DECLINED',
+  'DEFERRED',
+] as const;
+export const JobApprovalStatusSchema = z.enum(JobApprovalStatusValues);
+export type JobApprovalStatus = z.infer<typeof JobApprovalStatusSchema>;
+
+export const JobWorkStatusValues = [
+  'NOT_STARTED',
+  'WAITING_PARTS',
+  'IN_PROGRESS',
+  'COMPLETED',
+] as const;
+export const JobWorkStatusSchema = z.enum(JobWorkStatusValues);
+export type JobWorkStatus = z.infer<typeof JobWorkStatusSchema>;
+
+export const LineTypeValues = [
+  'PART',
+  'REPAIR_LABOR',
+  'DIAGNOSTIC_LABOR',
+  'SUBLET',
+  'SHOP_SUPPLY',
+  'HAZMAT_FEE',
+  'TIRE_FEE',
+  'CORE_DEPOSIT',
+  'DISCOUNT',
+] as const;
+export const LineTypeSchema = z.enum(LineTypeValues);
+export type LineType = z.infer<typeof LineTypeSchema>;
+
+export const DiscountTaxScopeValues = [
+  'PRO_RATA_BY_SUBTOTAL',
+  'PARTS_ONLY',
+  'LABOR_ONLY',
+  'PRE_TAX_NON_TAXABLE',
+] as const;
+export const DiscountTaxScopeSchema = z.enum(DiscountTaxScopeValues);
+export type DiscountTaxScope = z.infer<typeof DiscountTaxScopeSchema>;
+
+export const PartConditionValues = [
+  'NEW',
+  'OEM',
+  'USED',
+  'REBUILT',
+  'RECONDITIONED',
+  'NONE',
+] as const;
+export const PartConditionSchema = z.enum(PartConditionValues);
+export type PartCondition = z.infer<typeof PartConditionSchema>;
+
+export const TaxCategoryValues = [
+  'PARTS',
+  'LABOR',
+  'DIAG_LABOR',
+  'SUBLET',
+  'FEE',
+  'CORE',
+  'EXEMPT',
+] as const;
+export const TaxCategorySchema = z.enum(TaxCategoryValues);
+export type TaxCategory = z.infer<typeof TaxCategorySchema>;
+
+export const TaxCalculationModeValues = ['BUCKET_HALF_UP', 'LINE_HALF_UP'] as const;
+export const TaxCalculationModeSchema = z.enum(TaxCalculationModeValues);
+export type TaxCalculationMode = z.infer<typeof TaxCalculationModeSchema>;
+
+export const LaborMatrixModeValues = ['FLAT', 'TIERED_HOURS'] as const;
+export const LaborMatrixModeSchema = z.enum(LaborMatrixModeValues);
+export type LaborMatrixMode = z.infer<typeof LaborMatrixModeSchema>;
+
+export const PartsMatrixModeValues = [
+  'MULTIPLIER',
+  'TARGET_GP',
+  'COMPOUND_GRADUATED',
+] as const;
+export const PartsMatrixModeSchema = z.enum(PartsMatrixModeValues);
+export type PartsMatrixMode = z.infer<typeof PartsMatrixModeSchema>;
+
+export const ShopSupplyBasisValues = [
+  'LABOR',
+  'PARTS',
+  'PARTS_AND_LABOR',
+  'FLAT',
+  'PER_TIRE',
+] as const;
+export const ShopSupplyBasisSchema = z.enum(ShopSupplyBasisValues);
+export type ShopSupplyBasis = z.infer<typeof ShopSupplyBasisSchema>;
+
+export const VendorAdapterTypeValues = [
+  'MANUAL',
+  'PARTSTECH',
+  'NEXPART',
+  'WORLDPAC',
+  'LOCAL_CSV',
+] as const;
+export const VendorAdapterTypeSchema = z.enum(VendorAdapterTypeValues);
+export type VendorAdapterType = z.infer<typeof VendorAdapterTypeSchema>;
+
+export const PurchaseOrderStatusValues = [
+  'DRAFT',
+  'SUBMITTED',
+  'ACKNOWLEDGED',
+  'PARTIALLY_RECEIVED',
+  'RECEIVED',
+  'BILLED',
+  'CANCELLED',
+] as const;
+export const PurchaseOrderStatusSchema = z.enum(PurchaseOrderStatusValues);
+export type PurchaseOrderStatus = z.infer<typeof PurchaseOrderStatusSchema>;
+
+export const PoLineStatusValues = [
+  'OPEN',
+  'BACKORDERED',
+  'RECEIVED',
+  'RETURNED',
+  'CANCELLED',
+] as const;
+export const PoLineStatusSchema = z.enum(PoLineStatusValues);
+export type PoLineStatus = z.infer<typeof PoLineStatusSchema>;
+
+export const CoreCustomerStatusValues = [
+  'CHARGED_TO_CUSTOMER',
+  'OLD_CORE_RETURNED',
+  'CREDITED_TO_CUSTOMER',
+  'EXEMPT_WAIVED',
+] as const;
+export const CoreCustomerStatusSchema = z.enum(CoreCustomerStatusValues);
+export type CoreCustomerStatus = z.infer<typeof CoreCustomerStatusSchema>;
+
+export const CoreVendorStatusValues = [
+  'PENDING_REMOVAL',
+  'IN_CORE_BIN',
+  'AWAITING_PICKUP',
+  'SHIPPED_TO_VENDOR',
+  'VENDOR_CREDITED',
+  'FORFEITED',
+] as const;
+export const CoreVendorStatusSchema = z.enum(CoreVendorStatusValues);
+export type CoreVendorStatus = z.infer<typeof CoreVendorStatusSchema>;
+
+export const WarrantyClaimTypeValues = [
+  'PART_WARRANTY',
+  'DEFECTIVE_RMA',
+  'UNUSED_RETURN',
+] as const;
+export const WarrantyClaimTypeSchema = z.enum(WarrantyClaimTypeValues);
+export type WarrantyClaimType = z.infer<typeof WarrantyClaimTypeSchema>;
+
+export const WarrantyClaimStatusValues = [
+  'OPEN',
+  'RMA_ISSUED',
+  'SHIPPED',
+  'CREDITED',
+  'DENIED',
+] as const;
+export const WarrantyClaimStatusSchema = z.enum(WarrantyClaimStatusValues);
+export type WarrantyClaimStatus = z.infer<typeof WarrantyClaimStatusSchema>;
+
+export const InvoiceStatusValues = [
+  'OPEN',
+  'PARTIALLY_PAID',
+  'PAID',
+  'VOIDED',
+] as const;
+export const InvoiceStatusSchema = z.enum(InvoiceStatusValues);
+export type InvoiceStatus = z.infer<typeof InvoiceStatusSchema>;
+
+export const PaymentProviderTypeValues = [
+  'STRIPE',
+  'SQUARE',
+  'HELCIM',
+  'MANUAL_TERMINAL',
+  'CASH',
+  'CHECK',
+  'ACH',
+  'FLEET_AR',
+] as const;
+export const PaymentProviderTypeSchema = z.enum(PaymentProviderTypeValues);
+export type PaymentProviderType = z.infer<typeof PaymentProviderTypeSchema>;
+
+export const TenderTypeValues = [
+  'CARD',
+  'CASH',
+  'CHECK',
+  'ACH',
+  'WARRANTY_ESC',
+  'FLEET_ON_ACCOUNT',
+] as const;
+export const TenderTypeSchema = z.enum(TenderTypeValues);
+export type TenderType = z.infer<typeof TenderTypeSchema>;
+
+export const PaymentStatusValues = ['PENDING', 'SETTLED', 'FAILED'] as const;
+export const PaymentStatusSchema = z.enum(PaymentStatusValues);
+export type PaymentStatus = z.infer<typeof PaymentStatusSchema>;
+
+export const TechTimeEntryKindValues = [
+  'SHIFT_CLOCK',
+  'JOB_WORK',
+  'NON_PRODUCTIVE_BREAK',
+  'FLAT_RATE_FLAG',
+  'FLAG_ADJUSTMENT',
+] as const;
+export const TechTimeEntryKindSchema = z.enum(TechTimeEntryKindValues);
+export type TechTimeEntryKind = z.infer<typeof TechTimeEntryKindSchema>;
+
+export const IdempotencyScopeValues = [
+  'PO_SUBMIT',
+  'PAYMENT',
+  'PORTAL_AUTH',
+] as const;
+export const IdempotencyScopeSchema = z.enum(IdempotencyScopeValues);
+export type IdempotencyScope = z.infer<typeof IdempotencyScopeSchema>;
+
+export const LegacySourceSystemValues = [
+  'RO_WRITER',
+  'MITCHELL1',
+  'TEKMETRIC',
+  'SHOPMONKEY',
+  'CSV',
+] as const;
+export const LegacySourceSystemSchema = z.enum(LegacySourceSystemValues);
+export type LegacySourceSystem = z.infer<typeof LegacySourceSystemSchema>;

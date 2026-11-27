@@ -1,0 +1,854 @@
+import {
+  bigint,
+  boolean,
+  customType,
+  integer,
+  jsonb,
+  numeric,
+  pgTable,
+  text,
+  timestamp,
+  uuid,
+  varchar,
+} from 'drizzle-orm/pg-core';
+
+const bytea = customType<{ data: Buffer; driverData: Buffer }>({
+  dataType() {
+    return 'bytea';
+  },
+});
+
+const tsvector = customType<{ data: string; driverData: string }>({
+  dataType() {
+    return 'tsvector';
+  },
+});
+
+// ============================================================================
+// 1. Tenancy & IAM
+// ============================================================================
+
+export const organizations = pgTable('organizations', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  name: text('name').notNull(),
+  slug: text('slug').notNull(),
+  billingTier: text('billing_tier').notNull().default('SELF_HOSTED'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const shops = pgTable('shops', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  organizationId: uuid('organization_id')
+    .notNull()
+    .references(() => organizations.id),
+  name: text('name').notNull(),
+  phone: text('phone'),
+  address: text('address'),
+  stateCode: text('state_code').notNull(),
+  complianceProfile: text('compliance_profile').notNull(),
+  stateRegLabel: text('state_reg_label'),
+  stateRegNumber: text('state_reg_number'),
+  epaNumber: text('epa_number'),
+  warrantyTermsText: text('warranty_terms_text'),
+  shopSuppliesDisclosureText: text('shop_supplies_disclosure_text'),
+  encryptedProviderSecretsJsonb: jsonb('encrypted_provider_secrets_jsonb'),
+  encryptionKeyId: integer('encryption_key_id').notNull().default(1),
+  timezone: text('timezone').notNull().default('America/Los_Angeles'),
+  nextRoNumber: integer('next_ro_number').notNull().default(1001),
+  nextInvoiceNumber: integer('next_invoice_number').notNull().default(1001),
+  roNumberOffset: integer('ro_number_offset').notNull().default(1001),
+  invoiceNumberOffset: integer('invoice_number_offset').notNull().default(1001),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const roles = pgTable('roles', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id').references(() => shops.id),
+  code: text('code').notNull(),
+  permissionsJsonb: jsonb('permissions_jsonb').notNull().default([]),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const users = pgTable('users', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  organizationId: uuid('organization_id')
+    .notNull()
+    .references(() => organizations.id),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id),
+  email: text('email').notNull(),
+  passwordHash: text('password_hash').notNull(),
+  fullName: text('full_name').notNull(),
+  hourlyBaseRateCents: bigint('hourly_base_rate_cents', { mode: 'bigint' }).notNull().default(0n),
+  flatRateCents: bigint('flat_rate_cents', { mode: 'bigint' }).notNull().default(0n),
+  pinHash: text('pin_hash'),
+  isActive: boolean('is_active').notNull().default(true),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const userShopRoles = pgTable('user_shop_roles', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id),
+  userId: uuid('user_id')
+    .notNull()
+    .references(() => users.id),
+  roleId: uuid('role_id')
+    .notNull()
+    .references(() => roles.id),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+// ============================================================================
+// 2. Templates, Tax & Pricing Matrices
+// ============================================================================
+
+export const taxJurisdictionProfiles = pgTable('tax_jurisdiction_profiles', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id),
+  name: text('name').notNull(),
+  partsTaxable: boolean('parts_taxable').notNull().default(true),
+  repairLaborTaxable: boolean('repair_labor_taxable').notNull().default(false),
+  diagLaborTaxable: boolean('diag_labor_taxable').notNull().default(false),
+  subletTaxable: boolean('sublet_taxable').notNull().default(false),
+  shopSupplyTaxable: boolean('shop_supply_taxable').notNull().default(false),
+  hazmatTaxable: boolean('hazmat_taxable').notNull().default(false),
+  coreTaxable: boolean('core_taxable').notNull().default(false),
+  refundTaxOnCoreReturn: boolean('refund_tax_on_core_return').notNull().default(true),
+  taxCalculationMode: text('tax_calculation_mode').notNull().default('BUCKET_HALF_UP'),
+  combinedRatePpm: integer('combined_rate_ppm').notNull(),
+  componentsJsonb: jsonb('components_jsonb').notNull().default([]),
+  shopSupplyRuleJsonb: jsonb('shop_supply_rule_jsonb').notNull().default({}),
+  isDefault: boolean('is_default').notNull().default(false),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const laborMatrices = pgTable('labor_matrices', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id),
+  name: text('name').notNull(),
+  baseRateCents: bigint('base_rate_cents', { mode: 'bigint' }).notNull(),
+  mode: text('mode').notNull(),
+  tiersJsonb: jsonb('tiers_jsonb').notNull().default([]),
+  isDefault: boolean('is_default').notNull().default(false),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const partsMatrices = pgTable('parts_matrices', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id),
+  name: text('name').notNull(),
+  mode: text('mode').notNull(),
+  minGpFloorBps: integer('min_gp_floor_bps').notNull().default(0),
+  tiersJsonb: jsonb('tiers_jsonb').notNull().default([]),
+  isDefault: boolean('is_default').notNull().default(false),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const cannedJobs = pgTable('canned_jobs', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id),
+  code: text('code').notNull(),
+  title: text('title').notNull(),
+  category: text('category').notNull().default('GENERAL'),
+  customerDescription: text('customer_description'),
+  defaultHours: numeric('default_hours', { precision: 8, scale: 2 }).notNull().default('0.00'),
+  isSmartJob: boolean('is_smart_job').notNull().default(false),
+  smartPlaceholdersJsonb: jsonb('smart_placeholders_jsonb').notNull().default([]),
+  isActive: boolean('is_active').notNull().default(true),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const cannedJobLines = pgTable('canned_job_lines', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id),
+  cannedJobId: uuid('canned_job_id')
+    .notNull()
+    .references(() => cannedJobs.id),
+  lineType: text('line_type').notNull(),
+  description: text('description').notNull(),
+  qty: numeric('qty', { precision: 10, scale: 4 }).notNull().default('1.0000'),
+  billedHours: numeric('billed_hours', { precision: 8, scale: 2 }).notNull().default('0.00'),
+  unitCostCents: bigint('unit_cost_cents', { mode: 'bigint' }).notNull().default(0n),
+  unitPriceCents: bigint('unit_price_cents', { mode: 'bigint' }).notNull().default(0n),
+  isPlaceholder: boolean('is_placeholder').notNull().default(false),
+  sortOrder: integer('sort_order').notNull().default(0),
+});
+
+// ============================================================================
+// 3. CRM & Fleet
+// ============================================================================
+
+export const customers = pgTable('customers', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id),
+  customerType: text('customer_type').notNull().default('RETAIL'),
+  firstName: text('first_name').notNull(),
+  lastName: text('last_name').notNull(),
+  companyName: text('company_name'),
+  phoneE164: text('phone_e164'),
+  email: text('email'),
+  smsOptIn: boolean('sms_opt_in').notNull().default(false),
+  taxExempt: boolean('tax_exempt').notNull().default(false),
+  taxExemptCertNo: text('tax_exempt_cert_no'),
+  feeExempt: boolean('fee_exempt').notNull().default(false),
+  fleetCreditLimitCents: bigint('fleet_credit_limit_cents', { mode: 'bigint' }).notNull().default(0n),
+  paymentTermsDays: integer('payment_terms_days').notNull().default(0),
+  defaultLaborMatrixId: uuid('default_labor_matrix_id').references(() => laborMatrices.id),
+  defaultPartsMatrixId: uuid('default_parts_matrix_id').references(() => partsMatrices.id),
+  version: integer('version').notNull().default(1),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const vehicles = pgTable('vehicles', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id),
+  customerId: uuid('customer_id')
+    .notNull()
+    .references(() => customers.id),
+  vin: varchar('vin', { length: 17 }),
+  vinCheckDigitValid: boolean('vin_check_digit_valid'),
+  licensePlate: text('license_plate'),
+  plateState: text('plate_state'),
+  year: integer('year'),
+  make: text('make'),
+  model: text('model'),
+  trim: text('trim'),
+  engine: text('engine'),
+  transmission: text('transmission'),
+  drivetrain: text('drivetrain'),
+  gvwr: text('gvwr'),
+  odometerLast: integer('odometer_last'),
+  odometerUnit: text('odometer_unit').notNull().default('MI'),
+  nhtsaDecodeJsonb: jsonb('nhtsa_decode_jsonb'),
+  overrideLaborRateCents: bigint('override_labor_rate_cents', { mode: 'bigint' }),
+  notes: text('notes'),
+  version: integer('version').notNull().default(1),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+// ============================================================================
+// 4. Vendors, Provider Accounts & Inventory
+// ============================================================================
+
+export const vendors = pgTable('vendors', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id),
+  name: text('name').notNull(),
+  accountNumber: text('account_number'),
+  adapterType: text('adapter_type').notNull().default('MANUAL'),
+  encryptedCredentialsJsonb: jsonb('encrypted_credentials_jsonb'),
+  encryptionKeyId: integer('encryption_key_id').notNull().default(1),
+  paymentTerms: text('payment_terms'),
+  isActive: boolean('is_active').notNull().default(true),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const shopProviderAccounts = pgTable('shop_provider_accounts', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id),
+  provider: text('provider').notNull(),
+  providerAccountId: text('provider_account_id').notNull(),
+  isActive: boolean('is_active').notNull().default(true),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const inventoryItems = pgTable('inventory_items', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id),
+  sku: text('sku').notNull(),
+  brand: text('brand'),
+  description: text('description').notNull(),
+  binLocation: text('bin_location'),
+  qtyOnHand: numeric('qty_on_hand', { precision: 10, scale: 4 }).notNull().default('0.0000'),
+  qtyReserved: numeric('qty_reserved', { precision: 10, scale: 4 }).notNull().default('0.0000'),
+  reorderPoint: numeric('reorder_point', { precision: 10, scale: 4 }).notNull().default('0.0000'),
+  avgCostCents: bigint('avg_cost_cents', { mode: 'bigint' }).notNull().default(0n),
+  defaultRetailCents: bigint('default_retail_cents', { mode: 'bigint' }).notNull().default(0n),
+  defaultCoreCents: bigint('default_core_cents', { mode: 'bigint' }).notNull().default(0n),
+  isConsumableSupply: boolean('is_consumable_supply').notNull().default(false),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+// ============================================================================
+// 5. Repair Orders, Revisions, Authorizations & Approval Portal
+// ============================================================================
+
+export const repairOrders = pgTable('repair_orders', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id),
+  roNumber: integer('ro_number').notNull(),
+  customerId: uuid('customer_id')
+    .notNull()
+    .references(() => customers.id),
+  vehicleId: uuid('vehicle_id')
+    .notNull()
+    .references(() => vehicles.id),
+  advisorUserId: uuid('advisor_user_id').references(() => users.id),
+  leadTechUserId: uuid('lead_tech_user_id').references(() => users.id),
+  bayLabel: text('bay_label'),
+  keyTag: text('key_tag'),
+  isWaiter: boolean('is_waiter').notNull().default(false),
+  fleetPoNumber: text('fleet_po_number'),
+  laneStatus: text('lane_status').notNull().default('INTAKE'),
+  odometerIn: integer('odometer_in'),
+  odometerOut: integer('odometer_out'),
+  customerConcern: text('customer_concern'),
+  isTeardown: boolean('is_teardown').notNull().default(false),
+  teardownMetaJsonb: jsonb('teardown_meta_jsonb'),
+  oldPartsReturnPref: text('old_parts_return_pref').notNull().default('NOT_REQUESTED'),
+  promisedAt: timestamp('promised_at', { withTimezone: true }),
+  activeAuthorizedRevisionId: uuid('active_authorized_revision_id'),
+  lockedFinancialVersion: integer('locked_financial_version').notNull().default(0),
+  finalizedInvoiceId: uuid('finalized_invoice_id'),
+  promisedCeilingCents: bigint('promised_ceiling_cents', { mode: 'bigint' }).notNull().default(0n),
+  version: integer('version').notNull().default(1),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const roRevisions = pgTable('ro_revisions', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id),
+  roId: uuid('ro_id')
+    .notNull()
+    .references(() => repairOrders.id),
+  revisionNumber: integer('revision_number').notNull(),
+  revisionType: text('revision_type').notNull(),
+  status: text('status').notNull().default('DRAFT'),
+  snapshotJsonb: jsonb('snapshot_jsonb').notNull(),
+  snapshotSha256: text('snapshot_sha256').notNull(),
+  authorizedCeilingCents: bigint('authorized_ceiling_cents', { mode: 'bigint' }).notNull().default(0n),
+  partsSubtotalCents: bigint('parts_subtotal_cents', { mode: 'bigint' }).notNull().default(0n),
+  laborSubtotalCents: bigint('labor_subtotal_cents', { mode: 'bigint' }).notNull().default(0n),
+  subletSubtotalCents: bigint('sublet_subtotal_cents', { mode: 'bigint' }).notNull().default(0n),
+  feesSubtotalCents: bigint('fees_subtotal_cents', { mode: 'bigint' }).notNull().default(0n),
+  coresSubtotalCents: bigint('cores_subtotal_cents', { mode: 'bigint' }).notNull().default(0n),
+  discountCents: bigint('discount_cents', { mode: 'bigint' }).notNull().default(0n),
+  taxCents: bigint('tax_cents', { mode: 'bigint' }).notNull().default(0n),
+  grandTotalCents: bigint('grand_total_cents', { mode: 'bigint' }).notNull().default(0n),
+  createdByUserId: uuid('created_by_user_id')
+    .notNull()
+    .references(() => users.id),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const authorizationEvents = pgTable('authorization_events', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id),
+  roId: uuid('ro_id')
+    .notNull()
+    .references(() => repairOrders.id),
+  roRevisionId: uuid('ro_revision_id')
+    .notNull()
+    .references(() => roRevisions.id),
+  channel: text('channel').notNull(),
+  authorizerName: text('authorizer_name').notNull(),
+  authorizerContact: text('authorizer_contact').notNull(),
+  ipAddress: text('ip_address'),
+  userAgent: text('user_agent'),
+  signatureSvgOrS3Key: text('signature_svg_or_s3_key'),
+  oldPartsReturnAck: boolean('old_parts_return_ack').notNull().default(false),
+  deltaCents: bigint('delta_cents', { mode: 'bigint' }).notNull().default(0n),
+  authorizedTotalCents: bigint('authorized_total_cents', { mode: 'bigint' }).notNull().default(0n),
+  recordedByUserId: uuid('recorded_by_user_id').references(() => users.id),
+  authorizedAt: timestamp('authorized_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const approvalTokens = pgTable('approval_tokens', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id),
+  roId: uuid('ro_id')
+    .notNull()
+    .references(() => repairOrders.id),
+  roRevisionId: uuid('ro_revision_id')
+    .notNull()
+    .references(() => roRevisions.id),
+  tokenHash: bytea('token_hash').notNull(),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  revokedAt: timestamp('revoked_at', { withTimezone: true }),
+  lastViewedAt: timestamp('last_viewed_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+// ============================================================================
+// 6. Digital Vehicle Inspections (DVI)
+// ============================================================================
+
+export const inspections = pgTable('inspections', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id),
+  roId: uuid('ro_id')
+    .notNull()
+    .references(() => repairOrders.id),
+  vehicleId: uuid('vehicle_id')
+    .notNull()
+    .references(() => vehicles.id),
+  techUserId: uuid('tech_user_id').references(() => users.id),
+  templateName: text('template_name').notNull(),
+  mode: text('mode').notNull().default('FULL_DVI'),
+  status: text('status').notNull().default('DRAFT'),
+  introVideoMediaId: uuid('intro_video_media_id'),
+  techSummary: text('tech_summary'),
+  submittedAt: timestamp('submitted_at', { withTimezone: true }),
+  version: integer('version').notNull().default(1),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const inspectionItems = pgTable('inspection_items', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id),
+  inspectionId: uuid('inspection_id')
+    .notNull()
+    .references(() => inspections.id),
+  category: text('category').notNull(),
+  label: text('label').notNull(),
+  sortOrder: integer('sort_order').notNull().default(0),
+  condition: text('condition').notNull().default('UNCHECKED'),
+  measurementText: text('measurement_text'),
+  techNote: text('tech_note'),
+  advisorNote: text('advisor_note'),
+  suggestedCannedJobId: uuid('suggested_canned_job_id').references(() => cannedJobs.id),
+  updatedByDeviceId: text('updated_by_device_id'),
+  conditionUpdatedAt: timestamp('condition_updated_at', { withTimezone: true }),
+  measurementUpdatedAt: timestamp('measurement_updated_at', { withTimezone: true }),
+  techNoteUpdatedAt: timestamp('tech_note_updated_at', { withTimezone: true }),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  version: integer('version').notNull().default(1),
+});
+
+export const inspectionMedia = pgTable('inspection_media', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id),
+  inspectionId: uuid('inspection_id')
+    .notNull()
+    .references(() => inspections.id),
+  inspectionItemId: uuid('inspection_item_id').references(() => inspectionItems.id),
+  clientMediaUuid: uuid('client_media_uuid').notNull(),
+  mediaType: text('media_type').notNull(),
+  s3Key: text('s3_key').notNull(),
+  thumbS3Key: text('thumb_s3_key'),
+  annotationJsonb: jsonb('annotation_jsonb'),
+  mimeType: text('mime_type').notNull(),
+  byteSize: bigint('byte_size', { mode: 'bigint' }).notNull(),
+  durationSec: integer('duration_sec'),
+  uploadStatus: text('upload_status').notNull().default('PENDING'),
+  needsAdvisorReview: boolean('needs_advisor_review').notNull().default(false),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+// ============================================================================
+// 7. Jobs, Line Items, Purchase Orders, Cores & Warranty/RMA
+// ============================================================================
+
+export const jobs = pgTable('jobs', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id),
+  roId: uuid('ro_id')
+    .notNull()
+    .references(() => repairOrders.id),
+  optionGroupId: uuid('option_group_id'),
+  optionTier: text('option_tier').notNull().default('SINGLE'),
+  title: text('title').notNull(),
+  customerDescription: text('customer_description'),
+  techUserId: uuid('tech_user_id').references(() => users.id),
+  cannedJobId: uuid('canned_job_id').references(() => cannedJobs.id),
+  inspectionItemId: uuid('inspection_item_id').references(() => inspectionItems.id),
+  approvalStatus: text('approval_status').notNull().default('PENDING'),
+  workStatus: text('work_status').notNull().default('NOT_STARTED'),
+  authorizedRevisionId: uuid('authorized_revision_id').references(() => roRevisions.id),
+  sortOrder: integer('sort_order').notNull().default(0),
+  version: integer('version').notNull().default(1),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const purchaseOrders = pgTable('purchase_orders', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id),
+  poNumber: text('po_number').notNull(),
+  roId: uuid('ro_id').references(() => repairOrders.id),
+  vendorId: uuid('vendor_id')
+    .notNull()
+    .references(() => vendors.id),
+  idempotencyKey: text('idempotency_key').notNull(),
+  vendorOrderId: text('vendor_order_id'),
+  vendorInvoiceNo: text('vendor_invoice_no'),
+  status: text('status').notNull().default('DRAFT'),
+  expectedAt: timestamp('expected_at', { withTimezone: true }),
+  orderedAt: timestamp('ordered_at', { withTimezone: true }),
+  version: integer('version').notNull().default(1),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const lineItems = pgTable('line_items', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id),
+  roId: uuid('ro_id')
+    .notNull()
+    .references(() => repairOrders.id),
+  jobId: uuid('job_id')
+    .notNull()
+    .references(() => jobs.id),
+  lineType: text('line_type').notNull(),
+  discountTaxScope: text('discount_tax_scope'),
+  partCondition: text('part_condition').notNull().default('NONE'),
+  description: text('description').notNull(),
+  sku: text('sku'),
+  brand: text('brand'),
+  vendorId: uuid('vendor_id').references(() => vendors.id),
+  inventoryItemId: uuid('inventory_item_id').references(() => inventoryItems.id),
+  poLineId: uuid('po_line_id'),
+  qty: numeric('qty', { precision: 10, scale: 4 }).notNull().default('1.0000'),
+  billedHours: numeric('billed_hours', { precision: 8, scale: 2 }).notNull().default('0.00'),
+  flaggedHours: numeric('flagged_hours', { precision: 8, scale: 2 }).notNull().default('0.00'),
+  unitCostCents: bigint('unit_cost_cents', { mode: 'bigint' }).notNull().default(0n),
+  unitPriceCents: bigint('unit_price_cents', { mode: 'bigint' }).notNull().default(0n),
+  coreCostCents: bigint('core_cost_cents', { mode: 'bigint' }).notNull().default(0n),
+  corePriceCents: bigint('core_price_cents', { mode: 'bigint' }).notNull().default(0n),
+  discountCents: bigint('discount_cents', { mode: 'bigint' }).notNull().default(0n),
+  lineSubtotalCents: bigint('line_subtotal_cents', { mode: 'bigint' }).notNull().default(0n),
+  isTaxable: boolean('is_taxable').notNull().default(true),
+  taxCategory: text('tax_category').notNull(),
+  laborRateCents: bigint('labor_rate_cents', { mode: 'bigint' }).notNull().default(0n),
+  matrixTierLabel: text('matrix_tier_label'),
+  techUserId: uuid('tech_user_id').references(() => users.id),
+  isLockedByAuth: boolean('is_locked_by_auth').notNull().default(false),
+  sortOrder: integer('sort_order').notNull().default(0),
+  version: integer('version').notNull().default(1),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const poLines = pgTable('po_lines', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id),
+  poId: uuid('po_id')
+    .notNull()
+    .references(() => purchaseOrders.id),
+  roLineItemId: uuid('ro_line_item_id').references(() => lineItems.id),
+  sku: text('sku').notNull(),
+  brand: text('brand'),
+  description: text('description').notNull(),
+  qtyOrdered: numeric('qty_ordered', { precision: 10, scale: 4 }).notNull(),
+  qtyReceived: numeric('qty_received', { precision: 10, scale: 4 }).notNull().default('0.0000'),
+  qtyReturned: numeric('qty_returned', { precision: 10, scale: 4 }).notNull().default('0.0000'),
+  unitCostCents: bigint('unit_cost_cents', { mode: 'bigint' }).notNull().default(0n),
+  coreCostCents: bigint('core_cost_cents', { mode: 'bigint' }).notNull().default(0n),
+  status: text('status').notNull().default('OPEN'),
+  receivedAt: timestamp('received_at', { withTimezone: true }),
+  binLocation: text('bin_location'),
+});
+
+export const coreReturns = pgTable('core_returns', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id),
+  roId: uuid('ro_id')
+    .notNull()
+    .references(() => repairOrders.id),
+  roLineItemId: uuid('ro_line_item_id')
+    .notNull()
+    .references(() => lineItems.id),
+  poLineId: uuid('po_line_id').references(() => poLines.id),
+  unitIndex: integer('unit_index').notNull(),
+  vendorId: uuid('vendor_id').references(() => vendors.id),
+  partSku: text('part_sku'),
+  description: text('description').notNull(),
+  customerCoreCents: bigint('customer_core_cents', { mode: 'bigint' }).notNull().default(0n),
+  customerCoreTaxCents: bigint('customer_core_tax_cents', { mode: 'bigint' }).notNull().default(0n),
+  vendorCoreCents: bigint('vendor_core_cents', { mode: 'bigint' }).notNull().default(0n),
+  customerStatus: text('customer_status').notNull().default('CHARGED_TO_CUSTOMER'),
+  vendorStatus: text('vendor_status').notNull().default('PENDING_REMOVAL'),
+  vendorCreditMemoNo: text('vendor_credit_memo_no'),
+  pickupDriverName: text('pickup_driver_name'),
+  pickupSlipMediaKey: text('pickup_slip_media_key'),
+  creditedAt: timestamp('credited_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const warrantyRmaClaims = pgTable('warranty_rma_claims', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id),
+  originalRoId: uuid('original_ro_id')
+    .notNull()
+    .references(() => repairOrders.id),
+  originalPoLineId: uuid('original_po_line_id').references(() => poLines.id),
+  replacementRoId: uuid('replacement_ro_id').references(() => repairOrders.id),
+  vendorId: uuid('vendor_id')
+    .notNull()
+    .references(() => vendors.id),
+  claimType: text('claim_type').notNull(),
+  rmaNumber: text('rma_number'),
+  installDate: timestamp('install_date', { withTimezone: true }),
+  installOdometer: integer('install_odometer'),
+  failureOdometer: integer('failure_odometer'),
+  partCreditCents: bigint('part_credit_cents', { mode: 'bigint' }).notNull().default(0n),
+  laborClaimCents: bigint('labor_claim_cents', { mode: 'bigint' }).notNull().default(0n),
+  status: text('status').notNull().default('OPEN'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+// ============================================================================
+// 8. Invoicing, Credit Memos, Payments & Refunds
+// ============================================================================
+
+export const invoices = pgTable('invoices', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id),
+  roId: uuid('ro_id')
+    .notNull()
+    .references(() => repairOrders.id),
+  invoiceNumber: integer('invoice_number').notNull(),
+  authorizedRevisionId: uuid('authorized_revision_id')
+    .notNull()
+    .references(() => roRevisions.id),
+  snapshotJsonb: jsonb('snapshot_jsonb').notNull(),
+  partsSubtotalCents: bigint('parts_subtotal_cents', { mode: 'bigint' }).notNull().default(0n),
+  laborSubtotalCents: bigint('labor_subtotal_cents', { mode: 'bigint' }).notNull().default(0n),
+  subletSubtotalCents: bigint('sublet_subtotal_cents', { mode: 'bigint' }).notNull().default(0n),
+  feesSubtotalCents: bigint('fees_subtotal_cents', { mode: 'bigint' }).notNull().default(0n),
+  coresSubtotalCents: bigint('cores_subtotal_cents', { mode: 'bigint' }).notNull().default(0n),
+  discountCents: bigint('discount_cents', { mode: 'bigint' }).notNull().default(0n),
+  taxCents: bigint('tax_cents', { mode: 'bigint' }).notNull().default(0n),
+  grandTotalCents: bigint('grand_total_cents', { mode: 'bigint' }).notNull().default(0n),
+  amountPaidCents: bigint('amount_paid_cents', { mode: 'bigint' }).notNull().default(0n),
+  balanceDueCents: bigint('balance_due_cents', { mode: 'bigint' }).notNull().default(0n),
+  arDueDate: timestamp('ar_due_date', { withTimezone: true }),
+  status: text('status').notNull().default('OPEN'),
+  voidReason: text('void_reason'),
+  finalizedAt: timestamp('finalized_at', { withTimezone: true }).notNull().defaultNow(),
+  finalizedByUserId: uuid('finalized_by_user_id')
+    .notNull()
+    .references(() => users.id),
+});
+
+export const creditMemos = pgTable('credit_memos', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id),
+  invoiceId: uuid('invoice_id')
+    .notNull()
+    .references(() => invoices.id),
+  creditMemoNumber: text('credit_memo_number').notNull(),
+  reason: text('reason').notNull(),
+  linesJsonb: jsonb('lines_jsonb').notNull(),
+  subtotalCents: bigint('subtotal_cents', { mode: 'bigint' }).notNull().default(0n),
+  taxCents: bigint('tax_cents', { mode: 'bigint' }).notNull().default(0n),
+  totalCents: bigint('total_cents', { mode: 'bigint' }).notNull().default(0n),
+  coreReturnId: uuid('core_return_id').references(() => coreReturns.id),
+  createdByUserId: uuid('created_by_user_id')
+    .notNull()
+    .references(() => users.id),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const payments = pgTable('payments', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id),
+  invoiceId: uuid('invoice_id').references(() => invoices.id),
+  roId: uuid('ro_id')
+    .notNull()
+    .references(() => repairOrders.id),
+  customerId: uuid('customer_id')
+    .notNull()
+    .references(() => customers.id),
+  idempotencyKey: text('idempotency_key').notNull(),
+  provider: text('provider').notNull(),
+  tenderType: text('tender_type').notNull(),
+  amountCents: bigint('amount_cents', { mode: 'bigint' }).notNull(),
+  tipCents: bigint('tip_cents', { mode: 'bigint' }).notNull().default(0n),
+  providerPaymentId: text('provider_payment_id'),
+  cardLast4: varchar('card_last4', { length: 4 }),
+  authCode: text('auth_code'),
+  status: text('status').notNull().default('PENDING'),
+  settledAt: timestamp('settled_at', { withTimezone: true }),
+  createdByUserId: uuid('created_by_user_id')
+    .notNull()
+    .references(() => users.id),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const refunds = pgTable('refunds', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id),
+  paymentId: uuid('payment_id')
+    .notNull()
+    .references(() => payments.id),
+  invoiceId: uuid('invoice_id')
+    .notNull()
+    .references(() => invoices.id),
+  creditMemoId: uuid('credit_memo_id').references(() => creditMemos.id),
+  idempotencyKey: text('idempotency_key').notNull(),
+  amountCents: bigint('amount_cents', { mode: 'bigint' }).notNull(),
+  reason: text('reason').notNull(),
+  providerRefundId: text('provider_refund_id'),
+  status: text('status').notNull().default('PENDING'),
+  refundedAt: timestamp('refunded_at', { withTimezone: true }),
+  createdByUserId: uuid('created_by_user_id')
+    .notNull()
+    .references(() => users.id),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+// ============================================================================
+// 9. Payroll & Timekeeping
+// ============================================================================
+
+export const techTimeEntries = pgTable('tech_time_entries', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id),
+  techUserId: uuid('tech_user_id')
+    .notNull()
+    .references(() => users.id),
+  entryKind: text('entry_kind').notNull(),
+  roId: uuid('ro_id').references(() => repairOrders.id),
+  jobId: uuid('job_id').references(() => jobs.id),
+  lineItemId: uuid('line_item_id').references(() => lineItems.id),
+  startedAt: timestamp('started_at', { withTimezone: true }).notNull().defaultNow(),
+  endedAt: timestamp('ended_at', { withTimezone: true }),
+  clockedMinutes: integer('clocked_minutes').notNull().default(0),
+  flaggedHours: numeric('flagged_hours', { precision: 8, scale: 2 }).notNull().default('0.00'),
+  overrideReason: text('override_reason'),
+  adjustedByUserId: uuid('adjusted_by_user_id').references(() => users.id),
+  payPeriodId: uuid('pay_period_id'),
+  isLockedForPayroll: boolean('is_locked_for_payroll').notNull().default(false),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+// ============================================================================
+// 10. Audit, Idempotency, Webhooks, Legacy Archive & Shop FSM Knowledge
+// ============================================================================
+
+export const auditLogs = pgTable('audit_logs', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id),
+  actorUserId: uuid('actor_user_id'),
+  actorRole: text('actor_role'),
+  entityType: text('entity_type').notNull(),
+  entityId: uuid('entity_id').notNull(),
+  action: text('action').notNull(),
+  beforeJsonb: jsonb('before_jsonb'),
+  afterJsonb: jsonb('after_jsonb'),
+  ipAddress: text('ip_address'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const idempotencyKeys = pgTable('idempotency_keys', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id),
+  scope: text('scope').notNull(),
+  idempotencyKey: text('idempotency_key').notNull(),
+  requestHash: text('request_hash').notNull(),
+  responseStatus: integer('response_status'),
+  responseJsonb: jsonb('response_jsonb'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const webhookEvents = pgTable('webhook_events', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id),
+  provider: text('provider').notNull(),
+  providerEventId: text('provider_event_id').notNull(),
+  payloadJsonb: jsonb('payload_jsonb').notNull(),
+  processedAt: timestamp('processed_at', { withTimezone: true }),
+  status: text('status').notNull().default('RECEIVED'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const legacyRoArchive = pgTable('legacy_ro_archive', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id),
+  sourceSystem: text('source_system').notNull(),
+  legacyRoNumber: text('legacy_ro_number').notNull(),
+  vin: varchar('vin', { length: 17 }),
+  customerName: text('customer_name'),
+  closedAt: timestamp('closed_at', { withTimezone: true }),
+  rawJsonb: jsonb('raw_jsonb').notNull(),
+  searchTsv: tsvector('search_tsv'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const shopFsmDocuments = pgTable('shop_fsm_documents', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id),
+  title: text('title').notNull(),
+  make: text('make'),
+  modelYearRange: text('model_year_range'),
+  s3Key: text('s3_key').notNull(),
+  pageCount: integer('page_count'),
+  ocrStatus: text('ocr_status').notNull().default('PENDING'),
+  uploadedByUserId: uuid('uploaded_by_user_id').references(() => users.id),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});

@@ -1,0 +1,242 @@
+import Fastify, { type FastifyInstance } from 'fastify';
+import fastifyCookie from '@fastify/cookie';
+import fastifyCors from '@fastify/cors';
+import fastifyMultipart from '@fastify/multipart';
+import type { Pool } from 'pg';
+import { ZodError } from 'zod';
+import type { NhtsaVehicleProvider } from '@openmechanic/contracts';
+import {
+  FinanceMathError,
+  InvalidStateTransitionError,
+  ShopSupplyComplianceError,
+} from '@openmechanic/finance';
+import { ApiError, requireAuth } from './auth.js';
+import { loadConfig, type ApiConfig } from './config.js';
+import { createPools, type AppContext } from './db.js';
+import { ShopEventBus } from './events.js';
+import { createMediaStore, type MediaStore } from './media-store.js';
+import { registerAuthRoutes } from './routes/auth.js';
+import { registerBayTimecardRoutes } from './routes/bay-timecard.js';
+import { registerDviMediaRoutes } from './routes/dvi-media.js';
+import { registerImportRoutes } from './routes/import.js';
+import { registerIntakeRoutes } from './routes/intake.js';
+import { registerInvoicesExportsRoutes } from './routes/invoices-exports.js';
+import { registerManualsRoutes } from './routes/manuals.js';
+import { registerPartsRoutes } from './routes/parts.js';
+import { registerPortalRoutes } from './routes/portal.js';
+import { registerPrintRoutes } from './routes/print.js';
+import { registerRepairOrderRoutes } from './routes/repair-orders.js';
+import { registerSettingsRoutes } from './routes/settings.js';
+
+export interface BuildAppOptions {
+  config?: ApiConfig;
+  appPool?: Pool;
+  portalPool?: Pool;
+  mediaStore?: MediaStore;
+  events?: ShopEventBus;
+  nhtsaProvider?: NhtsaVehicleProvider;
+  logger?: boolean;
+}
+
+export async function buildApp(options: BuildAppOptions = {}): Promise<{
+  app: FastifyInstance;
+  ctx: AppContext;
+}> {
+  const config = options.config ?? loadConfig();
+  const ownsPools = !options.appPool || !options.portalPool;
+  const pools = ownsPools
+    ? createPools(config)
+    : { appPool: options.appPool!, portalPool: options.portalPool! };
+
+  const mediaStore = options.mediaStore ?? createMediaStore(config);
+  const events = options.events ?? new ShopEventBus(config.valkeyUrl);
+
+  const ctx: AppContext = {
+    config,
+    appPool: pools.appPool,
+    portalPool: pools.portalPool,
+    mediaStore,
+    events,
+  };
+
+  const app = Fastify({
+    logger: options.logger ?? false,
+    bodyLimit: 55 * 1024 * 1024,
+    rewriteUrl: (req) => {
+      const url = req.url ?? '/';
+      return url.startsWith('/api/v1/') ? url.slice(4) : url;
+    },
+  });
+
+  await app.register(fastifyCors, {
+    origin: (origin, cb) => {
+      if (!origin || config.nodeEnv !== 'production' || config.corsOrigins.includes(origin)) {
+        cb(null, true);
+        return;
+      }
+      cb(null, false);
+    },
+    credentials: true,
+    exposedHeaders: ['ETag'],
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  });
+
+  await app.register(fastifyCookie, {
+    secret: config.sessionSecret,
+  });
+
+  await app.register(fastifyMultipart, {
+    limits: {
+      fileSize: 55 * 1024 * 1024,
+    },
+  });
+
+  // Allow raw binary PUT bodies for multipart chunk uploads
+  for (const mediaMime of [
+    'application/octet-stream',
+    'image/jpeg',
+    'image/png',
+    'image/webp',
+    'video/mp4',
+    'video/quicktime',
+    'video/webm',
+  ]) {
+    app.addContentTypeParser(
+      mediaMime,
+      { parseAs: 'buffer' },
+      (_req, body, done) => {
+        done(null, body);
+      },
+    );
+  }
+
+  app.setErrorHandler((err, _request, reply) => {
+    if (err instanceof ApiError) {
+      return reply.code(err.statusCode).send({
+        error: err.code,
+        code: err.code,
+        message: err.message,
+        ...(err.details ?? {}),
+      });
+    }
+
+    if (err instanceof ZodError) {
+      return reply.code(400).send({
+        error: 'VALIDATION_ERROR',
+        code: 'VALIDATION_ERROR',
+        message: err.issues[0]?.message ?? 'Invalid request payload',
+        issues: err.issues,
+      });
+    }
+
+    if (
+      err instanceof FinanceMathError ||
+      err instanceof ShopSupplyComplianceError ||
+      err instanceof InvalidStateTransitionError
+    ) {
+      return reply.code(422).send({
+        error: err.name,
+        code: err.name,
+        message: err.message,
+      });
+    }
+
+    const pgErr = err as { code?: string; message?: string };
+    if (pgErr.code === '42501') {
+      return reply.code(403).send({
+        error: 'RLS_FORBIDDEN',
+        code: 'RLS_FORBIDDEN',
+        message: 'Tenant access violation',
+      });
+    }
+    if (pgErr.code === '23505') {
+      return reply.code(409).send({
+        error: 'DUPLICATE_CONFLICT',
+        code: 'DUPLICATE_CONFLICT',
+        message: pgErr.message ?? 'Unique constraint violation',
+      });
+    }
+    if (pgErr.code === 'P0001') {
+      return reply.code(422).send({
+        error: 'IMMUTABILITY_VIOLATION',
+        code: 'IMMUTABILITY_VIOLATION',
+        message: pgErr.message ?? 'Record is immutable',
+      });
+    }
+
+    app.log.error(err);
+    return reply.code(500).send({
+      error: 'INTERNAL_SERVER_ERROR',
+      code: 'INTERNAL_SERVER_ERROR',
+      message: err instanceof Error ? err.message : 'Unexpected server error',
+    });
+  });
+
+  app.get('/v1/health', async (_request, reply) => {
+    await ctx.appPool.query('SELECT 1');
+    return reply.send({
+      ok: true,
+      service: '@openmechanic/api',
+      db: 'ok',
+      mediaBackend: ctx.mediaStore.backend,
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  app.get('/v1/events/stream', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+
+    reply.raw.writeHead(200, {
+      'Content-Type': 'text/event-stream',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+    });
+
+    const sendFrame = (eventName: string, id: string, data: unknown) => {
+      reply.raw.write(`id: ${id}\nevent: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`);
+    };
+
+    sendFrame('connected', '0', {
+      shopId: session.shopId,
+      userId: session.userId,
+      timestamp: new Date().toISOString(),
+    });
+
+    const unsubscribe = ctx.events.subscribe(session.shopId, (ev) => {
+      sendFrame(ev.type, ev.id, ev);
+    });
+
+    const heartbeat = setInterval(() => {
+      reply.raw.write(': keepalive\n\n');
+    }, 20000);
+
+    request.raw.on('close', () => {
+      clearInterval(heartbeat);
+      unsubscribe();
+    });
+
+    return reply;
+  });
+
+  registerAuthRoutes(app, ctx);
+  registerIntakeRoutes(app, ctx, options.nhtsaProvider);
+  registerRepairOrderRoutes(app, ctx);
+  registerDviMediaRoutes(app, ctx);
+  registerPartsRoutes(app, ctx);
+  registerBayTimecardRoutes(app, ctx);
+  registerPortalRoutes(app, ctx);
+  registerInvoicesExportsRoutes(app, ctx);
+  registerSettingsRoutes(app, ctx);
+  registerImportRoutes(app, ctx);
+  registerManualsRoutes(app, ctx);
+  registerPrintRoutes(app, ctx);
+
+  app.addHook('onClose', async () => {
+    await events.close();
+    if (ownsPools) {
+      await Promise.allSettled([pools.appPool.end(), pools.portalPool.end()]);
+    }
+  });
+
+  return { app, ctx };
+}

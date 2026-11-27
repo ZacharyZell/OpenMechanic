@@ -1,0 +1,1254 @@
+import type {
+  AuthorizationChannel,
+  AuthorizationEvent,
+  ComplianceProfile,
+  CoreCustomerStatus,
+  CoreReturn,
+  CoreVendorStatus,
+  Customer,
+  DiscountTaxScope,
+  Inspection,
+  InspectionItem,
+  InspectionMedia,
+  Invoice,
+  Job,
+  JobOptionTier,
+  LaborMatrixMode,
+  LegacySourceSystem,
+  LineItem,
+  LineType,
+  OldPartsReturnPref,
+  PartCondition,
+  PartsMatrixMode,
+  Payment,
+  PaymentProviderType,
+  PoLine,
+  PortalApprovalDTO,
+  PurchaseOrder,
+  RepairOrder,
+  RoLaneStatus,
+  RoRevision,
+  RoleCode,
+  RoRevisionType,
+  SparseInspectionItemPatch,
+  StateRegLabel,
+  TaxCategory,
+  TechTimeEntry,
+  TenderType,
+  TeardownMeta,
+  Vehicle,
+  VehicleDecodeResult,
+  VehicleSafetyAlertsResult,
+  Vendor,
+} from '@openmechanic/contracts';
+
+export const API_BASE = (
+  process.env.NEXT_PUBLIC_API_URL ?? '/api'
+).replace(/\/+$/, '');
+
+export function buildApiUrl(path: string): string {
+  const normalized = path.startsWith('/') ? path : `/${path}`;
+  return `${API_BASE}${normalized}`;
+}
+
+export function getEventsStreamUrl(): string {
+  return buildApiUrl('/v1/events/stream');
+}
+
+export function getMediaBlobUrl(mediaId: string): string {
+  return buildApiUrl(`/v1/media/${encodeURIComponent(mediaId)}/blob`);
+}
+
+export function generateIdempotencyKey(): string {
+  if (
+    typeof crypto !== 'undefined' &&
+    typeof crypto.randomUUID === 'function'
+  ) {
+    return crypto.randomUUID();
+  }
+  return `om-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+}
+
+export function formatCents(cents: number): string {
+  const sign = cents < 0 ? '-' : '';
+  const abs = Math.abs(cents);
+  const dollars = (abs / 100).toLocaleString('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+  return `${sign}$${dollars}`;
+}
+
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code: string;
+  readonly details?: Record<string, unknown>;
+
+  constructor(
+    status: number,
+    code: string,
+    message: string,
+    details?: Record<string, unknown>,
+  ) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.code = code;
+    this.details = details;
+  }
+}
+
+export class ApiConflictError extends ApiError {
+  readonly serverState?: unknown;
+
+  constructor(
+    message: string,
+    code = 'CONFLICT',
+    details?: Record<string, unknown>,
+  ) {
+    super(409, code, message, details);
+    this.name = 'ApiConflictError';
+    this.serverState = details?.serverState ?? details;
+  }
+}
+
+export interface ApiFetchOptions extends Omit<RequestInit, 'body'> {
+  body?: unknown;
+  idempotencyKey?: string;
+}
+
+function isBinaryOrFormBody(body: unknown): boolean {
+  if (body == null) return false;
+  if (typeof FormData !== 'undefined' && body instanceof FormData) return true;
+  if (typeof Blob !== 'undefined' && body instanceof Blob) return true;
+  if (typeof ArrayBuffer !== 'undefined' && body instanceof ArrayBuffer)
+    return true;
+  if (ArrayBuffer.isView(body)) return true;
+  return false;
+}
+
+export async function apiFetch<T = unknown>(
+  path: string,
+  options: ApiFetchOptions = {},
+): Promise<T> {
+  const { body, headers: rawHeaders, idempotencyKey, ...rest } = options;
+  const headers = new Headers(rawHeaders);
+
+  if (idempotencyKey) {
+    headers.set('Idempotency-Key', idempotencyKey);
+  }
+
+  let preparedBody: BodyInit | undefined;
+  if (body !== undefined) {
+    if (isBinaryOrFormBody(body) || typeof body === 'string') {
+      preparedBody = body as BodyInit;
+    } else {
+      if (!headers.has('Content-Type')) {
+        headers.set('Content-Type', 'application/json');
+      }
+      preparedBody = JSON.stringify(body);
+    }
+  }
+
+  const response = await fetch(buildApiUrl(path), {
+    credentials: 'include',
+    ...rest,
+    headers,
+    body: preparedBody,
+  });
+
+  if (response.status === 204) {
+    return undefined as T;
+  }
+
+  const contentType = response.headers.get('content-type') ?? '';
+  const isJson = contentType.includes('application/json');
+  const payload = isJson
+    ? ((await response.json().catch(() => null)) as Record<
+        string,
+        unknown
+      > | null)
+    : await response.text().catch(() => '');
+
+  if (!response.ok) {
+    const errObj =
+      payload && typeof payload === 'object' ? payload : undefined;
+    const code =
+      typeof errObj?.code === 'string'
+        ? errObj.code
+        : `HTTP_${response.status}`;
+    const message =
+      typeof errObj?.message === 'string'
+        ? errObj.message
+        : typeof errObj?.error === 'string'
+          ? errObj.error
+          : typeof payload === 'string' && payload
+            ? payload
+            : `Request failed with status ${response.status}`;
+
+    if (response.status === 409) {
+      throw new ApiConflictError(message, code, errObj);
+    }
+    throw new ApiError(response.status, code, message, errObj);
+  }
+
+  return payload as T;
+}
+
+// ---------------------------------------------------------------------------
+// Shared Domain DTOs
+// ---------------------------------------------------------------------------
+
+export interface AuthUserSummary {
+  id: string;
+  email: string;
+  full_name: string;
+  organization_id: string;
+}
+
+export interface ShopMembershipSummary {
+  shop_id: string;
+  organization_id?: string;
+  shop_name: string;
+  role_code: RoleCode;
+}
+
+export interface AuthSessionResponse {
+  user: AuthUserSummary;
+  activeShop: ShopMembershipSummary;
+  shops: ShopMembershipSummary[];
+  token?: string;
+}
+
+export interface VinDecodeApiResponse {
+  vin: string;
+  vin_check_digit_valid: boolean;
+  decode: VehicleDecodeResult;
+  safety_alerts: VehicleSafetyAlertsResult | null;
+}
+
+export interface DispatchCard {
+  id: string;
+  ro_number: number;
+  lane_status: RoLaneStatus;
+  bay_label: string | null;
+  key_tag: string | null;
+  is_waiter: boolean;
+  promised_at: string | null;
+  customer_concern: string | null;
+  customer_name: string;
+  vehicle_label: string;
+  license_plate: string | null;
+  vin: string | null;
+  lead_tech_user_id: string | null;
+  lead_tech_name: string | null;
+  grand_total_cents: number;
+  version: number;
+  updated_at?: string;
+}
+
+export interface RoFinancialSummary {
+  parts_subtotal_cents: number;
+  labor_subtotal_cents: number;
+  sublet_subtotal_cents: number;
+  fees_subtotal_cents: number;
+  cores_subtotal_cents: number;
+  discount_cents: number;
+  tax_cents: number;
+  grand_total_cents: number;
+  parts_cost_cents?: number;
+  parts_gp_bps?: number;
+  labor_gp_bps?: number;
+  total_gp_bps?: number;
+  effective_labor_rate_cents?: number;
+  authorized_ceiling_cents?: number | null;
+  pending_delta_cents?: number;
+}
+
+export interface RepairOrderDetailResponse {
+  ro: RepairOrder;
+  customer: Customer;
+  vehicle: Vehicle;
+  jobs: Array<Job & { line_items: LineItem[] }>;
+  revisions: RoRevision[];
+  authorizations: AuthorizationEvent[];
+  financials: RoFinancialSummary;
+  invoice?: Invoice | null;
+  inspection?: (Inspection & { items: InspectionItem[]; media?: InspectionMedia[] }) | null;
+}
+
+export interface CannedJobSummary {
+  id: string;
+  code: string;
+  title: string;
+  category: string | null;
+  customer_description: string | null;
+  default_hours: number;
+  is_smart_job: boolean;
+}
+
+export interface CreateRevisionResponse {
+  revision: RoRevision;
+  portalPath: string;
+  portalToken: string;
+  smsShareUri: string;
+}
+
+export interface MultipartInitResponse {
+  mediaId: string;
+  uploadId: string;
+  partSizeBytes: number;
+  parts: Array<{ partNumber: number; uploadUrl: string }>;
+  deduplicated?: boolean;
+}
+
+export interface MultipartStatusResponse {
+  mediaId: string;
+  uploadId: string;
+  uploadStatus: 'PENDING' | 'UPLOADED' | 'FAILED';
+  uploadedParts: Array<{ partNumber: number; eTag: string }>;
+  missingParts: Array<{ partNumber: number; uploadUrl: string }>;
+}
+
+export interface BayQueueItem {
+  ro_id: string;
+  ro_number: number;
+  bay_label: string | null;
+  key_tag: string | null;
+  is_waiter: boolean;
+  lane_status: RoLaneStatus;
+  vehicle_label: string;
+  vin: string | null;
+  customer_concern: string | null;
+  parts_readiness: 'AT_COUNTER' | 'ORDERED_ETA' | 'BACKORDERED' | 'NONE';
+  parts_eta: string | null;
+  jobs: Array<{
+    id: string;
+    title: string;
+    approval_status: string;
+    work_status: string;
+    flagged_hours: number;
+    billed_hours: number;
+  }>;
+}
+
+export interface TechTimecardResponse {
+  activeTimer: TechTimeEntry | null;
+  entries: TechTimeEntry[];
+  summary: {
+    clocked_minutes: number;
+    non_productive_minutes: number;
+    flagged_hours: number;
+    billed_hours: number;
+  };
+  payrollDisclaimer: string;
+}
+
+export interface InventoryItemSummary {
+  id: string;
+  sku: string;
+  brand: string | null;
+  description: string;
+  bin_location: string | null;
+  qty_on_hand: number;
+  qty_reserved: number;
+  avg_cost_cents: number;
+  default_retail_cents: number;
+  default_core_cents: number;
+}
+
+export interface ShopProfileSettings {
+  id: string;
+  name: string;
+  phone: string;
+  address: string;
+  state_code: string;
+  compliance_profile: ComplianceProfile;
+  state_reg_label: StateRegLabel;
+  state_reg_number: string | null;
+  epa_number: string | null;
+  warranty_terms_text: string | null;
+  shop_supplies_disclosure_text: string | null;
+  timezone: string;
+  next_ro_number: number;
+  next_invoice_number: number;
+  ro_number_offset?: number;
+  invoice_number_offset?: number;
+}
+
+export interface TaxProfileSettings {
+  id: string;
+  name: string;
+  parts_taxable: boolean;
+  repair_labor_taxable: boolean;
+  diag_labor_taxable: boolean;
+  sublet_taxable: boolean;
+  shop_supply_taxable: boolean;
+  hazmat_taxable: boolean;
+  core_taxable: boolean;
+  refund_tax_on_core_return: boolean;
+  combined_rate_ppm: number;
+}
+
+export interface LaborMatrixSettings {
+  id: string;
+  name: string;
+  base_rate_cents: number;
+  mode: LaborMatrixMode;
+  tiers_jsonb: Array<Record<string, unknown>>;
+}
+
+export interface PartsMatrixTier {
+  minCostCents: number;
+  maxCostCents: number | null;
+  multiplierBps?: number;
+  targetGpBps?: number;
+  label?: string;
+}
+
+export interface PartsMatrixSettings {
+  id: string;
+  name: string;
+  mode: PartsMatrixMode;
+  min_gp_floor_bps: number;
+  tiers_jsonb: PartsMatrixTier[];
+}
+
+export interface CannedJobLineDetail {
+  id?: string;
+  line_type: LineType;
+  description: string;
+  qty: number;
+  billed_hours: number;
+  unit_cost_cents: number;
+  unit_price_cents: number;
+  is_placeholder?: boolean;
+  sort_order?: number;
+}
+
+export interface CannedJobDetail extends CannedJobSummary {
+  is_active: boolean;
+  lines?: CannedJobLineDetail[];
+}
+
+export interface TeamMemberSummary {
+  id: string;
+  email: string;
+  full_name: string;
+  role_code: RoleCode;
+  hourly_base_rate_cents: number | null;
+  flat_rate_cents: number | null;
+  is_active: boolean;
+}
+
+export interface AdapterStatusSummary {
+  id: string;
+  name: string;
+  category: 'PARTS' | 'PAYMENTS' | 'ACCOUNTING' | 'SMS' | 'VEHICLE_DATA';
+  mode: 'BUILT_IN_FREE' | 'BYO_CREDENTIALS' | 'OUT_OF_PROCESS';
+  configured: boolean;
+  description: string;
+}
+
+export interface ShopSettingsResponse {
+  shop: ShopProfileSettings;
+  tax_profile: TaxProfileSettings | null;
+  labor_matrix: LaborMatrixSettings | null;
+  parts_matrix: PartsMatrixSettings | null;
+  canned_jobs: CannedJobDetail[];
+  adapters?: AdapterStatusSummary[];
+}
+
+export interface UpdateShopSettingsInput {
+  shop?: Partial<{
+    name: string;
+    phone: string;
+    address: string;
+    state_code: string;
+    compliance_profile: ComplianceProfile;
+    state_reg_label: StateRegLabel;
+    state_reg_number: string | null;
+    epa_number: string | null;
+    warranty_terms_text: string | null;
+    shop_supplies_disclosure_text: string | null;
+    timezone: string;
+    ro_number_offset: number;
+    invoice_number_offset: number;
+  }>;
+  tax_profile?: Partial<{
+    name: string;
+    combined_rate_ppm: number;
+    parts_taxable: boolean;
+    repair_labor_taxable: boolean;
+    diag_labor_taxable: boolean;
+    sublet_taxable: boolean;
+    shop_supply_taxable: boolean;
+    hazmat_taxable: boolean;
+    core_taxable: boolean;
+    refund_tax_on_core_return: boolean;
+  }>;
+  labor_matrix?: Partial<{
+    name: string;
+    base_rate_cents: number;
+    mode: LaborMatrixMode;
+  }>;
+  parts_matrix?: Partial<{
+    name: string;
+    mode: PartsMatrixMode;
+    min_gp_floor_bps: number;
+    tiers_jsonb: PartsMatrixTier[];
+  }>;
+}
+
+export interface ImportDryRunResult {
+  dry_run_id: string;
+  source_system: LegacySourceSystem | 'CSV_JSON';
+  customers_matched: number;
+  customers_to_create: number;
+  vehicles_matched: number;
+  vehicles_to_create: number;
+  ros_to_archive: number;
+  warnings: string[];
+  errors: string[];
+  preview_rows?: Array<Record<string, unknown>>;
+}
+
+export interface ImportCommitResult {
+  committed: boolean;
+  customers_created: number;
+  vehicles_created: number;
+  ros_archived: number;
+  warnings?: string[];
+}
+
+export interface LegacyRoArchiveItem {
+  id: string;
+  source_system: LegacySourceSystem;
+  legacy_ro_number: string;
+  vin: string | null;
+  customer_name: string | null;
+  closed_at: string | null;
+  raw_jsonb: Record<string, unknown>;
+}
+
+export interface ShopFsmManual {
+  id: string;
+  title: string;
+  make: string | null;
+  model_year_range: string | null;
+  s3_key?: string;
+  page_count: number | null;
+  ocr_status: 'PENDING' | 'READY' | 'FAILED';
+  created_at?: string;
+}
+
+export interface FsmSearchMatch {
+  document_id: string;
+  title: string;
+  make: string | null;
+  model_year_range: string | null;
+  page_number: number | null;
+  snippet: string;
+}
+
+export interface PrintLineItemDTO {
+  id: string;
+  line_type: LineType;
+  part_condition: PartCondition;
+  description: string;
+  sku: string | null;
+  brand: string | null;
+  qty: number;
+  billed_hours: number;
+  unit_price_cents: number;
+  core_price_cents: number;
+  discount_cents: number;
+  line_subtotal_cents: number;
+  is_taxable: boolean;
+}
+
+export interface PrintPayloadDTO {
+  document_kind: 'ESTIMATE' | 'INVOICE';
+  shop: {
+    name: string;
+    phone: string;
+    address: string;
+    state_code: string;
+    compliance_profile: ComplianceProfile;
+    state_reg_label: StateRegLabel;
+    state_reg_number: string | null;
+    epa_number: string | null;
+    warranty_terms_text: string | null;
+    shop_supplies_disclosure_text: string | null;
+  };
+  customer: {
+    display_name: string;
+    phone_e164: string | null;
+    email: string | null;
+    company_name: string | null;
+  };
+  vehicle: {
+    year: number | null;
+    make: string | null;
+    model: string | null;
+    trim: string | null;
+    vin: string | null;
+    license_plate: string | null;
+    plate_state: string | null;
+    odometer_in: number | null;
+    odometer_out: number | null;
+    odometer_unit: 'MI' | 'KM';
+  };
+  ro: {
+    id: string;
+    ro_number: number;
+    lane_status: RoLaneStatus;
+    customer_concern: string | null;
+    old_parts_return_pref: OldPartsReturnPref;
+    is_teardown: boolean;
+    teardown_meta: TeardownMeta | null;
+    promised_at: string | null;
+    created_at?: string;
+  };
+  jobs: Array<{
+    id: string;
+    title: string;
+    customer_description: string | null;
+    approval_status: string;
+    option_tier: JobOptionTier;
+    line_items: PrintLineItemDTO[];
+  }>;
+  totals: {
+    parts_subtotal_cents: number;
+    labor_subtotal_cents: number;
+    sublet_subtotal_cents: number;
+    fees_subtotal_cents: number;
+    cores_subtotal_cents: number;
+    discount_cents: number;
+    tax_cents: number;
+    grand_total_cents: number;
+    amount_paid_cents: number;
+    balance_due_cents: number;
+  };
+  authorizations: AuthorizationEvent[];
+  invoice: {
+    id: string;
+    invoice_number: number;
+    status: string;
+    finalized_at: string;
+  } | null;
+  payments: Array<{
+    id: string;
+    provider: PaymentProviderType;
+    tender_type: TenderType;
+    amount_cents: number;
+    tip_cents: number;
+    card_last4: string | null;
+    auth_code: string | null;
+    settled_at: string | null;
+  }>;
+}
+
+// ---------------------------------------------------------------------------
+// Typed API Helpers
+// ---------------------------------------------------------------------------
+
+export const authApi = {
+  login: (input: { email: string; password: string; shop_id?: string }) =>
+    apiFetch<AuthSessionResponse>('/v1/auth/login', {
+      method: 'POST',
+      body: input,
+    }),
+  logout: () =>
+    apiFetch<{ ok: boolean }>('/v1/auth/logout', { method: 'POST' }),
+  me: () => apiFetch<AuthSessionResponse>('/v1/auth/me'),
+  switchShop: (shopId: string) =>
+    apiFetch<{
+      activeShop: ShopMembershipSummary;
+      shops: ShopMembershipSummary[];
+      token?: string;
+    }>('/v1/auth/switch-shop', {
+      method: 'POST',
+      body: { shop_id: shopId },
+    }),
+};
+
+export const intakeApi = {
+  decodeVin: (vin: string, includeSafetyAlerts = true) =>
+    apiFetch<VinDecodeApiResponse>('/v1/intake/vin-decode', {
+      method: 'POST',
+      body: { vin, include_safety_alerts: includeSafetyAlerts },
+    }),
+  listCustomers: (q?: string) =>
+    apiFetch<{ customers: Customer[] }>(
+      `/v1/customers${q ? `?q=${encodeURIComponent(q)}` : ''}`,
+    ),
+  createCustomer: (input: {
+    customer_type?: 'RETAIL' | 'FLEET';
+    first_name: string;
+    last_name: string;
+    company_name?: string | null;
+    phone_e164?: string | null;
+    email?: string | null;
+    sms_opt_in?: boolean;
+    tax_exempt?: boolean;
+    fee_exempt?: boolean;
+  }) =>
+    apiFetch<{ customer: Customer }>('/v1/customers', {
+      method: 'POST',
+      body: input,
+    }),
+  listVehicles: (params?: { customer_id?: string; vin?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.customer_id) qs.set('customer_id', params.customer_id);
+    if (params?.vin) qs.set('vin', params.vin);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return apiFetch<{ vehicles: Vehicle[] }>(`/v1/vehicles${suffix}`);
+  },
+  createVehicle: (input: {
+    customer_id: string;
+    vin?: string | null;
+    license_plate?: string | null;
+    plate_state?: string | null;
+    year?: number | null;
+    make?: string | null;
+    model?: string | null;
+    trim?: string | null;
+    engine?: string | null;
+    transmission?: string | null;
+    drivetrain?: string | null;
+    odometer_last?: number | null;
+    odometer_unit?: 'MI' | 'KM';
+    nhtsa_decode_jsonb?: Record<string, unknown> | null;
+  }) =>
+    apiFetch<{ vehicle: Vehicle }>('/v1/vehicles', {
+      method: 'POST',
+      body: input,
+    }),
+  createRepairOrder: (input: {
+    customer_id: string;
+    vehicle_id: string;
+    bay_label?: string | null;
+    key_tag?: string | null;
+    is_waiter?: boolean;
+    odometer_in?: number | null;
+    customer_concern?: string | null;
+    old_parts_return_pref?: OldPartsReturnPref;
+    promised_at?: string | null;
+    create_initial_job?: boolean;
+    initial_job_title?: string;
+  }) =>
+    apiFetch<{ repair_order: RepairOrder }>('/v1/repair-orders', {
+      method: 'POST',
+      body: input,
+    }),
+};
+
+export const dispatchApi = {
+  list: (params?: {
+    lane_status?: RoLaneStatus;
+    is_waiter?: boolean;
+    q?: string;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.lane_status) qs.set('lane_status', params.lane_status);
+    if (params?.is_waiter !== undefined)
+      qs.set('is_waiter', String(params.is_waiter));
+    if (params?.q) qs.set('q', params.q);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return apiFetch<{ cards: DispatchCard[]; repair_orders?: DispatchCard[] }>(
+      `/v1/dispatch${suffix}`,
+    );
+  },
+};
+
+export const roApi = {
+  get: (roId: string) =>
+    apiFetch<RepairOrderDetailResponse>(`/v1/repair-orders/${roId}`),
+  update: (
+    roId: string,
+    patch: Partial<{
+      expected_version: number;
+      lane_status: RoLaneStatus;
+      bay_label: string | null;
+      key_tag: string | null;
+      is_waiter: boolean;
+      odometer_in: number | null;
+      odometer_out: number | null;
+      customer_concern: string | null;
+      is_teardown: boolean;
+      teardown_meta_jsonb: TeardownMeta | null;
+      old_parts_return_pref: OldPartsReturnPref;
+      lead_tech_user_id: string | null;
+      promised_at: string | null;
+    }>,
+  ) =>
+    apiFetch<RepairOrderDetailResponse>(`/v1/repair-orders/${roId}`, {
+      method: 'PATCH',
+      body: patch,
+    }),
+  createJob: (
+    roId: string,
+    input: {
+      title: string;
+      customer_description?: string | null;
+      option_group_id?: string | null;
+      option_tier?: JobOptionTier;
+    },
+  ) =>
+    apiFetch<{ job: Job }>(`/v1/repair-orders/${roId}/jobs`, {
+      method: 'POST',
+      body: input,
+    }),
+  addLineItem: (
+    roId: string,
+    input: {
+      job_id: string;
+      line_type: LineType;
+      part_condition?: PartCondition;
+      description: string;
+      sku?: string | null;
+      brand?: string | null;
+      vendor_id?: string | null;
+      inventory_item_id?: string | null;
+      qty?: number;
+      billed_hours?: number;
+      flagged_hours?: number;
+      unit_cost_cents?: number;
+      unit_price_cents?: number;
+      core_cost_cents?: number;
+      core_price_cents?: number;
+      discount_cents?: number;
+      discount_tax_scope?: DiscountTaxScope | null;
+      is_taxable?: boolean;
+      tax_category?: TaxCategory;
+      expected_version?: number;
+    },
+  ) =>
+    apiFetch<{ line_item: LineItem; financials?: RoFinancialSummary }>(
+      `/v1/repair-orders/${roId}/line-items`,
+      { method: 'POST', body: input },
+    ),
+  updateLineItem: (
+    roId: string,
+    lineItemId: string,
+    patch: Record<string, unknown> & { expected_version?: number },
+  ) =>
+    apiFetch<{ line_item: LineItem; financials?: RoFinancialSummary }>(
+      `/v1/repair-orders/${roId}/line-items/${lineItemId}`,
+      { method: 'PATCH', body: patch },
+    ),
+  deleteLineItem: (roId: string, lineItemId: string) =>
+    apiFetch<{ ok: boolean }>(
+      `/v1/repair-orders/${roId}/line-items/${lineItemId}`,
+      { method: 'DELETE' },
+    ),
+  listCannedJobs: () =>
+    apiFetch<{ canned_jobs: CannedJobSummary[] }>('/v1/canned-jobs'),
+  applyCannedJob: (roId: string, cannedJobId: string) =>
+    apiFetch<RepairOrderDetailResponse>(
+      `/v1/repair-orders/${roId}/apply-canned-job`,
+      {
+        method: 'POST',
+        body: { canned_job_id: cannedJobId },
+      },
+    ),
+  createRevision: (
+    roId: string,
+    input?: {
+      revision_type?: RoRevisionType;
+      teardown_meta?: TeardownMeta;
+      expires_in_hours?: number;
+    },
+  ) =>
+    apiFetch<CreateRevisionResponse>(`/v1/repair-orders/${roId}/revisions`, {
+      method: 'POST',
+      body: input ?? {},
+    }),
+  recordManualAuthorization: (
+    roId: string,
+    input: {
+      ro_revision_id: string;
+      channel: AuthorizationChannel;
+      authorizer_name: string;
+      authorizer_contact: string;
+      old_parts_return_ack: OldPartsReturnPref;
+    },
+  ) =>
+    apiFetch<{ authorization: AuthorizationEvent }>(
+      `/v1/repair-orders/${roId}/authorizations`,
+      { method: 'POST', body: input },
+    ),
+};
+
+export const dviApi = {
+  getOrCreateForRo: (roId: string) =>
+    apiFetch<{
+      inspection: Inspection;
+      items: InspectionItem[];
+      media: InspectionMedia[];
+    }>(`/v1/repair-orders/${roId}/inspection`),
+  createForRo: (
+    roId: string,
+    input?: { template_name?: string; mode?: 'QUICK_CHECK' | 'FULL_DVI' },
+  ) =>
+    apiFetch<{ inspection: Inspection; items: InspectionItem[] }>(
+      `/v1/repair-orders/${roId}/inspection`,
+      { method: 'POST', body: input ?? {} },
+    ),
+  patchItem: (
+    inspectionId: string,
+    itemId: string,
+    patch: SparseInspectionItemPatch,
+  ) =>
+    apiFetch<{ item: InspectionItem }>(
+      `/v1/inspections/${inspectionId}/items/${itemId}`,
+      { method: 'PATCH', body: patch },
+    ),
+  submit: (inspectionId: string, techSummary?: string) =>
+    apiFetch<{ inspection: Inspection }>(
+      `/v1/inspections/${inspectionId}/submit`,
+      { method: 'POST', body: { tech_summary: techSummary ?? null } },
+    ),
+};
+
+export const mediaApi = {
+  initMultipart: (input: {
+    inspection_id: string;
+    inspection_item_id: string | null;
+    client_media_uuid: string;
+    media_type: 'PHOTO' | 'VIDEO';
+    mime_type: string;
+    byte_size: number;
+    duration_sec?: number | null;
+    annotation_jsonb?: Record<string, unknown> | null;
+  }) =>
+    apiFetch<MultipartInitResponse>('/v1/media/multipart/init', {
+      method: 'POST',
+      body: input,
+    }),
+  uploadPart: async (
+    uploadUrl: string,
+    chunk: Blob,
+  ): Promise<{ partNumber?: number; eTag: string }> => {
+    const resolvedUrl = uploadUrl.startsWith('http')
+      ? uploadUrl
+      : buildApiUrl(uploadUrl.replace(/^\/api(?=\/)/, ''));
+    const res = await fetch(resolvedUrl, {
+      method: 'PUT',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/octet-stream',
+      },
+      body: chunk,
+    });
+    if (!res.ok) {
+      throw new ApiError(
+        res.status,
+        'MEDIA_PART_UPLOAD_FAILED',
+        `Part upload failed with HTTP ${res.status}`,
+      );
+    }
+    const eTag = (res.headers.get('ETag') ?? res.headers.get('etag') ?? '').replace(/"/g, '');
+    return { eTag };
+  },
+  getUploadStatus: (mediaId: string) =>
+    apiFetch<MultipartStatusResponse>(
+      `/v1/media/${encodeURIComponent(mediaId)}/upload-status`,
+    ),
+  completeMultipart: (
+    mediaId: string,
+    parts: Array<{ partNumber: number; eTag: string }>,
+  ) =>
+    apiFetch<{ media: InspectionMedia }>(
+      `/v1/media/${encodeURIComponent(mediaId)}/complete`,
+      { method: 'POST', body: { parts } },
+    ),
+};
+
+export const partsApi = {
+  listPurchaseOrders: (roId?: string) =>
+    apiFetch<{ purchase_orders: Array<PurchaseOrder & { lines?: PoLine[] }> }>(
+      `/v1/purchase-orders${roId ? `?ro_id=${encodeURIComponent(roId)}` : ''}`,
+    ),
+  createPurchaseOrder: (input: {
+    vendor_id: string;
+    ro_id?: string | null;
+    lines: Array<{
+      ro_line_item_id?: string | null;
+      sku?: string | null;
+      brand?: string | null;
+      description: string;
+      qty_ordered: number;
+      unit_cost_cents: number;
+      core_cost_cents?: number;
+    }>;
+  }) =>
+    apiFetch<{ purchase_order: PurchaseOrder; lines: PoLine[] }>(
+      '/v1/purchase-orders',
+      { method: 'POST', body: input },
+    ),
+  submitPurchaseOrder: (
+    poId: string,
+    idempotencyKey = generateIdempotencyKey(),
+  ) =>
+    apiFetch<{ purchase_order: PurchaseOrder }>(
+      `/v1/purchase-orders/${poId}/submit`,
+      { method: 'POST', idempotencyKey },
+    ),
+  receivePurchaseOrder: (
+    poId: string,
+    input: {
+      lines: Array<{
+        po_line_id: string;
+        outcome: 'EXACT' | 'SHORT_SHIP' | 'BACKORDER' | 'DAMAGED_RMA';
+        qty_received: number;
+        bin_location?: string | null;
+        notes?: string | null;
+      }>;
+    },
+  ) =>
+    apiFetch<{ purchase_order: PurchaseOrder; lines: PoLine[] }>(
+      `/v1/purchase-orders/${poId}/receive`,
+      { method: 'POST', body: input },
+    ),
+  listCoreReturns: (status?: CoreVendorStatus) =>
+    apiFetch<{ core_returns: CoreReturn[] }>(
+      `/v1/core-returns${status ? `?vendor_status=${encodeURIComponent(status)}` : ''}`,
+    ),
+  updateCoreReturn: (
+    coreReturnId: string,
+    patch: {
+      customer_status?: CoreCustomerStatus;
+      vendor_status?: CoreVendorStatus;
+      vendor_credit_memo_no?: string | null;
+      pickup_driver_name?: string | null;
+      issue_customer_credit_memo?: boolean;
+    },
+  ) =>
+    apiFetch<{ core_return: CoreReturn; credit_memo?: unknown }>(
+      `/v1/core-returns/${coreReturnId}`,
+      { method: 'PATCH', body: patch },
+    ),
+  listInventory: (q?: string) =>
+    apiFetch<{ items: InventoryItemSummary[] }>(
+      `/v1/inventory${q ? `?q=${encodeURIComponent(q)}` : ''}`,
+    ),
+  listVendors: () => apiFetch<{ vendors: Vendor[] }>('/v1/vendors'),
+};
+
+export const bayApi = {
+  getQueue: () => apiFetch<{ queue: BayQueueItem[] }>('/v1/bay/queue'),
+  startTimer: (input: { ro_id: string; job_id: string }) =>
+    apiFetch<{ activeTimer: TechTimeEntry }>(
+      '/v1/tech/timers/start',
+      { method: 'POST', body: input },
+    ),
+  pauseTimer: (input?: { entry_id?: string }) =>
+    apiFetch<{ pausedTimer: TechTimeEntry | null }>(
+      '/v1/tech/timers/pause',
+      { method: 'POST', body: input ?? {} },
+    ),
+  flagJobComplete: (jobId: string, flaggedHours?: number) =>
+    apiFetch<{ job: Job; timeEntry: TechTimeEntry }>(
+      `/v1/tech/jobs/${jobId}/flag-complete`,
+      { method: 'POST', body: { flagged_hours: flaggedHours } },
+    ),
+  getTimecard: () => apiFetch<TechTimecardResponse>('/v1/tech/timecard'),
+};
+
+export const portalApi = {
+  get: (token: string) =>
+    apiFetch<PortalApprovalDTO>(`/v1/portal/${encodeURIComponent(token)}`),
+  authorize: (
+    token: string,
+    input: {
+      authorizer_name: string;
+      authorizer_contact?: string;
+      signature_svg: string;
+      old_parts_return_ack: OldPartsReturnPref;
+      approved_job_ids: string[];
+      declined_job_ids?: string[];
+    },
+    idempotencyKey = generateIdempotencyKey(),
+  ) =>
+    apiFetch<{
+      authorized: boolean;
+      authorization_event: AuthorizationEvent;
+      promised_at: string | null;
+    }>(`/v1/portal/${encodeURIComponent(token)}/authorize`, {
+      method: 'POST',
+      body: input,
+      idempotencyKey,
+    }),
+};
+
+export const invoiceApi = {
+  finalizeForRo: (roId: string, input: { odometer_out?: number | null }) =>
+    apiFetch<{ invoice: Invoice }>(
+      `/v1/repair-orders/${roId}/finalize-invoice`,
+      { method: 'POST', body: input },
+    ),
+  get: (invoiceId: string) =>
+    apiFetch<{ invoice: Invoice; payments: Payment[] }>(
+      `/v1/invoices/${invoiceId}`,
+    ),
+  recordPayment: (
+    invoiceId: string,
+    input: {
+      provider: PaymentProviderType;
+      tender_type: TenderType;
+      amount_cents: number;
+      tip_cents?: number;
+      card_last4?: string | null;
+      auth_code?: string | null;
+    },
+    idempotencyKey = generateIdempotencyKey(),
+  ) =>
+    apiFetch<{ payment: Payment; invoice: Invoice }>(
+      `/v1/invoices/${invoiceId}/payments`,
+      { method: 'POST', body: input, idempotencyKey },
+    ),
+};
+
+export const exportApi = {
+  getAccountingExportUrl: (format: 'csv' | 'iif') =>
+    buildApiUrl(`/v1/exports/accounting?format=${format}`),
+  getFullBackupUrl: () => buildApiUrl('/v1/exports/backup'),
+  downloadAccounting: (format: 'csv' | 'iif') =>
+    apiFetch<string>(`/v1/exports/accounting?format=${format}`),
+  downloadBackup: () =>
+    apiFetch<Record<string, unknown>>('/v1/exports/backup'),
+};
+
+export const settingsApi = {
+  getSettings: () => apiFetch<ShopSettingsResponse>('/v1/shop/settings'),
+  updateSettings: (input: UpdateShopSettingsInput) =>
+    apiFetch<ShopSettingsResponse>('/v1/shop/settings', {
+      method: 'PATCH',
+      body: input,
+    }),
+  getTeam: () => apiFetch<{ team: TeamMemberSummary[] }>('/v1/team'),
+  listCannedJobs: () =>
+    apiFetch<{ canned_jobs: CannedJobDetail[] }>('/v1/canned-jobs'),
+  createCannedJob: (input: {
+    code: string;
+    title: string;
+    category?: string | null;
+    customer_description?: string | null;
+    default_hours: number;
+    is_smart_job?: boolean;
+    lines?: CannedJobLineDetail[];
+  }) =>
+    apiFetch<{ canned_job: CannedJobDetail }>('/v1/canned-jobs', {
+      method: 'POST',
+      body: input,
+    }),
+  updateCannedJob: (
+    id: string,
+    input: Partial<{
+      code: string;
+      title: string;
+      category: string | null;
+      customer_description: string | null;
+      default_hours: number;
+      is_smart_job: boolean;
+      is_active: boolean;
+      lines: CannedJobLineDetail[];
+    }>,
+  ) =>
+    apiFetch<{ canned_job: CannedJobDetail }>(
+      `/v1/canned-jobs/${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        body: input,
+      },
+    ),
+  deleteCannedJob: (id: string) =>
+    apiFetch<{ ok: boolean }>(`/v1/canned-jobs/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+};
+
+export const importApi = {
+  dryRun: (input: {
+    source_system: LegacySourceSystem | 'CSV_JSON';
+    csv_text?: string;
+    payload?: unknown;
+    filename?: string;
+  }) =>
+    apiFetch<ImportDryRunResult>('/v1/import/dry-run', {
+      method: 'POST',
+      body: input,
+    }),
+  commit: (input: {
+    dry_run_id?: string;
+    source_system?: LegacySourceSystem | 'CSV_JSON';
+    csv_text?: string;
+    payload?: unknown;
+    ro_number_offset?: number;
+    invoice_number_offset?: number;
+  }) =>
+    apiFetch<ImportCommitResult>('/v1/import/commit', {
+      method: 'POST',
+      body: input,
+    }),
+  searchArchive: (q?: string) =>
+    apiFetch<{ items: LegacyRoArchiveItem[] }>(
+      `/v1/legacy-archive${q ? `?q=${encodeURIComponent(q)}` : ''}`,
+    ),
+};
+
+export const manualsApi = {
+  list: () => apiFetch<{ manuals: ShopFsmManual[] }>('/v1/manuals'),
+  upload: (
+    input:
+      | {
+          title: string;
+          make?: string | null;
+          model_year_range?: string | null;
+          content_text: string;
+          filename?: string;
+        }
+      | FormData,
+  ) =>
+    apiFetch<{ manual: ShopFsmManual }>('/v1/manuals', {
+      method: 'POST',
+      body: input,
+    }),
+  search: (q: string, make?: string) =>
+    apiFetch<{ matches: FsmSearchMatch[] }>(
+      `/v1/manuals/search?q=${encodeURIComponent(q)}${
+        make ? `&make=${encodeURIComponent(make)}` : ''
+      }`,
+    ),
+  remove: (id: string) =>
+    apiFetch<{ ok: boolean }>(`/v1/manuals/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+};
+
+export const printApi = {
+  getPrintPayload: (roId: string) =>
+    apiFetch<PrintPayloadDTO>(
+      `/v1/repair-orders/${encodeURIComponent(roId)}/print-payload`,
+    ),
+};
+
+export const apiClient = {
+  auth: authApi,
+  intake: intakeApi,
+  dispatch: dispatchApi,
+  ro: roApi,
+  dvi: dviApi,
+  media: mediaApi,
+  parts: partsApi,
+  bay: bayApi,
+  portal: portalApi,
+  invoice: invoiceApi,
+  exports: exportApi,
+  settings: settingsApi,
+  import: importApi,
+  manuals: manualsApi,
+  print: printApi,
+};

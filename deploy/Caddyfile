@@ -1,0 +1,21 @@
+{$OPENMECHANIC_SITE_ADDRESS::443} {
+	# Default `internal` issues a local shop LAN TLS cert so bay tablets get
+	# Secure Context (Camera + Service Worker Background Sync) on LAN IPs.
+	# Set CADDY_TLS_MODE to your ACME email or omit in production domain setups.
+	tls {$CADDY_TLS_MODE:internal}
+
+	@api path /api/* /v1/*
+	handle @api {
+		reverse_proxy api:3001
+	}
+
+	@s3 path /s3/*
+	handle @s3 {
+		uri strip_prefix /s3
+		reverse_proxy garage:3900
+	}
+
+	handle {
+		reverse_proxy web:3000
+	}
+}

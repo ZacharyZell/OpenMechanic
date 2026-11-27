@@ -1,0 +1,1033 @@
+'use client';
+
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import Link from 'next/link';
+import {
+  AlertTriangle,
+  ArrowLeft,
+  Camera,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Mic,
+  MicOff,
+  MinusCircle,
+  OctagonAlert,
+  Send,
+  Video,
+} from 'lucide-react';
+import type {
+  Inspection,
+  InspectionCondition,
+  InspectionItem,
+  InspectionMedia,
+  SparseInspectionItemPatch,
+} from '@openmechanic/contracts';
+import {
+  Badge,
+  Button,
+  Card,
+  Input,
+  ModalSheet,
+} from '@/components/ui';
+import {
+  ApiError,
+  buildApiUrl,
+  dviApi,
+  roApi,
+  type RepairOrderDetailResponse,
+} from '@/lib/api-client';
+import {
+  getOrCreateDeviceId,
+  validateVideoFile,
+} from '@/lib/offline/outbox';
+import { useOfflineOutbox } from './OfflineOutboxContext';
+import { PhotoAnnotatorModal } from './PhotoAnnotatorModal';
+
+const MEASUREMENT_CHIPS = [
+  '2mm',
+  '3mm',
+  '4mm',
+  '5/32"',
+  '8/32"',
+  '12.6V',
+  'Good / Clean',
+];
+
+const PHRASE_CHIPS = [
+  'Metal-on-metal',
+  'Lip on rotor',
+  'Fluid dark/burnt',
+  'Seeping',
+  'Cracked',
+  'Play in joint',
+];
+
+function extractInspectionPayload(raw: unknown): {
+  inspection: Inspection | null;
+  items: InspectionItem[];
+  media: InspectionMedia[];
+} {
+  if (!raw || typeof raw !== 'object') {
+    return { inspection: null, items: [], media: [] };
+  }
+  const obj = raw as Record<string, unknown>;
+  const inspObj = obj.inspection as
+    | (Inspection & { items?: InspectionItem[]; media?: InspectionMedia[] })
+    | null
+    | undefined;
+  if (!inspObj) {
+    return { inspection: null, items: [], media: [] };
+  }
+  const items = Array.isArray(obj.items)
+    ? (obj.items as InspectionItem[])
+    : Array.isArray(inspObj.items)
+      ? inspObj.items
+      : [];
+  const media = Array.isArray(obj.media)
+    ? (obj.media as InspectionMedia[])
+    : Array.isArray(inspObj.media)
+      ? inspObj.media
+      : [];
+  return { inspection: inspObj, items, media };
+}
+
+function OutboxThumb({ blob, mediaType, label }: { blob: Blob; mediaType: 'PHOTO' | 'VIDEO'; label: string }) {
+  const url = useMemo(() => URL.createObjectURL(blob), [blob]);
+  useEffect(() => () => URL.revokeObjectURL(url), [url]);
+
+  if (mediaType === 'VIDEO') {
+    return (
+      <div className="h-20 w-24 rounded-xl border-2 border-[var(--border-strong)] bg-[var(--bg-surface-alt)] flex flex-col items-center justify-center text-xs font-bold">
+        <Video className="h-5 w-5 mb-1" aria-hidden="true" />
+        <span>Video</span>
+      </div>
+    );
+  }
+  return (
+    <img
+      src={url}
+      alt={label}
+      className="h-20 w-24 rounded-xl border-2 border-[var(--border-strong)] object-cover bg-[var(--bg-surface-alt)]"
+    />
+  );
+}
+
+export function DviBuilder({ roId }: { roId: string }) {
+  const {
+    isOnline,
+    mediaItems: outboxMedia,
+    enqueueMedia,
+    queuePatch,
+    flushNow,
+    onMediaSyncedSubscribe,
+  } = useOfflineOutbox();
+
+  const [roDetail, setRoDetail] = useState<RepairOrderDetailResponse | null>(null);
+  const [inspection, setInspection] = useState<Inspection | null>(null);
+  const [items, setItems] = useState<InspectionItem[]>([]);
+  const [serverMedia, setServerMedia] = useState<InspectionMedia[]>([]);
+  const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
+  const [activeItemId, setActiveItemId] = useState<string | null>(null);
+
+  const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [conflictBanner, setConflictBanner] = useState<string | null>(null);
+  const [noteDraft, setNoteDraft] = useState('');
+  const [measureDraft, setMeasureDraft] = useState('');
+
+  // Camera / Annotator state
+  const cameraInputRef = useRef<HTMLInputElement | null>(null);
+  const galleryInputRef = useRef<HTMLInputElement | null>(null);
+  const [pendingPhotoFile, setPendingPhotoFile] = useState<Blob | null>(null);
+
+  // Voice dictation state
+  const [isListening, setIsListening] = useState(false);
+
+  // Submit Pre-flight modal
+  const [submitModalOpen, setSubmitModalOpen] = useState(false);
+  const [submittingDvi, setSubmittingDvi] = useState(false);
+  const [submittedNotice, setSubmittedNotice] = useState<string | null>(null);
+
+  const loadInspection = useCallback(async () => {
+    setErrorMsg(null);
+    try {
+      const [roRes, inspRes] = await Promise.all([
+        roApi.get(roId),
+        dviApi.getOrCreateForRo(roId),
+      ]);
+      setRoDetail(roRes);
+      let extracted = extractInspectionPayload(inspRes);
+      if (!extracted.inspection) {
+        const created = await dviApi.createForRo(roId, {
+          template_name: 'Standard 27-Point Safety DVI',
+          mode: 'FULL_DVI',
+        });
+        extracted = extractInspectionPayload(created);
+      }
+      setInspection(extracted.inspection);
+      setItems(extracted.items);
+      setServerMedia(extracted.media);
+      setActiveItemId((prev) => {
+        if (prev && extracted.items.some((i) => i.id === prev)) return prev;
+        return extracted.items[0]?.id ?? null;
+      });
+    } catch (err) {
+      setErrorMsg(
+        err instanceof ApiError ? err.message : 'Unable to load inspection',
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, [roId]);
+
+  useEffect(() => {
+    void loadInspection();
+  }, [loadInspection]);
+
+  // Refresh server media list whenever outbox finishes syncing an item for this inspection
+  useEffect(() => {
+    return onMediaSyncedSubscribe((synced) => {
+      if (inspection && synced.some((s) => s.inspectionId === inspection.id)) {
+        void dviApi.getOrCreateForRo(roId).then((res) => {
+          const ext = extractInspectionPayload(res);
+          if (ext.media.length > 0) setServerMedia(ext.media);
+        }).catch(() => undefined);
+      }
+    });
+  }, [inspection, roId, onMediaSyncedSubscribe]);
+
+  const categories = useMemo(() => {
+    const set = new Set<string>();
+    for (const item of items) set.add(item.category);
+    return ['ALL', ...Array.from(set)];
+  }, [items]);
+
+  const filteredItems = useMemo(() => {
+    if (selectedCategory === 'ALL') return items;
+    return items.filter((i) => i.category === selectedCategory);
+  }, [items, selectedCategory]);
+
+  const activeItem = useMemo(
+    () =>
+      filteredItems.find((i) => i.id === activeItemId) ??
+      filteredItems[0] ??
+      null,
+    [filteredItems, activeItemId],
+  );
+
+  // Sync local text inputs when active item changes
+  useEffect(() => {
+    setNoteDraft(activeItem?.tech_note ?? '');
+    setMeasureDraft(activeItem?.measurement_text ?? '');
+  }, [activeItem?.id, activeItem?.tech_note, activeItem?.measurement_text]);
+
+  const checkedCount = items.filter((i) => i.condition !== 'UNCHECKED').length;
+  const uncheckedItems = items.filter((i) => i.condition === 'UNCHECKED');
+  const progressPct =
+    items.length > 0 ? Math.round((checkedCount / items.length) * 100) : 0;
+
+  /**
+   * Sends a sparse dirty-field PATCH for ONLY the modified field(s).
+   * Falls back seamlessly to IndexedDB offline patch queue if offline or network fails.
+   */
+  async function patchActiveItemFields(
+    item: InspectionItem,
+    fields: {
+      condition?: InspectionCondition;
+      measurement_text?: string | null;
+      tech_note?: string | null;
+    },
+  ) {
+    if (!inspection) return;
+    const nowIso = new Date().toISOString();
+    const fieldUpdatedAt: SparseInspectionItemPatch['field_updated_at'] = {};
+
+    if (fields.condition !== undefined) fieldUpdatedAt.condition = nowIso;
+    if (fields.measurement_text !== undefined)
+      fieldUpdatedAt.measurement_text = nowIso;
+    if (fields.tech_note !== undefined) fieldUpdatedAt.tech_note = nowIso;
+
+    const patch: SparseInspectionItemPatch = {
+      ...(fields.condition !== undefined ? { condition: fields.condition } : {}),
+      ...(fields.measurement_text !== undefined
+        ? { measurement_text: fields.measurement_text }
+        : {}),
+      ...(fields.tech_note !== undefined ? { tech_note: fields.tech_note } : {}),
+      field_updated_at: fieldUpdatedAt,
+      updated_by_device_id: getOrCreateDeviceId(),
+      expected_version: item.version,
+    };
+
+    // Optimistic local state update
+    setItems((prev) =>
+      prev.map((row) =>
+        row.id === item.id
+          ? {
+              ...row,
+              ...(fields.condition !== undefined
+                ? { condition: fields.condition }
+                : {}),
+              ...(fields.measurement_text !== undefined
+                ? { measurement_text: fields.measurement_text }
+                : {}),
+              ...(fields.tech_note !== undefined
+                ? { tech_note: fields.tech_note }
+                : {}),
+            }
+          : row,
+      ),
+    );
+
+    if (!isOnline) {
+      await queuePatch({
+        roId,
+        inspectionId: inspection.id,
+        itemId: item.id,
+        patch,
+      });
+      return;
+    }
+
+    try {
+      const res = await dviApi.patchItem(inspection.id, item.id, patch);
+      setItems((prev) =>
+        prev.map((row) => (row.id === item.id ? res.item : row)),
+      );
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        setConflictBanner(
+          'This RO is invoiced/closed — your DVI update was routed to Needs Advisor Review without losing data.',
+        );
+        return;
+      }
+      await queuePatch({
+        roId,
+        inspectionId: inspection.id,
+        itemId: item.id,
+        patch,
+      });
+    }
+  }
+
+  async function handleFileSelected(files: FileList | null) {
+    if (!files || files.length === 0 || !activeItem || !inspection) return;
+    const file = files[0]!;
+    setErrorMsg(null);
+
+    if (file.type.startsWith('video/')) {
+      const check = await validateVideoFile(file);
+      if (!check.ok) {
+        setErrorMsg(check.error);
+        return;
+      }
+      await enqueueMedia({
+        roId,
+        inspectionId: inspection.id,
+        inspectionItemId: activeItem.id,
+        itemLabel: activeItem.label,
+        mediaType: 'VIDEO',
+        mimeType: file.type || 'video/mp4',
+        blob: file,
+        durationSec: check.durationSec,
+      });
+      return;
+    }
+
+    // Open full-screen glove-friendly Photo Annotator Overlay
+    setPendingPhotoFile(file);
+  }
+
+  async function handleSaveAnnotatedPhoto(result: {
+    blob: Blob;
+    annotationJson: Record<string, unknown>;
+  }) {
+    if (!inspection || !activeItem) return;
+    await enqueueMedia({
+      roId,
+      inspectionId: inspection.id,
+      inspectionItemId: activeItem.id,
+      itemLabel: activeItem.label,
+      mediaType: 'PHOTO',
+      mimeType: 'image/jpeg',
+      blob: result.blob,
+      annotationJson: result.annotationJson,
+    });
+    setPendingPhotoFile(null);
+  }
+
+  function handleVoiceDictation() {
+    if (typeof window === 'undefined' || !activeItem) return;
+    const SpeechRec =
+      (window as unknown as { SpeechRecognition?: new () => unknown })
+        .SpeechRecognition ??
+      (window as unknown as { webkitSpeechRecognition?: new () => unknown })
+        .webkitSpeechRecognition;
+
+    if (!SpeechRec) {
+      setErrorMsg(
+        'Voice dictation is not supported in this browser — use keyboard mic or quick phrase chips.',
+      );
+      return;
+    }
+
+    type RecInstance = {
+      lang: string;
+      interimResults: boolean;
+      maxAlternatives: number;
+      onresult: (e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void;
+      onerror: () => void;
+      onend: () => void;
+      start: () => void;
+    };
+
+    const rec = new SpeechRec() as RecInstance;
+    rec.lang = 'en-US';
+    rec.interimResults = false;
+    rec.maxAlternatives = 1;
+    setIsListening(true);
+
+    rec.onresult = (event) => {
+      const transcript = event.results?.[0]?.[0]?.transcript?.trim();
+      if (transcript && activeItem) {
+        const nextNote = noteDraft
+          ? `${noteDraft.trim()} ${transcript}`
+          : transcript;
+        setNoteDraft(nextNote);
+        void patchActiveItemFields(activeItem, { tech_note: nextNote });
+      }
+    };
+    rec.onerror = () => setIsListening(false);
+    rec.onend = () => setIsListening(false);
+    rec.start();
+  }
+
+  async function handleConfirmSubmit(markUncheckedAsNa: boolean) {
+    if (!inspection) return;
+    setSubmittingDvi(true);
+    setErrorMsg(null);
+    try {
+      if (markUncheckedAsNa) {
+        for (const item of uncheckedItems) {
+          await patchActiveItemFields(item, { condition: 'NA' });
+        }
+      }
+      if (isOnline) {
+        await flushNow();
+      }
+      const res = await dviApi.submit(inspection.id);
+      setInspection(res.inspection);
+      setSubmitModalOpen(false);
+      setSubmittedNotice(
+        'DVI submitted to Service Advisor. Any queued offline media will continue syncing automatically.',
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof ApiError
+          ? err.message
+          : 'Could not submit DVI right now — queued changes remain safe locally.',
+      );
+    } finally {
+      setSubmittingDvi(false);
+    }
+  }
+
+  const activeIdx = activeItem
+    ? filteredItems.findIndex((i) => i.id === activeItem.id)
+    : -1;
+
+  const activeServerMedia = activeItem
+    ? serverMedia.filter((m) => m.inspection_item_id === activeItem.id)
+    : [];
+  const activeQueuedMedia = activeItem
+    ? outboxMedia.filter(
+        (m) =>
+          m.inspectionId === inspection?.id &&
+          m.inspectionItemId === activeItem.id,
+      )
+    : [];
+
+  if (loading) {
+    return (
+      <Card density="touch" padding="lg">
+        <div className="text-base font-semibold text-[var(--text-secondary)]">
+          Loading Mobile DVI Builder...
+        </div>
+      </Card>
+    );
+  }
+
+  if (!inspection) {
+    return (
+      <Card density="touch" padding="lg" className="flex flex-col gap-3">
+        <h1 className="text-lg font-bold text-[var(--urgent-fg)]">
+          Unable to initialize DVI
+        </h1>
+        <p className="text-sm text-[var(--text-secondary)]">
+          {errorMsg || 'Repair order inspection not found.'}
+        </p>
+        <Link href="/bay" className="inline-flex">
+          <Button variant="secondary" size="touch-lg">
+            Back to Bay Queue
+          </Button>
+        </Link>
+      </Card>
+    );
+  }
+
+  return (
+    <div className="flex flex-col gap-4 pb-24">
+      {/* Top Inspection Header + Progress */}
+      <Card density="touch" padding="md" className="flex flex-col gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-[14px]">
+          <div className="flex items-center gap-[14px] min-w-0">
+            <Link
+              href="/bay"
+              className="min-h-[48px] min-w-[48px] px-3 rounded-lg border-2 border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[var(--text-primary)] inline-flex items-center justify-center gap-1.5 font-semibold text-sm hover:bg-[var(--bg-surface-alt)] shrink-0"
+            >
+              <ArrowLeft className="h-5 w-5" aria-hidden="true" />
+              <span>Bay</span>
+            </Link>
+            <div className="min-w-0">
+              <h1 className="text-base sm:text-lg font-bold text-[var(--text-primary)] truncate">
+                RO #{roDetail?.ro.ro_number ?? '—'} ·{' '}
+                {roDetail
+                  ? `${roDetail.vehicle.year ?? ''} ${roDetail.vehicle.make ?? ''} ${roDetail.vehicle.model ?? ''}`.trim()
+                  : 'Vehicle DVI'}
+              </h1>
+              <div className="text-xs sm:text-sm text-[var(--text-secondary)] tabular-nums">
+                {inspection.template_name} · {checkedCount}/{items.length} Checked (
+                {progressPct}%)
+              </div>
+            </div>
+          </div>
+
+          <Button
+            variant="primary"
+            size="touch-lg"
+            onClick={() => setSubmitModalOpen(true)}
+            data-testid="submit-dvi-btn"
+            leftIcon={<Send className="h-5 w-5" aria-hidden="true" />}
+          >
+            Submit DVI to Advisor
+          </Button>
+        </div>
+
+        {/* Progress Bar */}
+        <div
+          className="w-full h-3 rounded-full border-2 border-[var(--border-strong)] bg-[var(--bg-canvas)] overflow-hidden"
+          role="progressbar"
+          aria-valuenow={progressPct}
+          aria-valuemin={0}
+          aria-valuemax={100}
+        >
+          <div
+            className="h-full bg-[var(--pass-solid)] transition-all"
+            style={{ width: `${progressPct}%` }}
+          />
+        </div>
+
+        {/* Category Filter Pills (>=48px touch targets, 14px gaps) */}
+        <div className="flex flex-wrap gap-[14px]">
+          {categories.map((cat) => (
+            <Button
+              key={cat}
+              variant={selectedCategory === cat ? 'primary' : 'secondary'}
+              size="touch"
+              onClick={() => {
+                setSelectedCategory(cat);
+                const first =
+                  cat === 'ALL'
+                    ? items[0]
+                    : items.find((i) => i.category === cat);
+                if (first) setActiveItemId(first.id);
+              }}
+            >
+              {cat === 'ALL' ? `All (${items.length})` : cat}
+            </Button>
+          ))}
+        </div>
+      </Card>
+
+      {submittedNotice && (
+        <div
+          role="status"
+          className="rounded-xl border-2 border-[var(--pass-solid)] bg-[var(--pass-bg)] text-[var(--pass-fg)] p-3.5 flex items-center gap-2.5 text-sm sm:text-base font-semibold"
+        >
+          <CheckCircle2 className="h-5 w-5 shrink-0" aria-hidden="true" />
+          <span>{submittedNotice}</span>
+        </div>
+      )}
+
+      {conflictBanner && (
+        <div
+          role="alert"
+          className="rounded-xl border-2 border-[var(--urgent-solid)] bg-[var(--urgent-bg)] text-[var(--urgent-fg)] p-3.5 flex items-center gap-2.5 text-sm sm:text-base font-semibold"
+        >
+          <OctagonAlert className="h-5 w-5 shrink-0" aria-hidden="true" />
+          <span>{conflictBanner}</span>
+        </div>
+      )}
+
+      {errorMsg && (
+        <div
+          role="alert"
+          className="rounded-xl border-2 border-[var(--urgent-solid)] bg-[var(--urgent-bg)] text-[var(--urgent-fg)] p-3.5 flex items-center gap-2.5 text-sm sm:text-base font-semibold"
+        >
+          <OctagonAlert className="h-5 w-5 shrink-0" aria-hidden="true" />
+          <span>{errorMsg}</span>
+        </div>
+      )}
+
+      {/* Active Inspection Item Builder (data-testid="z4-dvi-touch") */}
+      {activeItem && (
+        <Card
+          density="touch"
+          padding="md"
+          data-testid="z4-dvi-touch"
+          className="flex flex-col gap-4"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <div className="text-xs font-bold uppercase tracking-wide text-[var(--text-muted)]">
+                {activeItem.category} · Point {activeIdx + 1} of{' '}
+                {filteredItems.length}
+              </div>
+              <h2 className="text-xl font-bold text-[var(--text-primary)] mt-0.5">
+                {activeItem.label}
+              </h2>
+            </div>
+
+            <Button
+              variant={activeItem.condition === 'NA' ? 'primary' : 'secondary'}
+              size="touch"
+              onClick={() =>
+                void patchActiveItemFields(activeItem, { condition: 'NA' })
+              }
+              leftIcon={<MinusCircle className="h-4 w-4" aria-hidden="true" />}
+            >
+              Mark N/A
+            </Button>
+          </div>
+
+          {/* 60px-tall [✓ PASS], [! MONITOR], [✕ URGENT] Cluster with 14px Dead-Zone Gutters */}
+          <div
+            role="radiogroup"
+            aria-label={`Condition for ${activeItem.label}`}
+            className="grid grid-cols-1 sm:grid-cols-3 gap-[14px]"
+          >
+            {(
+              [
+                {
+                  value: 'PASS' as const,
+                  label: 'PASS',
+                  Icon: CheckCircle2,
+                  activeClass:
+                    'bg-[var(--pass-solid)] text-[var(--pass-solid-fg)] border-[var(--pass-solid)]',
+                  idleClass:
+                    'bg-[var(--bg-canvas)] text-[var(--pass-fg)] border-[var(--border-strong)] hover:bg-[var(--pass-bg)]',
+                },
+                {
+                  value: 'MONITOR' as const,
+                  label: 'MONITOR',
+                  Icon: AlertTriangle,
+                  activeClass:
+                    'bg-[var(--monitor-solid)] text-[var(--monitor-solid-fg)] border-[var(--monitor-solid)]',
+                  idleClass:
+                    'bg-[var(--bg-canvas)] text-[var(--monitor-fg)] border-[var(--border-strong)] hover:bg-[var(--monitor-bg)]',
+                },
+                {
+                  value: 'URGENT' as const,
+                  label: 'URGENT',
+                  Icon: OctagonAlert,
+                  activeClass:
+                    'bg-[var(--urgent-solid)] text-[var(--urgent-solid-fg)] border-[var(--urgent-solid)]',
+                  idleClass:
+                    'bg-[var(--bg-canvas)] text-[var(--urgent-fg)] border-[var(--border-strong)] hover:bg-[var(--urgent-bg)]',
+                },
+              ] as const
+            ).map(({ value, label, Icon, activeClass, idleClass }) => {
+              const selected = activeItem.condition === value;
+              return (
+                <button
+                  key={value}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  data-testid={`dvi-condition-${value}`}
+                  onClick={() =>
+                    void patchActiveItemFields(activeItem, { condition: value })
+                  }
+                  className={[
+                    'min-h-[60px] h-[60px] px-4 rounded-xl border-2 font-bold text-base sm:text-lg',
+                    'inline-flex items-center justify-center gap-2.5 cursor-pointer select-none',
+                    'active:scale-[0.98] transition-transform',
+                    selected ? activeClass : idleClass,
+                  ].join(' ')}
+                >
+                  <Icon className="h-6 w-6 shrink-0" aria-hidden="true" />
+                  <span>{label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Quick-Tap Measurement Chips + Input */}
+          <div className="flex flex-col gap-2.5">
+            <div className="text-sm font-bold text-[var(--text-primary)]">
+              Measurements (Quick Tap)
+            </div>
+            <div className="flex flex-wrap gap-[14px]">
+              {MEASUREMENT_CHIPS.map((chip) => {
+                const selected = measureDraft === chip;
+                return (
+                  <Button
+                    key={chip}
+                    variant={selected ? 'primary' : 'secondary'}
+                    size="touch"
+                    onClick={() => {
+                      setMeasureDraft(chip);
+                      void patchActiveItemFields(activeItem, {
+                        measurement_text: chip,
+                      });
+                    }}
+                  >
+                    <span className="tabular-nums">{chip}</span>
+                  </Button>
+                );
+              })}
+            </div>
+            <Input
+              touchSize
+              label="Custom Measurement"
+              placeholder="e.g. LF 2mm / RF 3mm / 12.4V"
+              value={measureDraft}
+              onChange={(e) => setMeasureDraft(e.target.value)}
+              onBlur={() => {
+                if (measureDraft !== (activeItem.measurement_text ?? '')) {
+                  void patchActiveItemFields(activeItem, {
+                    measurement_text: measureDraft.trim() || null,
+                  });
+                }
+              }}
+            />
+          </div>
+
+          {/* Camera & Offline Media Capture */}
+          <div className="flex flex-col gap-3">
+            <div className="text-sm font-bold text-[var(--text-primary)]">
+              Inspection Photos &amp; Video (Offline-Ready Outbox)
+            </div>
+
+            <input
+              ref={cameraInputRef}
+              type="file"
+              accept="image/*"
+              capture="environment"
+              className="hidden"
+              onChange={(e) => {
+                void handleFileSelected(e.target.files);
+                e.currentTarget.value = '';
+              }}
+            />
+            <input
+              ref={galleryInputRef}
+              type="file"
+              accept="image/*,video/*"
+              data-testid="dvi-media-file-input"
+              className="hidden"
+              onChange={(e) => {
+                void handleFileSelected(e.target.files);
+                e.currentTarget.value = '';
+              }}
+            />
+
+            <div className="flex flex-wrap gap-[14px]">
+              <Button
+                variant="primary"
+                size="touch-lg"
+                onClick={() => cameraInputRef.current?.click()}
+                leftIcon={<Camera className="h-5 w-5" aria-hidden="true" />}
+              >
+                Take &amp; Annotate Photo
+              </Button>
+              <Button
+                variant="secondary"
+                size="touch-lg"
+                onClick={() => galleryInputRef.current?.click()}
+                data-testid="dvi-attach-media-btn"
+                leftIcon={<Video className="h-5 w-5" aria-hidden="true" />}
+              >
+                Upload Photo / Video (≤60s)
+              </Button>
+            </div>
+
+            {(activeQueuedMedia.length > 0 || activeServerMedia.length > 0) && (
+              <div className="flex flex-wrap gap-[14px] pt-1">
+                {activeQueuedMedia.map((m) => (
+                  <div
+                    key={m.clientMediaUuid}
+                    className="flex flex-col items-start gap-1.5"
+                  >
+                    <OutboxThumb
+                      blob={m.blob}
+                      mediaType={m.mediaType}
+                      label={m.itemLabel}
+                    />
+                    <Badge
+                      variant={
+                        m.status === 'FAILED' || m.status === 'CONFLICT_REVIEW'
+                          ? 'urgent'
+                          : m.status === 'UPLOADING'
+                            ? 'accent'
+                            : 'monitor'
+                      }
+                      solid
+                    >
+                      {m.status === 'UPLOADING'
+                        ? `Uploading ${m.progressPct}%`
+                        : m.status === 'CONFLICT_REVIEW'
+                          ? 'Review'
+                          : m.status === 'FAILED'
+                            ? 'Failed'
+                            : 'Queued'}
+                    </Badge>
+                  </div>
+                ))}
+
+                {activeServerMedia.map((m) => (
+                  <div key={m.id} className="flex flex-col items-start gap-1.5">
+                    {m.media_type === 'VIDEO' ? (
+                      <video
+                        src={buildApiUrl(`/v1/media/${m.id}/blob`)}
+                        controls
+                        className="h-20 w-28 rounded-xl border-2 border-[var(--border-strong)] bg-black"
+                      />
+                    ) : (
+                      <img
+                        src={buildApiUrl(`/v1/media/${m.id}/blob`)}
+                        alt={activeItem.label}
+                        className="h-20 w-24 rounded-xl border-2 border-[var(--border-strong)] object-cover bg-[var(--bg-surface-alt)]"
+                      />
+                    )}
+                    <Badge variant="pass" solid>
+                      <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Synced</span>
+                    </Badge>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Tech-Note Phrase Chips + Voice Dictation */}
+          <div className="flex flex-col gap-2.5">
+            <div className="flex items-center justify-between gap-[14px]">
+              <span className="text-sm font-bold text-[var(--text-primary)]">
+                Tech Notes (Private to Shop)
+              </span>
+              <Button
+                variant={isListening ? 'urgent' : 'secondary'}
+                size="touch"
+                onClick={handleVoiceDictation}
+                leftIcon={
+                  isListening ? (
+                    <MicOff className="h-4 w-4" aria-hidden="true" />
+                  ) : (
+                    <Mic className="h-4 w-4" aria-hidden="true" />
+                  )
+                }
+              >
+                {isListening ? 'Listening...' : 'Voice Note'}
+              </Button>
+            </div>
+
+            <div className="flex flex-wrap gap-[14px]">
+              {PHRASE_CHIPS.map((phrase) => (
+                <Button
+                  key={phrase}
+                  variant="secondary"
+                  size="touch"
+                  onClick={() => {
+                    const next = noteDraft
+                      ? `${noteDraft.trim()}; ${phrase}`
+                      : phrase;
+                    setNoteDraft(next);
+                    void patchActiveItemFields(activeItem, { tech_note: next });
+                  }}
+                >
+                  + {phrase}
+                </Button>
+              ))}
+            </div>
+
+            <textarea
+              rows={3}
+              value={noteDraft}
+              onChange={(e) => setNoteDraft(e.target.value)}
+              onBlur={() => {
+                if (noteDraft !== (activeItem.tech_note ?? '')) {
+                  void patchActiveItemFields(activeItem, {
+                    tech_note: noteDraft.trim() || null,
+                  });
+                }
+              }}
+              placeholder="Tap phrase chips, dictate, or type inspection findings..."
+              className="w-full rounded-xl border-2 border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[var(--text-primary)] p-3 text-base placeholder:text-[var(--text-muted)]"
+            />
+          </div>
+        </Card>
+      )}
+
+      {/* Checklist Overview Jump List */}
+      <Card density="touch" padding="md" className="flex flex-col gap-3">
+        <div className="text-base font-bold text-[var(--text-primary)]">
+          All Inspection Points ({filteredItems.length})
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-[14px]">
+          {filteredItems.map((item) => {
+            const selected = item.id === activeItem?.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveItemId(item.id)}
+                className={[
+                  'min-h-[56px] px-3.5 py-2.5 rounded-xl border-2 text-left flex items-center justify-between gap-2 cursor-pointer',
+                  selected
+                    ? 'border-[var(--accent-solid)] bg-[var(--bg-surface-alt)]'
+                    : 'border-[var(--border-strong)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-surface-alt)]',
+                ].join(' ')}
+              >
+                <span className="text-sm sm:text-base font-semibold text-[var(--text-primary)] truncate">
+                  {item.label}
+                </span>
+                <Badge
+                  variant={
+                    item.condition === 'PASS'
+                      ? 'pass'
+                      : item.condition === 'MONITOR'
+                        ? 'monitor'
+                        : item.condition === 'URGENT'
+                          ? 'urgent'
+                          : 'neutral'
+                  }
+                  solid={item.condition !== 'UNCHECKED'}
+                >
+                  {item.condition}
+                </Badge>
+              </button>
+            );
+          })}
+        </div>
+      </Card>
+
+      {/* Sticky Footer Stepper (>=56px buttons, 14px gutter) */}
+      <div className="fixed bottom-0 left-0 right-0 z-30 border-t-2 border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 sm:px-5 py-2.5 sticky-safe-bottom">
+        <div className="max-w-5xl mx-auto flex items-center justify-between gap-[14px]">
+          <Button
+            variant="secondary"
+            size="touch-lg"
+            disabled={activeIdx <= 0}
+            onClick={() => {
+              if (activeIdx > 0) setActiveItemId(filteredItems[activeIdx - 1]!.id);
+            }}
+            leftIcon={<ChevronLeft className="h-5 w-5" aria-hidden="true" />}
+          >
+            Prev Item
+          </Button>
+
+          <Button
+            variant="primary"
+            size="touch-lg"
+            onClick={() => {
+              const nextUnchecked = items.find(
+                (i) => i.id !== activeItem?.id && i.condition === 'UNCHECKED',
+              );
+              if (nextUnchecked) {
+                setSelectedCategory('ALL');
+                setActiveItemId(nextUnchecked.id);
+              } else if (activeIdx >= 0 && activeIdx < filteredItems.length - 1) {
+                setActiveItemId(filteredItems[activeIdx + 1]!.id);
+              } else {
+                setSubmitModalOpen(true);
+              }
+            }}
+            rightIcon={<ChevronRight className="h-5 w-5" aria-hidden="true" />}
+          >
+            <span className="tabular-nums">
+              {uncheckedItems.length > 0
+                ? `Next Unchecked (${uncheckedItems.length})`
+                : 'Review & Submit'}
+            </span>
+          </Button>
+        </div>
+      </div>
+
+      {/* Glove-Friendly Photo Annotation Overlay */}
+      <PhotoAnnotatorModal
+        open={Boolean(pendingPhotoFile)}
+        file={pendingPhotoFile}
+        itemLabel={activeItem?.label ?? 'Inspection Photo'}
+        onCancel={() => setPendingPhotoFile(null)}
+        onSave={handleSaveAnnotatedPhoto}
+      />
+
+      {/* Submit Pre-Flight Modal */}
+      <ModalSheet
+        open={submitModalOpen}
+        onClose={() => setSubmitModalOpen(false)}
+        title="Submit DVI to Service Advisor"
+        description={`${checkedCount} of ${items.length} points inspected`}
+        size="md"
+      >
+        <div className="flex flex-col gap-4">
+          {uncheckedItems.length > 0 ? (
+            <div className="rounded-xl border-2 border-[var(--monitor-solid)] bg-[var(--monitor-bg)] text-[var(--monitor-fg)] p-3.5 text-sm sm:text-base">
+              <strong>
+                {uncheckedItems.length} item(s) are still unchecked:
+              </strong>{' '}
+              {uncheckedItems
+                .slice(0, 4)
+                .map((i) => i.label)
+                .join(', ')}
+              {uncheckedItems.length > 4 ? '...' : ''}. Mark remaining as N/A and submit, or go back to inspect?
+            </div>
+          ) : (
+            <div className="rounded-xl border-2 border-[var(--pass-solid)] bg-[var(--pass-bg)] text-[var(--pass-fg)] p-3.5 text-sm sm:text-base font-semibold">
+              All inspection points are completed! Submitting moves this RO to Estimate / Awaiting Auth.
+            </div>
+          )}
+
+          {outboxMedia.length > 0 && (
+            <div className="rounded-xl border-2 border-[var(--border-strong)] bg-[var(--bg-surface-alt)] p-3 text-sm text-[var(--text-primary)]">
+              <strong className="tabular-nums">{outboxMedia.length}</strong> offline media item(s) remain safely queued in IndexedDB and will sync automatically to the advisor when connected.
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-end gap-[14px] pt-2">
+            <Button
+              variant="secondary"
+              size="touch-lg"
+              onClick={() => setSubmitModalOpen(false)}
+            >
+              Go Back to Inspect
+            </Button>
+            <Button
+              variant="pass"
+              size="touch-lg"
+              loading={submittingDvi}
+              onClick={() => void handleConfirmSubmit(uncheckedItems.length > 0)}
+              data-testid="confirm-submit-dvi-btn"
+              leftIcon={<CheckCircle2 className="h-5 w-5" aria-hidden="true" />}
+            >
+              {uncheckedItems.length > 0
+                ? 'Mark N/A & Submit'
+                : 'Submit DVI'}
+            </Button>
+          </div>
+        </div>
+      </ModalSheet>
+    </div>
+  );
+}

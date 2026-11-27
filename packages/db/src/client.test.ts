@@ -1,0 +1,148 @@
+import { describe, expect, it } from 'vitest';
+import type { Pool, PoolClient } from 'pg';
+import { getTableName } from 'drizzle-orm';
+import {
+  withTenantTx,
+  schema,
+  organizations,
+  shops,
+  roles,
+  users,
+  userShopRoles,
+  repairOrders,
+  roRevisions,
+  authorizationEvents,
+  approvalTokens,
+  jobs,
+  lineItems,
+  coreReturns,
+  invoices,
+  creditMemos,
+  payments,
+  refunds,
+  techTimeEntries,
+  auditLogs,
+  idempotencyKeys,
+  webhookEvents,
+  legacyRoArchive,
+  shopFsmDocuments,
+  shopProviderAccounts,
+} from './index.js';
+
+interface RecordedQuery {
+  text: string;
+  values?: unknown[];
+}
+
+function createMockPool(shouldThrowInQuery = false): {
+  pool: Pool;
+  queries: RecordedQuery[];
+  released: () => boolean;
+} {
+  const queries: RecordedQuery[] = [];
+  let isReleased = false;
+
+  const mockClient = {
+    async query(text: string, values?: unknown[]) {
+      queries.push({ text, values });
+      if (shouldThrowInQuery && text === 'SELECT 1') {
+        throw new Error('simulated domain query failure');
+      }
+      return { rows: [], rowCount: 0 };
+    },
+    release() {
+      isReleased = true;
+    },
+  } as unknown as PoolClient;
+
+  const pool = {
+    async connect() {
+      return mockClient;
+    },
+  } as unknown as Pool;
+
+  return { pool, queries, released: () => isReleased };
+}
+
+describe('withTenantTx', () => {
+  const validShopId = '01933c9e-1111-7000-8000-000000000001';
+  const validActorId = '01933c9e-2222-7000-8000-000000000002';
+
+  it('rejects empty or non-UUID shopId before acquiring a connection', async () => {
+    const { pool, queries } = createMockPool();
+    await expect(withTenantTx(pool, '', validActorId, async () => 'ok')).rejects.toThrow(/valid UUID shopId/);
+    await expect(withTenantTx(pool, 'not-a-uuid', validActorId, async () => 'ok')).rejects.toThrow(/valid UUID shopId/);
+    expect(queries).toHaveLength(0);
+  });
+
+  it('rejects empty or whitespace actorId before acquiring a connection', async () => {
+    const { pool, queries } = createMockPool();
+    await expect(withTenantTx(pool, validShopId, '   ', async () => 'ok')).rejects.toThrow(/non-empty actorId/);
+    expect(queries).toHaveLength(0);
+  });
+
+  it('executes BEGIN, transaction-local set_config for shopId & actorId, callback, and COMMIT', async () => {
+    const { pool, queries, released } = createMockPool();
+    const result = await withTenantTx(pool, validShopId, validActorId, async (client) => {
+      await client.query('SELECT 1');
+      return 42;
+    });
+
+    expect(result).toBe(42);
+    expect(released()).toBe(true);
+    expect(queries).toEqual([
+      { text: 'BEGIN', values: undefined },
+      { text: "SELECT set_config('app.current_shop_id', $1, true)", values: [validShopId] },
+      { text: "SELECT set_config('app.current_user_id', $1, true)", values: [validActorId] },
+      { text: 'SELECT 1', values: undefined },
+      { text: 'COMMIT', values: undefined },
+    ]);
+  });
+
+  it('rolls back and releases the client when the callback throws', async () => {
+    const { pool, queries, released } = createMockPool(true);
+    await expect(
+      withTenantTx(pool, validShopId, 'portal_guest', async (client) => {
+        await client.query('SELECT 1');
+      }),
+    ).rejects.toThrow('simulated domain query failure');
+
+    expect(released()).toBe(true);
+    expect(queries.map((q) => q.text)).toEqual([
+      'BEGIN',
+      "SELECT set_config('app.current_shop_id', $1, true)",
+      "SELECT set_config('app.current_user_id', $1, true)",
+      'SELECT 1',
+      'ROLLBACK',
+    ]);
+  });
+});
+
+describe('Drizzle schema exports', () => {
+  it('exposes canonical tables matching SQL migrations', () => {
+    expect(getTableName(organizations)).toBe('organizations');
+    expect(getTableName(shops)).toBe('shops');
+    expect(getTableName(roles)).toBe('roles');
+    expect(getTableName(users)).toBe('users');
+    expect(getTableName(userShopRoles)).toBe('user_shop_roles');
+    expect(getTableName(repairOrders)).toBe('repair_orders');
+    expect(getTableName(roRevisions)).toBe('ro_revisions');
+    expect(getTableName(authorizationEvents)).toBe('authorization_events');
+    expect(getTableName(approvalTokens)).toBe('approval_tokens');
+    expect(getTableName(jobs)).toBe('jobs');
+    expect(getTableName(lineItems)).toBe('line_items');
+    expect(getTableName(coreReturns)).toBe('core_returns');
+    expect(getTableName(invoices)).toBe('invoices');
+    expect(getTableName(creditMemos)).toBe('credit_memos');
+    expect(getTableName(payments)).toBe('payments');
+    expect(getTableName(refunds)).toBe('refunds');
+    expect(getTableName(techTimeEntries)).toBe('tech_time_entries');
+    expect(getTableName(auditLogs)).toBe('audit_logs');
+    expect(getTableName(idempotencyKeys)).toBe('idempotency_keys');
+    expect(getTableName(webhookEvents)).toBe('webhook_events');
+    expect(getTableName(legacyRoArchive)).toBe('legacy_ro_archive');
+    expect(getTableName(shopFsmDocuments)).toBe('shop_fsm_documents');
+    expect(getTableName(shopProviderAccounts)).toBe('shop_provider_accounts');
+    expect(Object.keys(schema).length).toBeGreaterThanOrEqual(35);
+  });
+});

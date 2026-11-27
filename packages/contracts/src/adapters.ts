@@ -341,6 +341,8 @@ export const LegacySourceAdapterSystemSchema = z.enum([
   'TEKMETRIC',
   'RO_WRITER',
   'MITCHELL1',
+  'SHOP_WARE',
+  'AUTOLEAP',
 ]);
 
 export interface ImportMigrationProvider {

@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Cpu,
   CreditCard,
   MessageSquare,
   OctagonAlert,
@@ -28,6 +29,7 @@ import {
   Input,
   InspectionStatusBadge,
   ModalSheet,
+  VehicleHealthVisualCard,
 } from '@/components/ui';
 import {
   ApiError,
@@ -631,6 +633,82 @@ export function CustomerPortalClient({
           </div>
         )}
       </Card>
+
+      {/* V1.5 Tire/Brake/Battery Health Card + OBD-II DTC Summary */}
+      {(data.measurements || (data.dtcs && data.dtcs.length > 0)) && (
+        <section
+          data-testid="z24-portal-health-card"
+          aria-label="Vehicle Health Summary & Diagnostic Trouble Codes"
+          className="flex flex-col gap-3 min-w-0"
+        >
+          {data.measurements &&
+            (data.measurements.tires ||
+              data.measurements.brakes ||
+              data.measurements.battery) && (
+              <VehicleHealthVisualCard
+                measurements={data.measurements}
+                density="portal"
+                title="Tire, Brake & 12V Battery Health"
+              />
+            )}
+
+          {data.dtcs && data.dtcs.length > 0 && (
+            <Card density="portal" padding="md" className="flex flex-col gap-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <CardTitle className="flex items-center gap-2 text-base">
+                  <Cpu
+                    className="h-4 w-4 text-[var(--accent-primary)] shrink-0"
+                    aria-hidden="true"
+                  />
+                  <span>Diagnostic Trouble Codes ({data.dtcs.length})</span>
+                </CardTitle>
+                <Badge variant="outline" size="sm">
+                  OBD-II Scan
+                </Badge>
+              </div>
+              <div className="flex flex-col gap-2">
+                {data.dtcs.map((dtc) => (
+                  <div
+                    key={dtc.id}
+                    className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5 flex flex-col gap-1"
+                  >
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Badge
+                        variant={
+                          dtc.severity === 'CRITICAL'
+                            ? 'urgent'
+                            : dtc.severity === 'WARNING'
+                              ? 'monitor'
+                              : 'accent'
+                        }
+                        solid
+                        mono
+                        size="sm"
+                      >
+                        {dtc.code}
+                      </Badge>
+                      <Badge variant="outline" size="sm">
+                        {dtc.system}
+                      </Badge>
+                      <Badge variant="neutral" size="sm">
+                        {dtc.status}
+                      </Badge>
+                    </div>
+                    <div className="text-sm font-bold text-[var(--text-primary)]">
+                      {dtc.description}
+                    </div>
+                    {dtc.freeze_frame_note && (
+                      <div className="text-xs text-[var(--text-secondary)]">
+                        {dtc.freeze_frame_note}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </Card>
+          )}
+        </section>
+      )}
 
       {/* Severity-Triaged DVI Findings (data-testid="z7-portal-cards") */}
       {dvi_items.length > 0 && (

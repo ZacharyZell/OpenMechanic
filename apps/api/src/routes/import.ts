@@ -9,8 +9,13 @@ import {
 import { appendAuditLog, ApiError, requireAuth } from '../auth.js';
 import { runTenantTx, type AppContext } from '../db.js';
 
+const ImportSourceInputSchema = z.union([
+  LegacySourceAdapterSystemSchema,
+  z.literal('AUTO'),
+]);
+
 const ImportPayloadSchema = z.object({
-  source_system: LegacySourceAdapterSystemSchema.optional().default('CSV_JSON'),
+  source_system: ImportSourceInputSchema.optional().default('AUTO'),
   csv_text: z.string().optional(),
   json_records: z.array(z.record(z.string(), z.unknown())).optional(),
   payload: z.unknown().optional(),
@@ -19,7 +24,7 @@ const ImportPayloadSchema = z.object({
 
 const CommitImportBodySchema = z.object({
   dry_run_id: z.string().optional(),
-  source_system: LegacySourceAdapterSystemSchema.optional(),
+  source_system: ImportSourceInputSchema.optional(),
   csv_text: z.string().optional(),
   json_records: z.array(z.record(z.string(), z.unknown())).optional(),
   payload: z.unknown().optional(),
@@ -51,6 +56,135 @@ interface CachedDryRun {
 }
 
 const dryRunCache = new Map<string, CachedDryRun>();
+
+export const COMPETITOR_IMPORT_PRESETS = [
+  {
+    id: 'TEKMETRIC',
+    label: 'Tekmetric',
+    name: 'Tekmetric',
+    source_system: 'TEKMETRIC' as const,
+    vendor_label: 'Tekmetric CSV Export',
+    description: 'Customers, Vehicles, and Repair Order History export from Tekmetric.',
+    expected_headers: ['RO #', 'Customer Name', 'Customer Phone', 'Customer Email', 'Vehicle VIN', 'Year', 'Make', 'Model', 'License Plate', 'Closed Date'],
+    sample_headers: ['RO #', 'Customer Name', 'Customer Phone', 'Customer Email', 'Vehicle VIN', 'Year', 'Make', 'Model', 'License Plate', 'Closed Date'],
+    sample_csv: [
+      'RO #,Customer Name,Customer Phone,Customer Email,Vehicle VIN,Year,Make,Model,License Plate,Closed Date',
+      'TM-4102,Marcus Vance,(415) 555-0142,marcus@example.com,1HGCV1F34JA028191,2018,Honda,Accord,8ABC123,2026-09-12',
+      'TM-4109,Elena Rostova,(415) 555-0194,elena@example.com,4S4BTANC5L3114420,2020,Subaru,Outback,8SUB402,2026-10-04',
+    ].join('\n'),
+  },
+  {
+    id: 'SHOPMONKEY',
+    label: 'Shopmonkey',
+    name: 'Shopmonkey',
+    source_system: 'SHOPMONKEY' as const,
+    vendor_label: 'Shopmonkey Orders CSV',
+    description: 'Orders & Customer/Vehicle CSV export from Shopmonkey.',
+    expected_headers: ['Order #', 'First Name', 'Last Name', 'Phone', 'Email', 'VIN', 'Vehicle Year', 'Make', 'Model', 'License Plate', 'Invoice Date'],
+    sample_headers: ['Order #', 'First Name', 'Last Name', 'Phone', 'Email', 'VIN', 'Vehicle Year', 'Make', 'Model', 'License Plate', 'Invoice Date'],
+    sample_csv: [
+      'Order #,First Name,Last Name,Phone,Email,VIN,Vehicle Year,Make,Model,License Plate,Invoice Date',
+      'SM-2210,Devon,Keller,(415) 555-0166,devon@example.com,1GKS2CKJ4JR192831,2018,GMC,Yukon,8YKN910,2026-08-22',
+    ].join('\n'),
+  },
+  {
+    id: 'SHOP_WARE',
+    label: 'Shop-Ware',
+    name: 'Shop-Ware',
+    source_system: 'SHOP_WARE' as const,
+    vendor_label: 'Shop-Ware Work Orders CSV',
+    description: 'Work Order customer/vehicle export from Shop-Ware.',
+    expected_headers: ['Work Order #', 'Customer Name', 'Mobile', 'Email', 'VIN', 'Year', 'Make', 'Model', 'Unit No', 'Closed At'],
+    sample_headers: ['Work Order #', 'Customer Name', 'Mobile', 'Email', 'VIN', 'Year', 'Make', 'Model', 'Unit No', 'Closed At'],
+    sample_csv: [
+      'Work Order #,Customer Name,Mobile,Email,VIN,Year,Make,Model,Unit No,Closed At',
+      'SW-8831,North Bay Fleet,(415) 555-0188,fleet@northbay.example,1GC4YNEY0NF112233,2022,Chevrolet,Silverado 2500HD,TRK-14,2026-10-15',
+    ].join('\n'),
+  },
+  {
+    id: 'AUTOLEAP',
+    label: 'AutoLeap',
+    name: 'AutoLeap',
+    source_system: 'AUTOLEAP' as const,
+    vendor_label: 'AutoLeap Estimates & Invoices CSV',
+    description: 'AutoLeap customer, vehicle, and estimate/invoice CSV export.',
+    expected_headers: ['Invoice #', 'Customer Name', 'Mobile Number', 'Customer Email', 'Vehicle VIN', 'Year', 'Make', 'Model', 'Plate', 'Invoice Date'],
+    sample_headers: ['Invoice #', 'Customer Name', 'Mobile Number', 'Customer Email', 'Vehicle VIN', 'Year', 'Make', 'Model', 'Plate', 'Invoice Date'],
+    sample_csv: [
+      'Invoice #,Customer Name,Mobile Number,Customer Email,Vehicle VIN,Year,Make,Model,Plate,Invoice Date',
+      'AL-5510,Priya Patel,(415) 555-0177,priya@example.com,JTEBU5JR9M5884412,2021,Toyota,4Runner,8TRD411,2026-10-20',
+    ].join('\n'),
+  },
+  {
+    id: 'MITCHELL1',
+    label: 'Mitchell 1 Manager SE',
+    name: 'Mitchell 1 Manager SE',
+    source_system: 'MITCHELL1' as const,
+    vendor_label: 'Mitchell 1 ProDemand / Manager SE',
+    description: 'Mitchell 1 Manager SE customer/vehicle & invoice CSV export.',
+    expected_headers: ['Inv No', 'Cust Name', 'Phone', 'Email', 'VIN', 'Veh Yr', 'Veh Mk', 'Veh Mdl', 'Lic Plate', 'Closed Date'],
+    sample_headers: ['Inv No', 'Cust Name', 'Phone', 'Email', 'VIN', 'Veh Yr', 'Veh Mk', 'Veh Mdl', 'Lic Plate', 'Closed Date'],
+    sample_csv: [
+      'Inv No,Cust Name,Phone,Email,VIN,Veh Yr,Veh Mk,Veh Mdl,Lic Plate,Closed Date',
+      'M1-7712,Lucas Bennett,(415) 555-0155,lucas@example.com,1FTFW1E50LFA22901,2020,Ford,F-150,7FRD901,2026-09-29',
+    ].join('\n'),
+  },
+  {
+    id: 'RO_WRITER',
+    label: 'R.O. Writer',
+    name: 'R.O. Writer',
+    source_system: 'RO_WRITER' as const,
+    vendor_label: 'R.O. Writer Ticket CSV',
+    description: 'R.O. Writer customer, vehicle, and repair ticket CSV export.',
+    expected_headers: ['RO No', 'Customer Name', 'Telephone', 'Email', 'VIN', 'Year', 'Make', 'Model', 'Tag', 'Date'],
+    sample_headers: ['RO No', 'Customer Name', 'Telephone', 'Email', 'VIN', 'Year', 'Make', 'Model', 'Tag', 'Date'],
+    sample_csv: [
+      'RO No,Customer Name,Telephone,Email,VIN,Year,Make,Model,Tag,Date',
+      'RW-3041,Hannah Kim,(415) 555-0133,hannah@example.com,KM8J3CA46KU908812,2019,Hyundai,Tucson,8HYN202,2026-10-08',
+    ].join('\n'),
+  },
+  {
+    id: 'CSV_JSON',
+    label: 'Generic CSV / JSON',
+    name: 'Generic CSV / JSON',
+    source_system: 'CSV_JSON' as const,
+    vendor_label: 'Standard OpenMechanic CSV/JSON',
+    description: 'Flexible column matching for spreadsheets and custom legacy exports.',
+    expected_headers: ['first_name', 'last_name', 'phone', 'email', 'vin', 'year', 'make', 'model', 'license_plate', 'legacy_ro_number'],
+    sample_headers: ['first_name', 'last_name', 'phone', 'email', 'vin', 'year', 'make', 'model', 'license_plate', 'legacy_ro_number'],
+    sample_csv: [
+      'first_name,last_name,phone,email,vin,year,make,model,license_plate,legacy_ro_number',
+      'Alex,Rivera,(415) 555-0199,alex@example.com,1HGCM82633A004352,2003,Honda,Accord,6XYZ900,100',
+    ].join('\n'),
+  },
+] as const;
+
+export function detectCompetitorPreset(
+  headers: string[],
+): z.infer<typeof LegacySourceAdapterSystemSchema> {
+  const norm = new Set(headers.map((h) => h.toLowerCase().replace(/[^a-z0-9]/g, '')));
+  const hasAny = (...keys: string[]) => keys.some((k) => norm.has(k));
+
+  if (hasAny('workorder', 'workordernumber', 'wonumber', 'servicewriter', 'unitno')) {
+    return 'SHOP_WARE';
+  }
+  if (hasAny('mobilenumber', 'customeremail', 'autoleap') || (norm.has('invoice') && norm.has('vehiclevin'))) {
+    return 'AUTOLEAP';
+  }
+  if (hasAny('invno', 'custname', 'vehyr', 'vehmk', 'vehmdl', 'licplate')) {
+    return 'MITCHELL1';
+  }
+  if (hasAny('repairordernumber', 'vehiclevin', 'jobtitle', 'laborhours') || (norm.has('ro') && norm.has('customerphone'))) {
+    return 'TEKMETRIC';
+  }
+  if (hasAny('order', 'ordernumber', 'shopmonkey') || (norm.has('firstname') && norm.has('vehicleyear'))) {
+    return 'SHOPMONKEY';
+  }
+  if (hasAny('rono', 'ticketno', 'custid', 'rowriter')) {
+    return 'RO_WRITER';
+  }
+  return 'CSV_JSON';
+}
 
 function parseCsvText(csvText: string): Array<Record<string, string>> {
   const rows: string[][] = [];
@@ -144,10 +278,10 @@ function normalizeImportRecords(
 
   for (let i = 0; i < rawRecords.length; i += 1) {
     const raw = rawRecords[i]!;
-    const fullName = pickField(raw, ['customer_name', 'customer', 'full_name', 'name']);
-    let firstName = pickField(raw, ['first_name', 'firstname', 'first']);
-    let lastName = pickField(raw, ['last_name', 'lastname', 'last']);
-    const companyName = pickField(raw, ['company_name', 'company', 'fleet_name']);
+    const fullName = pickField(raw, ['customer_name', 'cust_name', 'customer', 'full_name', 'name']);
+    let firstName = pickField(raw, ['first_name', 'firstname', 'first', 'cust_first']);
+    let lastName = pickField(raw, ['last_name', 'lastname', 'last', 'cust_last']);
+    const companyName = pickField(raw, ['company_name', 'company', 'fleet_name', 'business_name']);
 
     if ((!firstName || !lastName) && fullName) {
       const parts = fullName.split(/\s+/);
@@ -158,27 +292,32 @@ function normalizeImportRecords(
     lastName = lastName ?? 'Customer';
 
     const phone = normalizePhoneE164(
-      pickField(raw, ['phone_e164', 'phone', 'mobile', 'cell', 'telephone']),
+      pickField(raw, ['phone_e164', 'phone', 'customer_phone', 'mobile_number', 'mobile', 'cell', 'telephone']),
     );
-    const email = pickField(raw, ['email', 'email_address']);
-    const rawVin = pickField(raw, ['vin', 'vehicle_vin']);
+    const email = pickField(raw, ['email', 'customer_email', 'email_address']);
+    const rawVin = pickField(raw, ['vin', 'vehicle_vin', 'veh_vin']);
     const vin = rawVin ? normalizeVin(rawVin) : null;
     if (vin && vin.length === 17 && !validateVinCheckDigit(vin)) {
       warnings.push(`Row ${i + 1}: VIN ${vin} failed ISO 3779 check digit validation (kept verbatim)`);
     }
 
-    const yearStr = pickField(raw, ['year', 'model_year', 'vehicle_year']);
+    const yearStr = pickField(raw, ['year', 'model_year', 'vehicle_year', 'veh_yr']);
     const yearNum = yearStr ? Number.parseInt(yearStr, 10) : null;
     const year = yearNum && yearNum >= 1900 && yearNum <= 2100 ? yearNum : null;
-    const make = pickField(raw, ['make', 'vehicle_make']);
-    const model = pickField(raw, ['model', 'vehicle_model']);
-    const licensePlate = pickField(raw, ['license_plate', 'plate', 'tag']);
+    const make = pickField(raw, ['make', 'vehicle_make', 'veh_mk']);
+    const model = pickField(raw, ['model', 'vehicle_model', 'veh_mdl']);
+    const licensePlate = pickField(raw, ['license_plate', 'lic_plate', 'plate', 'tag']);
     const legacyRoNumber = pickField(raw, [
       'legacy_ro_number',
       'ro_number',
+      'ro_no',
       'ro',
+      'work_order',
+      'wo_number',
       'invoice_number',
+      'inv_no',
       'order_number',
+      'ticket_no',
     ]);
     const rawClosedAt = pickField(raw, ['closed_at', 'closed_date', 'invoice_date', 'date']);
     let closedAt: string | null = null;
@@ -212,10 +351,18 @@ function normalizeImportRecords(
 function mapSourceSystemToDb(
   src: z.infer<typeof LegacySourceAdapterSystemSchema>,
 ): 'RO_WRITER' | 'MITCHELL1' | 'TEKMETRIC' | 'SHOPMONKEY' | 'CSV' {
-  return src === 'CSV_JSON' ? 'CSV' : src;
+  if (src === 'CSV_JSON' || src === 'SHOP_WARE' || src === 'AUTOLEAP') {
+    return 'CSV';
+  }
+  return src;
 }
 
 export function registerImportRoutes(app: FastifyInstance, ctx: AppContext): void {
+  app.get('/v1/import/presets', async (request, reply) => {
+    requireAuth(request, ctx.config);
+    return reply.send({ presets: COMPETITOR_IMPORT_PRESETS });
+  });
+
   app.post('/v1/import/dry-run', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
     const body = ImportPayloadSchema.parse(request.body ?? {});
@@ -233,6 +380,13 @@ export function registerImportRoutes(app: FastifyInstance, ctx: AppContext): voi
     if (rawRows.length === 0) {
       throw new ApiError(400, 'EMPTY_IMPORT', 'Provide non-empty csv_text or json_records');
     }
+
+    const headers = Object.keys(rawRows[0] ?? {});
+    const detectedPreset = detectCompetitorPreset(headers);
+    const effectiveSourceSystem: z.infer<typeof LegacySourceAdapterSystemSchema> =
+      body.source_system !== 'CSV_JSON' && body.source_system !== 'AUTO'
+        ? body.source_system
+        : detectedPreset;
 
     const { records, warnings } = normalizeImportRecords(rawRows);
     const dryRunId = randomUUID();
@@ -263,11 +417,23 @@ export function registerImportRoutes(app: FastifyInstance, ctx: AppContext): voi
       let vehiclesMatched = 0;
       let vehiclesToCreate = 0;
       let rosToArchive = 0;
+      let duplicateVinCount = 0;
+      let duplicatePhoneCount = 0;
+
+      const annotatedPreviewRows: Array<
+        NormalizedLegacyRecord & {
+          dedup_action: 'CREATE' | 'MERGE';
+          customer_dedup_action: 'CREATE' | 'MERGE';
+          vehicle_dedup_action: 'CREATE' | 'MERGE';
+        }
+      > = [];
 
       for (const rec of records) {
-        const custHit =
-          (rec.phone_e164 && seenPhones.has(rec.phone_e164)) ||
-          (rec.email && seenEmails.has(rec.email.toLowerCase()));
+        const phoneDup = Boolean(rec.phone_e164 && seenPhones.has(rec.phone_e164));
+        const emailDup = Boolean(rec.email && seenEmails.has(rec.email.toLowerCase()));
+        if (phoneDup) duplicatePhoneCount += 1;
+
+        const custHit = phoneDup || emailDup;
         if (custHit) {
           customersMatched += 1;
         } else {
@@ -276,9 +442,12 @@ export function registerImportRoutes(app: FastifyInstance, ctx: AppContext): voi
           if (rec.email) seenEmails.add(rec.email.toLowerCase());
         }
 
+        let vehHit = false;
         if (rec.vin) {
           if (seenVins.has(rec.vin)) {
             vehiclesMatched += 1;
+            duplicateVinCount += 1;
+            vehHit = true;
           } else {
             vehiclesToCreate += 1;
             seenVins.add(rec.vin);
@@ -290,14 +459,26 @@ export function registerImportRoutes(app: FastifyInstance, ctx: AppContext): voi
         if (rec.legacy_ro_number) {
           rosToArchive += 1;
         }
+
+        if (annotatedPreviewRows.length < 15) {
+          const customerAction = custHit ? 'MERGE' : 'CREATE';
+          const vehicleAction = vehHit ? 'MERGE' : 'CREATE';
+          annotatedPreviewRows.push({
+            ...rec,
+            dedup_action: custHit || vehHit ? 'MERGE' : 'CREATE',
+            customer_dedup_action: customerAction,
+            vehicle_dedup_action: vehicleAction,
+          });
+        }
       }
 
-      const dbSource = mapSourceSystemToDb(body.source_system);
+      const dbSource = mapSourceSystemToDb(effectiveSourceSystem);
       return {
         dryRunId,
         dry_run_id: dryRunId,
         sourceSystem: dbSource,
-        source_system: body.source_system,
+        source_system: effectiveSourceSystem,
+        detected_source_system: detectedPreset,
         customersMatched,
         customersToCreate,
         vehiclesMatched,
@@ -308,17 +489,19 @@ export function registerImportRoutes(app: FastifyInstance, ctx: AppContext): voi
         vehicles_matched: vehiclesMatched,
         vehicles_to_create: vehiclesToCreate,
         ros_to_archive: rosToArchive,
+        duplicate_vin_count: duplicateVinCount,
+        duplicate_phone_count: duplicatePhoneCount,
         cannedJobsToCreate: 0,
         inventoryItemsToCreate: 0,
         warnings,
         errors: [] as string[],
-        preview_rows: records.slice(0, 10),
+        preview_rows: annotatedPreviewRows,
       };
     });
 
     dryRunCache.set(dryRunId, {
       shopId: session.shopId,
-      sourceSystem: body.source_system,
+      sourceSystem: effectiveSourceSystem,
       records,
       createdAt: Date.now(),
     });
@@ -332,7 +515,7 @@ export function registerImportRoutes(app: FastifyInstance, ctx: AppContext): voi
 
     let records: NormalizedLegacyRecord[] = [];
     let sourceSystem: z.infer<typeof LegacySourceAdapterSystemSchema> =
-      body.source_system ?? 'CSV_JSON';
+      body.source_system && body.source_system !== 'AUTO' ? body.source_system : 'CSV_JSON';
 
     if (body.dry_run_id && dryRunCache.has(body.dry_run_id)) {
       const cached = dryRunCache.get(body.dry_run_id)!;
@@ -347,6 +530,9 @@ export function registerImportRoutes(app: FastifyInstance, ctx: AppContext): voi
         : Array.isArray(body.payload)
           ? (body.payload as Array<Record<string, unknown>>)
           : parseCsvText(body.csv_text ?? (typeof body.payload === 'string' ? body.payload : ''));
+      if ((!body.source_system || body.source_system === 'AUTO') && rawRows.length > 0) {
+        sourceSystem = detectCompetitorPreset(Object.keys(rawRows[0] ?? {}));
+      }
       records = normalizeImportRecords(rawRows).records;
     } else {
       throw new ApiError(

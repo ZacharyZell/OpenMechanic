@@ -89,15 +89,35 @@ export function registerPortalRoutes(app: FastifyInstance, ctx: AppContext): voi
         'SELECT * FROM line_items WHERE ro_id = $1 ORDER BY sort_order ASC',
         [ro.id],
       );
-      const insRes = await client.query(
-        'SELECT id FROM inspections WHERE ro_id = $1 ORDER BY created_at DESC LIMIT 1',
+      const insRes = await client.query<{
+        id: string;
+        measurements_jsonb: Record<string, unknown> | null;
+      }>(
+        'SELECT id, measurements_jsonb FROM inspections WHERE ro_id = $1 ORDER BY created_at DESC LIMIT 1',
         [ro.id],
       );
 
       let dviItems: Array<Record<string, unknown> & { media?: Array<Record<string, unknown>> }> =
         [];
+      let dtcRows: Array<{
+        id: string;
+        code: string;
+        system: 'POWERTRAIN' | 'BODY' | 'CHASSIS' | 'NETWORK';
+        severity: 'CRITICAL' | 'WARNING' | 'INFO';
+        status: 'ACTIVE' | 'PENDING' | 'HISTORY' | 'CLEARED';
+        description: string;
+        freeze_frame_note: string | null;
+        scan_tool_source: string | null;
+        linked_job_id: string | null;
+      }> = [];
+      let measurements: Record<string, unknown> | undefined;
+
       const ins = insRes.rows[0];
       if (ins) {
+        const rawMeas = ins.measurements_jsonb;
+        if (rawMeas && typeof rawMeas === 'object' && Object.keys(rawMeas).length > 0) {
+          measurements = rawMeas;
+        }
         const itemsRes = await client.query(
           'SELECT * FROM inspection_items WHERE inspection_id = $1 ORDER BY sort_order ASC',
           [ins.id],
@@ -108,6 +128,16 @@ export function registerPortalRoutes(app: FastifyInstance, ctx: AppContext): voi
            ORDER BY created_at ASC`,
           [ins.id],
         );
+        const dtcQueryRes = await client.query(
+          `SELECT id, code, system, severity, status, description,
+                  freeze_frame_note, scan_tool_source, linked_job_id
+           FROM inspection_dtcs
+           WHERE inspection_id = $1
+           ORDER BY created_at ASC`,
+          [ins.id],
+        );
+        dtcRows = dtcQueryRes.rows;
+
         const baseOrigin = ctx.config.appOrigin.replace(/\/+$/, '');
         dviItems = itemsRes.rows.map((item) => ({
           ...item,
@@ -169,6 +199,8 @@ export function registerPortalRoutes(app: FastifyInstance, ctx: AppContext): voi
           ...j,
           line_items: linesByJob.get(j.id as string) ?? [],
         })),
+        ...(measurements !== undefined ? { measurements } : {}),
+        ...(dtcRows.length > 0 ? { dtcs: dtcRows } : {}),
         expires_at: new Date(tokenRes.rows[0]!.expires_at).toISOString(),
       });
     });

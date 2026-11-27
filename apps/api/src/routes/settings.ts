@@ -1,3 +1,4 @@
+import { networkInterfaces } from 'node:os';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import {
@@ -220,6 +221,104 @@ export function registerSettingsRoutes(app: FastifyInstance, ctx: AppContext): v
       return loadSettingsSnapshot(client, session.shopId);
     });
     return reply.send(snapshot);
+  });
+
+  app.get('/v1/shop/network-info', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+
+    const shopMeta = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const res = await client.query<{ name: string; public_slug: string | null }>(
+        'SELECT name, public_slug FROM shops WHERE id = $1',
+        [session.shopId],
+      );
+      return res.rows[0];
+    });
+
+    const slug = shopMeta?.public_slug || 'genuine-motors';
+    const appOrigin = ctx.config.appOrigin.replace(/\/+$/, '');
+    let webPort = '3100';
+    let scheme = 'http:';
+    try {
+      const parsed = new URL(appOrigin);
+      scheme = parsed.protocol || 'http:';
+      webPort = parsed.port || (scheme === 'https:' ? '443' : '3100');
+    } catch {
+      // keep defaults
+    }
+
+    const lanEntries: Array<{
+      interface_name: string;
+      address: string;
+      origin: string;
+      bay_url: string;
+      counter_url: string;
+      booking_url: string | null;
+    }> = [];
+    const seenAddrs = new Set<string>();
+    const ifaces = networkInterfaces();
+    for (const [ifaceName, entries] of Object.entries(ifaces)) {
+      if (!entries) continue;
+      for (const info of entries) {
+        if (info.family === 'IPv4' && !info.internal && !seenAddrs.has(info.address)) {
+          seenAddrs.add(info.address);
+          const origin = `${scheme}//${info.address}${webPort && webPort !== '80' && webPort !== '443' ? `:${webPort}` : ''}`;
+          lanEntries.push({
+            interface_name: ifaceName,
+            address: info.address,
+            origin,
+            bay_url: `${origin}/bay`,
+            counter_url: `${origin}/counter`,
+            booking_url: slug ? `${origin}/book/${encodeURIComponent(slug)}` : null,
+          });
+        }
+      }
+    }
+
+    const lanUrls = lanEntries.map(({ interface_name, address, bay_url, counter_url, booking_url }) => ({
+      interface_name,
+      address,
+      bay_url,
+      counter_url,
+      booking_url,
+    }));
+
+    const primaryOrigin = lanEntries[0]?.origin ?? appOrigin;
+    const primaryUrls = {
+      bay_url: `${primaryOrigin}/bay`,
+      counter_url: `${primaryOrigin}/counter`,
+      booking_url: slug ? `${primaryOrigin}/book/${encodeURIComponent(slug)}` : null,
+    };
+
+    const hosts = [
+      ...lanEntries.map((e) => ({
+        label: `Shop Wi-Fi LAN (${e.address})`,
+        origin: e.origin,
+        bay_url: e.bay_url,
+        counter_url: e.counter_url,
+        booking_url: e.booking_url,
+      })),
+      {
+        label: 'Configured App Origin',
+        origin: appOrigin,
+        bay_url: `${appOrigin}/bay`,
+        counter_url: `${appOrigin}/counter`,
+        booking_url: slug ? `${appOrigin}/book/${encodeURIComponent(slug)}` : null,
+      },
+    ];
+
+    return reply.send({
+      shop_name: shopMeta?.name ?? 'OpenMechanic Shop',
+      public_slug: slug,
+      app_origin: appOrigin,
+      primary_origin: primaryOrigin,
+      lan_ips: Array.from(seenAddrs),
+      lan_urls: lanUrls,
+      primary_urls: primaryUrls,
+      bay_url: primaryUrls.bay_url,
+      counter_url: primaryUrls.counter_url,
+      booking_url: primaryUrls.booking_url,
+      hosts,
+    });
   });
 
   app.get('/v1/team', async (request, reply) => {

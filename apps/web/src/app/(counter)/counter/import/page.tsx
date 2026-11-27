@@ -1,15 +1,15 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   Archive,
   CheckCircle2,
   FileSpreadsheet,
   Search,
+  Sparkles,
   Upload,
 } from 'lucide-react';
-import type { LegacySourceSystem } from '@openmechanic/contracts';
 import {
   Badge,
   Button,
@@ -24,6 +24,8 @@ import {
   apiFetch,
   importApi,
   type ImportDryRunResult,
+  type ImportPresetInfo,
+  type ImportSourceSystem,
   type LegacyRoArchiveItem,
 } from '@/lib/api-client';
 
@@ -45,40 +47,70 @@ Nora Kim,4155550166,WBA8E9G50JNU00006,2018,BMW,330i,SM-7742,2026-02-02,Oil filte
 
 interface NormalizedDryRun {
   dryRunId: string;
+  detectedSourceSystem: string;
   customersMatched: number;
   customersToCreate: number;
   vehiclesMatched: number;
   vehiclesToCreate: number;
+  duplicateVinCount: number;
+  duplicatePhoneCount: number;
   rosToArchive: number;
   warnings: string[];
   errors: string[];
-  previewRows: Array<Record<string, unknown>>;
+  previewRows: Array<
+    Record<string, unknown> & { dedup_action?: 'CREATE' | 'MERGE' }
+  >;
 }
 
 function normalizeDryRun(raw: ImportDryRunResult & Record<string, unknown>): NormalizedDryRun {
   return {
     dryRunId: String(raw.dryRunId ?? raw.dry_run_id ?? ''),
+    detectedSourceSystem: String(
+      raw.detected_source_system ?? raw.source_system ?? 'CSV_JSON',
+    ),
     customersMatched: Number(raw.customersMatched ?? raw.customers_matched ?? 0),
     customersToCreate: Number(raw.customersToCreate ?? raw.customers_to_create ?? 0),
     vehiclesMatched: Number(raw.vehiclesMatched ?? raw.vehicles_matched ?? 0),
     vehiclesToCreate: Number(raw.vehiclesToCreate ?? raw.vehicles_to_create ?? 0),
+    duplicateVinCount: Number(
+      raw.duplicate_vin_count ?? raw.vehicles_matched ?? 0,
+    ),
+    duplicatePhoneCount: Number(
+      raw.duplicate_phone_count ?? raw.customers_matched ?? 0,
+    ),
     rosToArchive: Number(raw.rosToArchive ?? raw.ros_to_archive ?? 0),
     warnings: Array.isArray(raw.warnings) ? (raw.warnings as string[]) : [],
     errors: Array.isArray(raw.errors) ? (raw.errors as string[]) : [],
     previewRows: Array.isArray(raw.preview_rows)
-      ? (raw.preview_rows as Array<Record<string, unknown>>)
+      ? (raw.preview_rows as Array<
+          Record<string, unknown> & { dedup_action?: 'CREATE' | 'MERGE' }
+        >)
       : [],
   };
 }
 
 export default function LegacyImportPage() {
   const [activeTab, setActiveTab] = useState<ImportTab>('wizard');
-  const [sourceSystem, setSourceSystem] = useState<
-    LegacySourceSystem | 'CSV_JSON'
-  >('CSV_JSON');
+  const [presets, setPresets] = useState<ImportPresetInfo[]>([]);
+  const [sourceSystem, setSourceSystem] = useState<ImportSourceSystem>('AUTO');
   const [csvText, setCsvText] = useState('');
   const [roOffset, setRoOffset] = useState('10001');
   const [invoiceOffset, setInvoiceOffset] = useState('10001');
+
+  useEffect(() => {
+    let cancelled = false;
+    importApi
+      .listPresets()
+      .then((res) => {
+        if (!cancelled && Array.isArray(res.presets)) {
+          setPresets(res.presets);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -223,7 +255,133 @@ export default function LegacyImportPage() {
       )}
 
       {activeTab === 'wizard' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+        <div className="flex flex-col gap-4">
+          {/* Competitor Migration Presets (V1.5) */}
+          <Card
+            density="compact"
+            padding="md"
+            className="flex flex-col gap-3"
+            data-testid="z25-import-presets"
+          >
+            <CardHeader className="mb-0">
+              <div className="flex items-center gap-2">
+                <Sparkles
+                  className="h-4 w-4 text-[var(--accent-primary)]"
+                  aria-hidden="true"
+                />
+                <CardTitle>
+                  One-Click Competitor CSV Migration Presets
+                </CardTitle>
+              </div>
+              <Badge variant="pass" size="sm">
+                Auto-Detect Supported
+              </Badge>
+            </CardHeader>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+              {(presets.length > 0
+                ? presets
+                : ([
+                    {
+                      id: 'TEKMETRIC',
+                      label: 'Tekmetric',
+                      source_system: 'TEKMETRIC',
+                      description: 'Customer, vehicle, and RO export CSV.',
+                      expected_headers: ['customer_name', 'phone', 'vin', 'ro_number'],
+                      sample_csv: SAMPLE_CSVS.TEKMETRIC!,
+                    },
+                    {
+                      id: 'SHOPMONKEY',
+                      label: 'Shopmonkey',
+                      source_system: 'SHOPMONKEY',
+                      description: 'Invoice and customer export CSV.',
+                      expected_headers: ['customer', 'phone', 'vin', 'invoice_number'],
+                      sample_csv: SAMPLE_CSVS.SHOPMONKEY!,
+                    },
+                    {
+                      id: 'SHOP_WARE',
+                      label: 'Shop-Ware',
+                      source_system: 'SHOP_WARE',
+                      description: 'Customer/Vehicle/RO history CSV.',
+                      expected_headers: ['client_name', 'mobile_phone', 'vin_number', 'work_order_id'],
+                      sample_csv: SAMPLE_CSVS.CSV_JSON!,
+                    },
+                    {
+                      id: 'AUTOLEAP',
+                      label: 'AutoLeap',
+                      source_system: 'AUTOLEAP',
+                      description: 'Customer, vehicle, and invoice CSV.',
+                      expected_headers: ['customer_full_name', 'cell_phone', 'vehicle_vin', 'order_no'],
+                      sample_csv: SAMPLE_CSVS.CSV_JSON!,
+                    },
+                    {
+                      id: 'MITCHELL1',
+                      label: 'Mitchell 1 Manager SE',
+                      source_system: 'MITCHELL1',
+                      description: 'Manager SE customer & invoice export.',
+                      expected_headers: ['Full_Name', 'Mobile', 'VIN', 'Order_Number'],
+                      sample_csv: SAMPLE_CSVS.MITCHELL1!,
+                    },
+                    {
+                      id: 'RO_WRITER',
+                      label: 'R.O. Writer',
+                      source_system: 'RO_WRITER',
+                      description: 'Repair Order history CSV export.',
+                      expected_headers: ['Customer', 'Phone', 'VIN', 'RO_Number'],
+                      sample_csv: SAMPLE_CSVS.RO_WRITER!,
+                    },
+                  ] satisfies ImportPresetInfo[])
+              ).map((preset) => {
+                const selected = sourceSystem === preset.source_system;
+                return (
+                  <div
+                    key={preset.source_system}
+                    data-testid={`import-preset-card-${preset.source_system}`}
+                    className={[
+                      'rounded-lg border p-2.5 flex flex-col justify-between gap-2',
+                      selected
+                        ? 'border-2 border-[var(--accent-solid)] bg-[var(--bg-surface-alt)]'
+                        : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)]',
+                    ].join(' ')}
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span className="text-xs font-bold text-[var(--text-primary)] truncate">
+                          {preset.label}
+                        </span>
+                        <Badge variant={selected ? 'accent' : 'outline'} size="sm">
+                          {preset.source_system}
+                        </Badge>
+                      </div>
+                      <p className="text-[11px] text-[var(--text-secondary)] mt-0.5 line-clamp-2">
+                        {preset.description}
+                      </p>
+                      <div className="mono-code text-[10px] text-[var(--text-muted)] truncate mt-1">
+                        {preset.expected_headers.slice(0, 4).join(', ')}
+                      </div>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="compact"
+                      fullWidth
+                      onClick={() => {
+                        setSourceSystem(preset.source_system);
+                        setCsvText(preset.sample_csv);
+                        setDryRun(null);
+                        setCommitSummary(null);
+                      }}
+                      data-testid={`preset-load-sample-${preset.source_system}`}
+                    >
+                      Load Sample CSV
+                    </Button>
+                  </div>
+                );
+              })}
+            </div>
+          </Card>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
           <Card density="compact" padding="md" className="lg:col-span-7 flex flex-col gap-3">
             <CardHeader>
               <CardTitle>Step 1: Select Source &amp; Load CSV</CardTitle>
@@ -232,7 +390,14 @@ export default function LegacyImportPage() {
                 variant="secondary"
                 size="compact"
                 onClick={() => {
-                  setCsvText(SAMPLE_CSVS[sourceSystem] ?? SAMPLE_CSVS.CSV_JSON!);
+                  const presetMatch = presets.find(
+                    (p) => p.source_system === sourceSystem,
+                  );
+                  setCsvText(
+                    presetMatch?.sample_csv ??
+                      SAMPLE_CSVS[sourceSystem] ??
+                      SAMPLE_CSVS.CSV_JSON!,
+                  );
                   setDryRun(null);
                   setCommitSummary(null);
                 }}
@@ -250,15 +415,16 @@ export default function LegacyImportPage() {
                 label="Source System"
                 value={sourceSystem}
                 onChange={(e) =>
-                  setSourceSystem(
-                    e.target.value as LegacySourceSystem | 'CSV_JSON',
-                  )
+                  setSourceSystem(e.target.value as ImportSourceSystem)
                 }
                 data-testid="import-source-select"
                 options={[
+                  { value: 'AUTO', label: 'Auto-Detect Competitor CSV' },
                   { value: 'CSV_JSON', label: 'Universal CSV / JSON' },
                   { value: 'TEKMETRIC', label: 'Tekmetric Export' },
                   { value: 'SHOPMONKEY', label: 'Shopmonkey Export' },
+                  { value: 'SHOP_WARE', label: 'Shop-Ware Export' },
+                  { value: 'AUTOLEAP', label: 'AutoLeap Export' },
                   { value: 'RO_WRITER', label: 'R.O. Writer Export' },
                   { value: 'MITCHELL1', label: 'Mitchell 1 Manager SE' },
                 ]}
@@ -364,6 +530,20 @@ export default function LegacyImportPage() {
               </p>
             ) : (
               <div data-testid="dry-run-preview" className="flex flex-col gap-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <Badge
+                    variant="accent"
+                    size="sm"
+                    data-testid="dry-run-detected-source"
+                  >
+                    Detected Format: {dryRun.detectedSourceSystem}
+                  </Badge>
+                  <span className="text-[11px] text-[var(--text-muted)] tabular-nums">
+                    Dup VINs: {dryRun.duplicateVinCount} · Dup Phones:{' '}
+                    {dryRun.duplicatePhoneCount}
+                  </span>
+                </div>
+
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs tabular-nums">
                   <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2">
                     <div className="text-[11px] text-[var(--text-muted)]">
@@ -428,9 +608,38 @@ export default function LegacyImportPage() {
                 >
                   Commit Import ({dryRun.rosToArchive} ROs)
                 </Button>
+
+                {dryRun.previewRows.length > 0 && (
+                  <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2 flex flex-col gap-1.5">
+                    <div className="text-[11px] font-bold text-[var(--text-secondary)]">
+                      Row Deduplication Preview (CREATE vs MERGE)
+                    </div>
+                    {dryRun.previewRows.slice(0, 5).map((row, idx) => (
+                      <div
+                        key={idx}
+                        className="flex items-center justify-between gap-2 text-[11px] border-t border-[var(--border-subtle)] pt-1"
+                      >
+                        <span className="truncate text-[var(--text-primary)]">
+                          {String(
+                            row.customer_name ?? row.vin ?? `Row ${idx + 1}`,
+                          )}
+                        </span>
+                        <Badge
+                          variant={
+                            row.dedup_action === 'MERGE' ? 'monitor' : 'pass'
+                          }
+                          size="sm"
+                        >
+                          {row.dedup_action ?? 'CREATE'}
+                        </Badge>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
           </Card>
+        </div>
         </div>
       )}
 

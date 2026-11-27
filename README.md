@@ -2,7 +2,7 @@
 
 An all-in-one, self-hostable and cloud-ready open-source **Shop Management System (SMS)**, **Bay Digital Vehicle Inspection (DVI) PWA**, **Customer Approval & Payment Portal**, and **Parts Procurement & Core-Return Ledger** for independent automotive repair shops.
 
-> **Release V1.4 (`v0.4.0`) — Revenue, Retention & Shop-Floor Ops** — Builds on V1.3 (`v0.3.0`) Windows 10/11 & macOS desktop installers, Genuine Motors demo, BYO encrypted integrations, vendor catalog CSV import, VIN barcode scanning, and 2" × 1" thermal stickers with **Service Retention & Declined-Work Follow-Ups** (`/counter/followups`), **Public Online Service Booking** (`/book/:slug` + `/counter/schedule` request queue), **Live Bay Timeclock & Tech Efficiency** (`/counter/reports` + Bay DVI live timer), and **SHA-256 Verified Shop Backups & Dry-Run Restore** (`/counter/settings` Backups tab).
+> **Release V1.5 (`v0.5.0`) — Real-Shop Migration, Bay Diagnostics, Mobile QR & Zero-Setup Installers** — Adds 1-click **Competitor CSV Presets** (`Mitchell 1`, `Tekmetric`, `Shop-Ware`, `AutoLeap`, `Shopmonkey`, `RO Writer`) with VIN/phone deduplication (`/counter/import`), **DVI Tire/Brake/Battery Visual Health Matrix** & **OBD-II DTC Scan-Report Parser** (`[PBCU]xxxx` -> `[+ Add Diag Job]`) surfaced cleanly in Bay DVI & the Customer Portal, **Offline Mobile Bay & Booking QR Connect** (`/counter/settings`), plus pre-built **Docker GHCR Images** (`deploy/compose.ghcr.yaml`), **macOS `.dmg`** (`scripts/build-mac-dmg.sh`), and **Windows `.zip`** (`scripts/package-windows-bundle.sh`) release installers.
 
 ---
 
@@ -11,9 +11,9 @@ An all-in-one, self-hostable and cloud-ready open-source **Shop Management Syste
 Running any local or Docker setup initializes a realistic, multi-role demo environment for **Genuine Motors** (`68 Hamilton Dr, Suite H, Novato, CA 94949` · California BAR `ARD-00294812` / EPA `CAL000492811` · public booking link `/book/genuine-motors`) alongside an isolated second tenant (**Hudson Valley Motors**, `NY_82`) to verify `FORCE ROW LEVEL SECURITY` isolation:
 
 - **100+ Realistic Repair Orders** spanning `INTAKE`, `INSPECTION`, `AWAITING_AUTH`, `WAITING_PARTS`, `IN_BAY`, `QC_ROAD_TEST`, `READY_PICKUP`, `INVOICED`, and `CLOSED` workflow lanes (including a 50-line-item stress-tested RO).
-- **27-Point Safety & Electrical DVI** with bay tablet offline-first IndexedDB media outbox, live technician timeclock & flagged-vs-clocked efficiency pill, and voice-friendly checklist controls.
-- **Zero-Config Customer Magic-Link Portal & Public Booking** (`/approve/:token` for line-item approve/decline & digital signature; `/book/genuine-motors` for 7-day slot requests synced to `/counter/schedule`).
-- **Retention Follow-Ups, Financial Reports & Verified Backups** (`/counter/followups` declined-job & due-service pipeline with `sms:` / Twilio outreach, `/counter/reports` live tech efficiency & GP% analytics in `bigint` cents, and `/counter/settings` SHA-256 backup snapshots & dry-run restore).
+- **27-Point Safety & Electrical DVI + OBD-II DTCs** with tire tread/PSI/DOT, brake pad mm, and battery CCA health matrix, scan-report DTC parser (`P0420`, `P0171` -> 1-click diagnostic labor job), bay tablet offline-first IndexedDB media outbox, and live technician timeclock.
+- **Zero-Config Customer Magic-Link Portal & Public Booking** (`/approve/:token` with visual tire/brake/battery & DTC health card + line-item approve/decline & digital signature; `/book/genuine-motors` for 7-day slot requests synced to `/counter/schedule`).
+- **Competitor CSV Migration, Retention Follow-Ups, Reports & Verified Backups** (`/counter/import` auto-detecting Mitchell 1 / Tekmetric / Shop-Ware / AutoLeap / Shopmonkey / RO Writer, `/counter/followups` declined-job & due-service pipeline, `/counter/reports` live tech efficiency & GP% analytics in `bigint` cents, and `/counter/settings` Mobile Bay QR connect & SHA-256 backup snapshots).
 
 **Demo Credentials (`ENABLE_DEMO_LOGIN=true`):**
 - **Service Advisor (Counter):** `advisor@shopa.local` / `demo1234`
@@ -49,12 +49,14 @@ Running any local or Docker setup initializes a realistic, multi-role demo envir
 
 Prerequisites for native builds: **Node.js >= 22**, **pnpm >= 10** (`pnpm@12.23.0`), and **PostgreSQL 17** (or Docker Compose).
 
-| Platform | Install / Launch | Guide & Uninstall |
+| Platform | Install / Launch | Guide & Packaging |
 | --- | --- | --- |
-| **Windows 10/11** | `powershell -ExecutionPolicy Bypass -File scripts\install-windows-app.ps1` | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#2-windows-1011-native-app--scheduled-task) · [`uninstall-windows-app.ps1`](scripts/uninstall-windows-app.ps1) |
-| **macOS** | `pnpm install:mac-app` (creates `/Applications/OpenMechanic.app` + LaunchAgent) | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#3-macos-native-app--launchagent) · [`uninstall-mac-app.sh`](scripts/uninstall-mac-app.sh) |
-| **iOS / Android + Tailscale** | Install PWA over LAN Caddy HTTPS or `tailscale serve` | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#4-ios-ipados-android-pwa-public-booking--tailscale-setup) |
-| **Docker Compose** | `cp deploy/.env.example deploy/.env && docker compose -f deploy/compose.yaml up -d` | [`deploy/compose.yaml`](deploy/compose.yaml) · [`deploy/.env.example`](deploy/.env.example) |
+| **1-Click Release Downloads** | Download `OpenMechanic-macOS-installer.dmg` or `OpenMechanic-Windows-installer.zip` from [GitHub Releases](https://github.com/ZacharyZell/OpenMechanic/releases) | [Cross-Platform Guide](docs/CROSS-PLATFORM.md) · [`release.yml`](.github/workflows/release.yml) |
+| **Docker (Pre-Built GHCR)** | `cp deploy/.env.example deploy/.env && docker compose -f deploy/compose.ghcr.yaml up -d` | [`deploy/compose.ghcr.yaml`](deploy/compose.ghcr.yaml) · [`deploy/.env.example`](deploy/.env.example) |
+| **Docker (Build from Source)** | `cp deploy/.env.example deploy/.env && docker compose -f deploy/compose.yaml up -d` | [`deploy/compose.yaml`](deploy/compose.yaml) · [`apps/api/Dockerfile`](apps/api/Dockerfile) |
+| **Windows 10/11 (Local)** | `powershell -ExecutionPolicy Bypass -File scripts\install-windows-app.ps1` (or `Install-OpenMechanic.cmd` from ZIP) | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#2-windows-1011-native-app--scheduled-task) · [`package-windows-bundle.sh`](scripts/package-windows-bundle.sh) · [`uninstall-windows-app.ps1`](scripts/uninstall-windows-app.ps1) |
+| **macOS (Local)** | `pnpm install:mac-app` (or `Install OpenMechanic.command` from `.dmg`) | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#3-macos-native-app--launchagent) · [`build-mac-dmg.sh`](scripts/build-mac-dmg.sh) · [`uninstall-mac-app.sh`](scripts/uninstall-mac-app.sh) |
+| **iOS / Android + Mobile Bay QR** | Scan offline Bay / Booking QR in **Settings -> Mobile & Bay QR** over LAN Caddy HTTPS or `tailscale serve` | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#4-ios-ipados-android-pwa-mobile-bay-qr-public-booking--tailscale-setup) |
 
 ### Manual Local Development
 

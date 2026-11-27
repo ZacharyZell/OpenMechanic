@@ -1,0 +1,161 @@
+name: openmechanic
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-openmechanic}
+      POSTGRES_USER: ${POSTGRES_USER:-om_migrator}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me_migrator_pw}
+      OM_APP_PASSWORD: ${OM_APP_PASSWORD:-change_me_app_pw}
+      OM_PORTAL_PASSWORD: ${OM_PORTAL_PASSWORD:-change_me_portal_pw}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./postgres-init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-om_migrator} -d ${POSTGRES_DB:-openmechanic}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  valkey:
+    image: valkey:8-alpine
+    restart: unless-stopped
+    command: ["valkey-server", "--appendonly", "yes"]
+    volumes:
+      - valkey_data:/data
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  garage:
+    image: dxflrs/garage:v1.0.1
+    restart: unless-stopped
+    environment:
+      GARAGE_RPC_SECRET: ${GARAGE_RPC_SECRET:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}
+      GARAGE_ADMIN_TOKEN: ${GARAGE_ADMIN_TOKEN:-openmechanic_garage_admin_token}
+    volumes:
+      - ./garage.toml:/etc/garage.toml:ro
+      - garage_meta:/var/lib/garage/meta
+      - garage_data:/var/lib/garage/data
+    ports:
+      - "127.0.0.1:3900:3900"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3903/health || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+  garage-init:
+    image: alpine:3.21
+    depends_on:
+      garage:
+        condition: service_healthy
+    environment:
+      GARAGE_ADMIN_ENDPOINT: http://garage:3903
+      GARAGE_S3_ENDPOINT: http://garage:3900
+      GARAGE_ADMIN_TOKEN: ${GARAGE_ADMIN_TOKEN:-openmechanic_garage_admin_token}
+      S3_BUCKET: ${S3_BUCKET:-openmechanic-media}
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-GK000000000000000000000001}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-0000000000000000000000000000000000000000000000000000000000000001}
+      CORS_ALLOWED_ORIGIN: ${APP_ORIGIN:-https://localhost}
+    volumes:
+      - ./garage-init.sh:/usr/local/bin/garage-init.sh:ro
+    entrypoint: ["/bin/sh", "/usr/local/bin/garage-init.sh"]
+    restart: "no"
+
+  api:
+    image: ghcr.io/zacharyzell/openmechanic-api:${OPENMECHANIC_IMAGE_TAG:-latest}
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+      garage:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      PORT: 3001
+      HOST: 0.0.0.0
+      DATABASE_URL: postgresql://om_app:${OM_APP_PASSWORD:-change_me_app_pw}@postgres:5432/${POSTGRES_DB:-openmechanic}
+      PORTAL_DATABASE_URL: postgresql://om_portal:${OM_PORTAL_PASSWORD:-change_me_portal_pw}@postgres:5432/${POSTGRES_DB:-openmechanic}
+      MIGRATION_DATABASE_URL: postgresql://${POSTGRES_USER:-om_migrator}:${POSTGRES_PASSWORD:-change_me_migrator_pw}@postgres:5432/${POSTGRES_DB:-openmechanic}
+      VALKEY_URL: redis://valkey:6379
+      S3_ENDPOINT: http://garage:3900
+      S3_PUBLIC_ENDPOINT: ${APP_ORIGIN:-https://localhost}/s3
+      S3_REGION: garage
+      S3_BUCKET: ${S3_BUCKET:-openmechanic-media}
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-GK000000000000000000000001}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-0000000000000000000000000000000000000000000000000000000000000001}
+      ENCRYPTION_MASTER_KEY: ${ENCRYPTION_MASTER_KEY:?ENCRYPTION_MASTER_KEY must be set}
+      ENCRYPTION_KEYRING_JSON: ${ENCRYPTION_KEYRING_JSON:-}
+      SESSION_SECRET: ${SESSION_SECRET:?SESSION_SECRET must be set}
+      APP_ORIGIN: ${APP_ORIGIN:-https://localhost}
+      ENABLE_DEMO_LOGIN: ${ENABLE_DEMO_LOGIN:-false}
+      DEMO_PASSWORD: ${DEMO_PASSWORD:-demo1234}
+
+  worker:
+    image: ghcr.io/zacharyzell/openmechanic-worker:${OPENMECHANIC_IMAGE_TAG:-latest}
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+      garage:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://om_app:${OM_APP_PASSWORD:-change_me_app_pw}@postgres:5432/${POSTGRES_DB:-openmechanic}
+      VALKEY_URL: redis://valkey:6379
+      S3_ENDPOINT: http://garage:3900
+      S3_REGION: garage
+      S3_BUCKET: ${S3_BUCKET:-openmechanic-media}
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-GK000000000000000000000001}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-0000000000000000000000000000000000000000000000000000000000000001}
+      ENCRYPTION_MASTER_KEY: ${ENCRYPTION_MASTER_KEY:?ENCRYPTION_MASTER_KEY must be set}
+      ENCRYPTION_KEYRING_JSON: ${ENCRYPTION_KEYRING_JSON:-}
+
+  web:
+    image: ghcr.io/zacharyzell/openmechanic-web:${OPENMECHANIC_IMAGE_TAG:-latest}
+    restart: unless-stopped
+    depends_on:
+      - api
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      API_INTERNAL_URL: http://api:3001
+      INTERNAL_API_URL: http://api:3001
+      NEXT_PUBLIC_API_URL: ${APP_ORIGIN:-https://localhost}/api
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - web
+      - api
+      - garage
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      OPENMECHANIC_SITE_ADDRESS: ${OPENMECHANIC_SITE_ADDRESS:-:443}
+      CADDY_TLS_MODE: ${CADDY_TLS_MODE:-internal}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  pg_data:
+  valkey_data:
+  garage_meta:
+  garage_data:
+  caddy_data:
+  caddy_config:

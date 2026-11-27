@@ -332,6 +332,30 @@ Stage 2 builders (`contracts-finance-builder`, `db-rls-builder`, `api-domain-bui
   - `@qa-security-verifier` (#101) verified `pnpm build` (9/9, 14/14 routes), `@openmechanic/contracts` 9/9, `@openmechanic/finance` 17/17, `@openmechanic/db` 5/5, `@openmechanic/adapters` 8/8, and `pnpm --filter @openmechanic/e2e test:e2e` (5/5 files, 17/17 tests incl. `stage6-v14.spec.ts` 4/4, 0 `axe-core` `color-contrast` violations, 0 horizontal overflow across `1440px`/`720px`/`344px` in `daylight` & `underlift`).
   - **1:1 Screenshot Visual Audit:** Directly inspected all 12 V1.4 captures (`Z18-FOLLOWUPS`, `full-followups-{daylight,underlift}`, `Z19-PUBLIC-BOOKING`, `full-booking-{daylight,underlift}`, `Z20-TECH-EFFICIENCY`, `full-reports-v14-{daylight,underlift}`, `Z21-BACKUPS`, `full-backups-{daylight,underlift}`). Minor non-blocking UI polish noted: `"3 open opportunityies"` copy typo in `Z18-FOLLOWUPS` (`Follow-up` KPI subtext) and raw ISO timestamp in follow-up due badge. All views pass contrast, layout, and functional audit.
 
+---
+
+## Part X: V1.5 Real-Shop Migration, Bay Diagnostics, Mobile QR & Zero-Setup Installers (v0.5.0) Ship Audit
+
+### Final Verdict: `[V1.5 SHIP: APPROVED]` — All 12 Guardrails, Migration `0006` RLS, Portal DTO Redaction, Offline QR SVG, Container/Installer Packaging & 11 V1.5 Visual QA Captures Pass
+
+**Verified Implementation, Security & Packaging Evidence:**
+- **Contracts, Portal Projection & Migration `0006` (`packages/contracts/src/{adapters,portal,entities}.ts`, `packages/db/migrations/0006_dvi_measurements_and_dtcs.sql`):**
+  - `LegacySourceAdapterSystemSchema` adds `'SHOP_WARE'` and `'AUTOLEAP'`.
+  - `VehicleHealthMeasurementsSchema` & `DiagnosticTroubleCodeSchema` strictly validate Tire/Brake/Battery metrics and OBD-II DTC codes (`^[PBCU][0-9A-F]{4}$`), projected through `.strict()` `toPortalApprovalDTO` with zero internal cost, margin, or staff note leakage.
+  - `inspection_dtcs` enforces `ENABLE` + `FORCE ROW LEVEL SECURITY` with symmetric `USING`/`WITH CHECK` policies on `om_app`, `REVOKE ALL FROM om_portal`, and `(shop_id, inspection_id, code, status)` dedup indexing.
+- **API & Bay/Counter Workflows (`apps/api/src/routes/{import,dvi-media,portal,settings}.ts`):**
+  - `import.ts`: `detectCompetitorPreset` auto-detects `MITCHELL1`, `TEKMETRIC`, `SHOP_WARE`, `AUTOLEAP`, `SHOPMONKEY`, `RO_WRITER`, and `CSV_JSON`, reporting `duplicate_vin_count`, `duplicate_phone_count`, and per-row `CREATE`/`MERGE` actions.
+  - `dvi-media.ts`: Measurements patch, single/scan-report DTC parsing, and `POST /v1/inspections/:id/dtcs/:dtcId/create-job` lock rows (`FOR UPDATE`), reject `INVOICED`/`CLOSED`/`VOIDED` ROs (`422 RO_LOCKED`), resolve `DIAGNOSTIC_LABOR` & recalculate RO totals in `BigInt` cents via `@openmechanic/finance`, link `linked_job_id`, increment `version`, and write `audit_logs`.
+  - `settings.ts`: `GET /v1/shop/network-info` enumerates IPv4 LAN interfaces (`os.networkInterfaces()`) + `APP_ORIGIN` + `public_slug` for `/bay`, `/counter`, and `/book/:slug`.
+- **100% Offline QR & Zero-Binary Hygiene (`apps/web/src/components/ui/QrCodeSvg.tsx`, Dockerfiles, GHCR Compose, Release Workflow, DMG/ZIP Scripts):**
+  - `QrCodeSvg.tsx` uses pure offline TypeScript/SVG ISO/IEC 18004 encoding with zero `fetch()` or third-party QR URL calls.
+  - Multi-stage non-root `node:22-alpine` Dockerfiles (`apps/api`, `apps/web`, `apps/worker`), `deploy/compose.ghcr.yaml`, and `.github/workflows/release.yml` (`linux/amd64,linux/arm64` GHCR + `macos-latest` `.dmg` + `ubuntu-latest` `.zip`) are clean; `scripts/build-mac-dmg.sh` and `scripts/package-windows-bundle.sh` exclude `.env*`, `.data`, `.git`, and `node_modules`; zero `.dmg`/`.zip` archives exist in the repo (`NO_ARCHIVE_IN_REPO`); and secret-literal scan returned `NO_SECRET_LITERALS`.
+- **Directly Executed Suites & Visual QA:**
+  - `pnpm typecheck`: 9/9 workspace packages pass.
+  - Directly executed suites after final V1.5 edits (`#111`): `@openmechanic/contracts` 9/9, `@openmechanic/api` 21/21 (`api.test.ts` 4/4, `stage3.test.ts` 3/3, `v12.test.ts` 4/4, `v13.test.ts` 3/3, `v14.test.ts` 4/4, `v15.test.ts` 3/3), `@openmechanic/rls-tests` 15/15 (PG 17; EXPLAIN ANALYZE 0.036 ms Dispatch Board / 0.052 ms 50-line RO, 0 Seq Scan).
+  - `@qa-security-verifier` (#113) verified `pnpm build` (9/9, 15/15 routes), `@openmechanic/finance` 17/17, `@openmechanic/db` 5/5, `@openmechanic/adapters` 8/8, `@openmechanic/worker` 6/6, and `pnpm --filter @openmechanic/e2e test:e2e` (6/6 files, 21/21 tests incl. `stage7-v15.spec.ts` 4/4, resolving #110 Daylight contrast fix in `VehicleHealthVisualCard.tsx`, 0 `axe-core` `color-contrast` violations, 0 horizontal overflow across `1440px`/`720px`/`344px` in Daylight & Under-Lift).
+  - **1:1 Screenshot Visual Audit:** Directly inspected all 11 V1.5 captures (`Z22-DVI-MEASUREMENTS`, `Z23-DVI-DTCS`, `Z24-PORTAL-HEALTH-CARD`, `Z25-IMPORT-PRESETS`, `Z26-BAY-QR`, and `full-{dvi,import,portal}-v15-{daylight,underlift}`) — crisp contrast in both themes, `Diag Job Linked` and `Auto-Detect Supported` badges aligned cleanly, pure SVG QR matrices sharp, and zero internal cost leakage on Customer Portal.
+
 
 
 

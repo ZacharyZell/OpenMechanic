@@ -1,6 +1,19 @@
 # OpenMechanic Cross-Platform Setup, PWA & Shop Hardware Guide
 
-OpenMechanic runs identically across **Windows 10/11**, **macOS**, **iOS / iPadOS**, **Android**, and **Docker** using a unified Next.js 15 PWA (`apps/web` on `:3100`) and Fastify 5 API (`apps/api` on `:4100`).
+OpenMechanic runs identically across **Windows 10/11**, **macOS**, **iOS / iPadOS**, **Android**, and **Docker** (`ghcr.io` multi-arch images or source builds) using a unified Next.js 15 PWA (`apps/web` on `:3100` local / `:3000` Docker) and Fastify 5 API (`apps/api` on `:4100` local / `:3001` Docker).
+
+---
+
+## 0. 1-Click Release Downloads & Pre-Built Docker (`v0.5.0`)
+
+- **Pre-Built Docker Compose (`ghcr.io`):** Pull multi-arch (`linux/amd64`, `linux/arm64`) release images for `api`, `web`, and `worker` alongside PostgreSQL 17, Valkey 8, Garage S3, and Caddy 2 without compiling locally:
+  ```bash
+  cp deploy/.env.example deploy/.env
+  # Edit deploy/.env with strong secrets, then start:
+  docker compose -f deploy/compose.ghcr.yaml up -d
+  ```
+- **macOS 1-Click Installer (`.dmg`):** Download `OpenMechanic-macOS-installer.dmg` from [GitHub Releases](https://github.com/ZacharyZell/OpenMechanic/releases) (or build locally via `bash scripts/build-mac-dmg.sh`), mount it, and double-click **`Install OpenMechanic.command`**.
+- **Windows 10/11 1-Click Installer (`.zip`):** Download `OpenMechanic-Windows-installer.zip` from [GitHub Releases](https://github.com/ZacharyZell/OpenMechanic/releases) (or build via `bash scripts/package-windows-bundle.sh`), extract it, and double-click **`Install-OpenMechanic.cmd`** (see `WINDOWS-QUICKSTART.txt`).
 
 ---
 
@@ -88,9 +101,13 @@ pnpm uninstall:mac-app
 
 ---
 
-## 4. iOS / iPadOS, Android PWA, Public Booking & Tailscale Setup
+## 4. iOS / iPadOS, Android PWA, Mobile Bay QR, Public Booking & Tailscale Setup
 
 Bay tablets, phones, and customer mobile browsers require a **Secure Context (HTTPS)** for camera capture (`navigator.mediaDevices`), live barcode detection, and Service Worker offline caching. You can expose your shop server over HTTPS using either **Caddy LAN TLS** or **Tailscale**.
+
+### Mobile & Bay QR Connect (`/counter/settings` -> `Mobile & Bay QR`)
+- Open **Settings -> Mobile & Bay QR** on the counter desktop to display **100% offline-rendered SVG QR codes** (`QrCodeSvg`) for **Bay DVI Mode** (`/bay`), **Counter** (`/counter`), and **Public Booking** (`/book/<slug>`).
+- Switch between detected LAN IPv4 addresses (`os.networkInterfaces()`) and `APP_ORIGIN` (Caddy / Tailscale hostname), or tap **[Copy URL]** to share directly with bay tablets and phones.
 
 ### Public Online Booking (`/book/[slug]`)
 - Every shop has a dedicated, zero-PII public booking page (e.g. `https://<your-shop-host>/book/genuine-motors` or `http://localhost:3100/book/genuine-motors` locally), powered by the scoped `resolve_public_booking_shop` database RPC so customer records remain completely isolated.
@@ -144,3 +161,15 @@ In Docker deployments, **Caddy 2** automatically provisions LAN TLS (`tls intern
 
 - **Owner / Manager RBAC:** Open **Settings -> Backups** (`/counter/settings`) to create, verify (`SHA-256`), download (`JSON_BUNDLE`), or dry-run restore shop snapshots (`canned_jobs`, `vendors`, `vendor_catalog_items`, `customers`, `vehicles`).
 - **Secret-Free Portability:** Backup bundles deliberately exclude user password hashes, integration secrets, and immutable ledger tables (`audit_logs`, `invoices`, `payments`, `authorization_events`), making them safe to move between **Windows** (`.data\media\backups\<shopId>\`), **macOS** (`.data/media/backups/<shopId>/`), and **Docker** deployments.
+
+---
+
+## 7. Competitor Shop Migration & Bay Diagnostics (`v0.5.0`)
+
+### Competitor CSV Migration Presets (`/counter/import`)
+- Open **Legacy Import** (`/counter/import`) to migrate existing shop data from **Mitchell 1**, **Tekmetric**, **Shop-Ware**, **AutoLeap**, **Shopmonkey**, **RO Writer**, or generic **CSV/JSON** exports.
+- Header auto-detection (`detectCompetitorPreset`) maps vendor column synonyms automatically, provides per-preset **[Load Sample CSV]** templates, and computes **VIN & phone deduplication** (`CREATE` vs. `MERGE`) in dry-run before committing.
+
+### Bay DVI Measurements Matrix & OBD-II DTC Parser (`/bay` & `/approve/:token`)
+- **Tire / Brake / Battery Matrix:** Technicians enter FL/FR/RL/RR tire tread (`32nds`), PSI, and DOT codes, brake pad measurements (`mm`), and battery CCA/voltage/health (`GOOD`, `MARGINAL`, `REPLACE`), which render visually in both Bay DVI and the Customer Approval Portal (`VehicleHealthVisualCard` — zero internal costs or staff notes).
+- **OBD-II Scan-Report DTC Parser:** Paste raw Bluetooth/tablet OBD-II scan text (e.g., `P0420`, `P0171`, `C0035`, `U0100`) or enter codes manually; OpenMechanic parses `[PBCU]xxxx` codes into `POWERTRAIN` / `BODY` / `CHASSIS` / `NETWORK` severity badges and lets advisors click **[+ Add Diag Job]** to create a linked diagnostic labor line item on the RO.

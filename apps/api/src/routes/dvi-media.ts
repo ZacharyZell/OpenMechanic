@@ -2,14 +2,103 @@ import { createHash } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import {
+  DtcSeveritySchema,
+  DtcStatusSchema,
+  DtcSystemSchema,
   MediaTypeSchema,
   SparseInspectionItemPatchSchema,
+  VehicleHealthMeasurementsSchema,
   mergeSparseInspectionItem,
   type InspectionItemSyncState,
+  type VehicleHealthMeasurements,
 } from '@openmechanic/contracts';
 import { assertTransitionRepairOrder } from '@openmechanic/finance';
 import { appendAuditLog, ApiError, extractSession, requireAuth } from '../auth.js';
 import { runTenantTx, type AppContext } from '../db.js';
+import {
+  computeRoFinancialSummary,
+  loadCustomerAndVehiclePricing,
+  loadShopPricingContext,
+  resolveNewLineItemFinancials,
+  type DbLineItemRow,
+} from '../financial-service.js';
+
+const SAE_J2012_GENERIC_DTCS: Record<string, { description: string; severity?: 'CRITICAL' | 'WARNING' | 'INFO' }> = {
+  P0101: { description: 'Mass or Volume Air Flow Sensor "A" Circuit Range/Performance', severity: 'WARNING' },
+  P0113: { description: 'Intake Air Temperature Sensor 1 Circuit High', severity: 'WARNING' },
+  P0128: { description: 'Coolant Thermostat (Coolant Temperature Below Thermostat Regulating Temperature)', severity: 'WARNING' },
+  P0133: { description: 'O2 Sensor Circuit Slow Response (Bank 1 Sensor 1)', severity: 'WARNING' },
+  P0171: { description: 'System Too Lean (Bank 1)', severity: 'CRITICAL' },
+  P0172: { description: 'System Too Rich (Bank 1)', severity: 'WARNING' },
+  P0174: { description: 'System Too Lean (Bank 2)', severity: 'CRITICAL' },
+  P0300: { description: 'Random/Multiple Cylinder Misfire Detected', severity: 'CRITICAL' },
+  P0301: { description: 'Cylinder 1 Misfire Detected', severity: 'CRITICAL' },
+  P0302: { description: 'Cylinder 2 Misfire Detected', severity: 'CRITICAL' },
+  P0303: { description: 'Cylinder 3 Misfire Detected', severity: 'CRITICAL' },
+  P0304: { description: 'Cylinder 4 Misfire Detected', severity: 'CRITICAL' },
+  P0305: { description: 'Cylinder 5 Misfire Detected', severity: 'CRITICAL' },
+  P0306: { description: 'Cylinder 6 Misfire Detected', severity: 'CRITICAL' },
+  P0340: { description: 'Camshaft Position Sensor "A" Circuit (Bank 1)', severity: 'CRITICAL' },
+  P0401: { description: 'Exhaust Gas Recirculation "A" Flow Insufficient Detected', severity: 'WARNING' },
+  P0420: { description: 'Catalyst System Efficiency Below Threshold (Bank 1)', severity: 'WARNING' },
+  P0430: { description: 'Catalyst System Efficiency Below Threshold (Bank 2)', severity: 'WARNING' },
+  P0442: { description: 'Evaporative Emission System Leak Detected (Small Leak)', severity: 'INFO' },
+  P0455: { description: 'Evaporative Emission System Leak Detected (Gross Leak/No Flow)', severity: 'WARNING' },
+  P0456: { description: 'Evaporative Emission System Leak Detected (Very Small Leak)', severity: 'INFO' },
+  P0507: { description: 'Idle Air Control System RPM Higher Than Expected', severity: 'WARNING' },
+  P0700: { description: 'Transmission Control System (MIL Request)', severity: 'CRITICAL' },
+  C0035: { description: 'Left Front Wheel Speed Sensor Circuit', severity: 'CRITICAL' },
+  C0040: { description: 'Right Front Wheel Speed Sensor Circuit', severity: 'CRITICAL' },
+  B1000: { description: 'Body Control Module (BCM) Internal Diagnostic Condition', severity: 'WARNING' },
+  U0100: { description: 'Lost Communication With ECM/PCM "A"', severity: 'CRITICAL' },
+  U0121: { description: 'Lost Communication With Anti-Lock Brake System (ABS) Control Module', severity: 'CRITICAL' },
+};
+
+function inferDtcSystem(code: string): z.infer<typeof DtcSystemSchema> {
+  const prefix = code.trim().toUpperCase()[0];
+  if (prefix === 'B') return 'BODY';
+  if (prefix === 'C') return 'CHASSIS';
+  if (prefix === 'U') return 'NETWORK';
+  return 'POWERTRAIN';
+}
+
+function describeGenericDtc(code: string): {
+  description: string;
+  severity: z.infer<typeof DtcSeveritySchema>;
+  system: z.infer<typeof DtcSystemSchema>;
+} {
+  const upper = code.trim().toUpperCase();
+  const hit = SAE_J2012_GENERIC_DTCS[upper];
+  const system = inferDtcSystem(upper);
+  if (hit) {
+    return {
+      description: hit.description,
+      severity: hit.severity ?? 'WARNING',
+      system,
+    };
+  }
+  return {
+    description: `SAE J2012 Generic ${system.charAt(0) + system.slice(1).toLowerCase()} Trouble Code ${upper}`,
+    severity: 'WARNING',
+    system,
+  };
+}
+
+const AddDtcsBodySchema = z.object({
+  code: z
+    .string()
+    .trim()
+    .toUpperCase()
+    .regex(/^[PBCU][0-9A-F]{4}$/i)
+    .optional(),
+  scan_text: z.string().trim().optional(),
+  system: DtcSystemSchema.optional(),
+  severity: DtcSeveritySchema.optional(),
+  status: DtcStatusSchema.optional().default('ACTIVE'),
+  description: z.string().trim().min(1).optional(),
+  freeze_frame_note: z.string().trim().nullable().optional(),
+  scan_tool_source: z.string().trim().nullable().optional(),
+});
 
 const CreateInspectionBodySchema = z.object({
   template_name: z.string().trim().min(1).optional().default('Standard 27-Point Safety DVI'),
@@ -74,9 +163,17 @@ export function registerDviMediaRoutes(app: FastifyInstance, ctx: AppContext): v
         'SELECT * FROM inspection_media WHERE inspection_id = $1 ORDER BY created_at ASC',
         [inspection.id],
       );
+      const dtcsRes = await client.query(
+        'SELECT * FROM inspection_dtcs WHERE inspection_id = $1 ORDER BY created_at ASC',
+        [inspection.id],
+      );
+      const measurements =
+        (inspection.measurements_jsonb as Record<string, unknown> | null) ?? {};
       return {
         inspection: {
           ...inspection,
+          measurements,
+          dtcs: dtcsRes.rows,
           items: itemsRes.rows,
           media: mediaRes.rows.map((m) => ({
             ...m,
@@ -84,6 +181,8 @@ export function registerDviMediaRoutes(app: FastifyInstance, ctx: AppContext): v
             url: `/v1/media/${m.id}/blob`,
           })),
         },
+        measurements,
+        dtcs: dtcsRes.rows,
         items: itemsRes.rows,
         media: mediaRes.rows.map((m) => ({
           ...m,
@@ -158,6 +257,12 @@ export function registerDviMediaRoutes(app: FastifyInstance, ctx: AppContext): v
         'SELECT * FROM inspection_media WHERE inspection_id = $1 ORDER BY created_at ASC',
         [inspection.id],
       );
+      const dtcsRes = await client.query(
+        'SELECT * FROM inspection_dtcs WHERE inspection_id = $1 ORDER BY created_at ASC',
+        [inspection.id],
+      );
+      const measurements =
+        (inspection.measurements_jsonb as Record<string, unknown> | null) ?? {};
 
       const mappedMedia = mediaRes.rows.map((m) => ({
         ...m,
@@ -168,9 +273,13 @@ export function registerDviMediaRoutes(app: FastifyInstance, ctx: AppContext): v
       return {
         inspection: {
           ...inspection,
+          measurements,
+          dtcs: dtcsRes.rows,
           items: itemsRes.rows,
           media: mappedMedia,
         },
+        measurements,
+        dtcs: dtcsRes.rows,
         items: itemsRes.rows,
         media: mappedMedia,
       };
@@ -328,6 +437,439 @@ export function registerDviMediaRoutes(app: FastifyInstance, ctx: AppContext): v
     });
 
     return reply.send({ inspection: result });
+  });
+
+  app.patch('/v1/inspections/:id/measurements', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+    const { id } = request.params as { id: string };
+    const patch = VehicleHealthMeasurementsSchema.parse(request.body ?? {});
+
+    const out = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const insRes = await client.query('SELECT * FROM inspections WHERE id = $1 FOR UPDATE', [
+        id,
+      ]);
+      const ins = insRes.rows[0];
+      if (!ins) throw new ApiError(404, 'INSPECTION_NOT_FOUND', 'Inspection not found');
+
+      const existing =
+        (ins.measurements_jsonb as VehicleHealthMeasurements | null) ?? {};
+
+      const merged: VehicleHealthMeasurements = VehicleHealthMeasurementsSchema.parse({
+        ...(existing.tires || patch.tires
+          ? {
+              tires: {
+                ...(existing.tires ?? {}),
+                ...(patch.tires ?? {}),
+              },
+            }
+          : {}),
+        ...(existing.brakes || patch.brakes
+          ? {
+              brakes: {
+                ...(existing.brakes ?? {}),
+                ...(patch.brakes ?? {}),
+              },
+            }
+          : {}),
+        ...(existing.battery || patch.battery
+          ? {
+              battery: {
+                ...(existing.battery ?? {}),
+                ...(patch.battery ?? {}),
+              },
+            }
+          : {}),
+      });
+
+      const updRes = await client.query(
+        `UPDATE inspections
+         SET measurements_jsonb = $1::jsonb,
+             version = version + 1,
+             updated_at = now()
+         WHERE id = $2
+         RETURNING *`,
+        [JSON.stringify(merged), id],
+      );
+
+      await appendAuditLog(client, {
+        shopId: session.shopId,
+        actorUserId: session.userId,
+        actorRole: session.roleCode,
+        entityType: 'inspection',
+        entityId: id,
+        action: 'UPDATE_DVI_MEASUREMENTS',
+        before: existing,
+        after: merged,
+        ipAddress: request.ip,
+      });
+
+      return {
+        inspection: updRes.rows[0]!,
+        measurements: merged,
+        ro_id: ins.ro_id as string,
+      };
+    });
+
+    ctx.events.publish(session.shopId, 'dvi.updated', {
+      roId: out.ro_id,
+      inspectionId: id,
+    });
+
+    return reply.send({
+      inspection: out.inspection,
+      measurements: out.measurements,
+    });
+  });
+
+  app.post('/v1/inspections/:id/dtcs', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+    const { id } = request.params as { id: string };
+    const body = AddDtcsBodySchema.parse(request.body ?? {});
+
+    const candidates: Array<{
+      code: string;
+      system: z.infer<typeof DtcSystemSchema>;
+      severity: z.infer<typeof DtcSeveritySchema>;
+      status: z.infer<typeof DtcStatusSchema>;
+      description: string;
+      freeze_frame_note: string | null;
+      scan_tool_source: string | null;
+    }> = [];
+
+    if (body.code) {
+      const generic = describeGenericDtc(body.code);
+      candidates.push({
+        code: body.code.toUpperCase(),
+        system: body.system ?? generic.system,
+        severity: body.severity ?? generic.severity,
+        status: body.status,
+        description: body.description ?? generic.description,
+        freeze_frame_note: body.freeze_frame_note ?? null,
+        scan_tool_source: body.scan_tool_source ?? 'Manual Entry',
+      });
+    } else if (body.scan_text) {
+      const matches = body.scan_text.match(/[PBCU][0-9A-F]{4}/gi) ?? [];
+      const uniqueCodes = Array.from(new Set(matches.map((m) => m.toUpperCase())));
+      if (uniqueCodes.length === 0) {
+        throw new ApiError(
+          400,
+          'NO_DTC_CODES_FOUND',
+          'No valid OBD-II codes (P/B/C/U + 4 hex chars) found in scan_text',
+        );
+      }
+      for (const code of uniqueCodes) {
+        const generic = describeGenericDtc(code);
+        candidates.push({
+          code,
+          system: generic.system,
+          severity: body.severity ?? generic.severity,
+          status: body.status,
+          description: generic.description,
+          freeze_frame_note: body.freeze_frame_note ?? null,
+          scan_tool_source: body.scan_tool_source ?? 'Scan Tool Paste',
+        });
+      }
+    } else {
+      throw new ApiError(400, 'DTC_INPUT_REQUIRED', 'Provide either code or scan_text');
+    }
+
+    const out = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const insRes = await client.query<{ id: string; ro_id: string; vehicle_id: string }>(
+        'SELECT id, ro_id, vehicle_id FROM inspections WHERE id = $1 FOR UPDATE',
+        [id],
+      );
+      const ins = insRes.rows[0];
+      if (!ins) throw new ApiError(404, 'INSPECTION_NOT_FOUND', 'Inspection not found');
+
+      const upserted: Array<Record<string, unknown>> = [];
+      for (const item of candidates) {
+        const res = await client.query(
+          `INSERT INTO inspection_dtcs (
+             shop_id, inspection_id, ro_id, vehicle_id, code, system,
+             severity, status, description, freeze_frame_note, scan_tool_source
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+           ON CONFLICT (shop_id, inspection_id, code, status) DO UPDATE SET
+             severity = EXCLUDED.severity,
+             description = EXCLUDED.description,
+             freeze_frame_note = COALESCE(EXCLUDED.freeze_frame_note, inspection_dtcs.freeze_frame_note),
+             scan_tool_source = COALESCE(EXCLUDED.scan_tool_source, inspection_dtcs.scan_tool_source),
+             updated_at = now()
+           RETURNING *`,
+          [
+            session.shopId,
+            ins.id,
+            ins.ro_id,
+            ins.vehicle_id,
+            item.code,
+            item.system,
+            item.severity,
+            item.status,
+            item.description,
+            item.freeze_frame_note,
+            item.scan_tool_source,
+          ],
+        );
+        upserted.push(res.rows[0]!);
+      }
+
+      const allRes = await client.query(
+        'SELECT * FROM inspection_dtcs WHERE inspection_id = $1 ORDER BY created_at ASC',
+        [id],
+      );
+
+      await appendAuditLog(client, {
+        shopId: session.shopId,
+        actorUserId: session.userId,
+        actorRole: session.roleCode,
+        entityType: 'inspection',
+        entityId: id,
+        action: 'ADD_INSPECTION_DTCS',
+        after: { codes: candidates.map((c) => c.code), count: upserted.length },
+        ipAddress: request.ip,
+      });
+
+      return {
+        ro_id: ins.ro_id,
+        added_count: upserted.length,
+        inserted_count: upserted.length,
+        added: upserted,
+        dtcs: allRes.rows,
+      };
+    });
+
+    ctx.events.publish(session.shopId, 'dvi.updated', {
+      roId: out.ro_id,
+      inspectionId: id,
+    });
+
+    return reply.code(201).send(out);
+  });
+
+  app.delete('/v1/inspections/:id/dtcs/:dtcId', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+    const { id, dtcId } = request.params as { id: string; dtcId: string };
+
+    const roId = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const del = await client.query<{ id: string; ro_id: string; code: string }>(
+        'DELETE FROM inspection_dtcs WHERE id = $1 AND inspection_id = $2 RETURNING id, ro_id, code',
+        [dtcId, id],
+      );
+      if (!del.rows[0]) {
+        throw new ApiError(404, 'DTC_NOT_FOUND', 'Inspection DTC not found');
+      }
+
+      await appendAuditLog(client, {
+        shopId: session.shopId,
+        actorUserId: session.userId,
+        actorRole: session.roleCode,
+        entityType: 'inspection_dtc',
+        entityId: dtcId,
+        action: 'DELETE_INSPECTION_DTC',
+        before: { code: del.rows[0].code },
+        ipAddress: request.ip,
+      });
+
+      return del.rows[0].ro_id;
+    });
+
+    ctx.events.publish(session.shopId, 'dvi.updated', { roId, inspectionId: id });
+    return reply.send({ ok: true, id: dtcId });
+  });
+
+  app.post('/v1/inspections/:id/dtcs/:dtcId/create-job', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+    const { id, dtcId } = request.params as { id: string; dtcId: string };
+    const body = (request.body ?? {}) as { billed_hours?: number; title?: string };
+    const billedHours =
+      typeof body.billed_hours === 'number' && Number.isFinite(body.billed_hours) && body.billed_hours > 0
+        ? body.billed_hours
+        : 1.0;
+
+    const out = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const dtcRes = await client.query(
+        'SELECT * FROM inspection_dtcs WHERE id = $1 AND inspection_id = $2 FOR UPDATE',
+        [dtcId, id],
+      );
+      const dtc = dtcRes.rows[0];
+      if (!dtc) {
+        throw new ApiError(404, 'DTC_NOT_FOUND', 'Inspection DTC not found');
+      }
+
+      const roRes = await client.query(
+        'SELECT * FROM repair_orders WHERE id = $1 FOR UPDATE',
+        [dtc.ro_id],
+      );
+      const ro = roRes.rows[0];
+      if (!ro) {
+        throw new ApiError(404, 'RO_NOT_FOUND', 'Repair order not found');
+      }
+
+      const pricingCtx = await loadShopPricingContext(client, session.shopId);
+      const custVehPricing = await loadCustomerAndVehiclePricing(
+        client,
+        ro.customer_id as string,
+        ro.vehicle_id as string,
+      );
+
+      if (dtc.linked_job_id) {
+        const existingJobRes = await client.query('SELECT * FROM jobs WHERE id = $1', [
+          dtc.linked_job_id,
+        ]);
+        if (existingJobRes.rows[0]) {
+          const allLines = await client.query<DbLineItemRow>(
+            'SELECT * FROM line_items WHERE ro_id = $1 ORDER BY sort_order ASC',
+            [ro.id],
+          );
+          const financialSummary = computeRoFinancialSummary({
+            lines: allLines.rows,
+            pricingCtx,
+            customerTaxExempt: custVehPricing.customerTaxExempt,
+            taxExemptCertNo: custVehPricing.taxExemptCertNo,
+            authorizedCeilingCents: 0n,
+            hasActiveAuthorizedRevision: false,
+          });
+          return {
+            dtc,
+            job: existingJobRes.rows[0],
+            financial_summary: financialSummary,
+            already_linked: true,
+          };
+        }
+      }
+
+      if (ro.lane_status === 'INVOICED' || ro.lane_status === 'CLOSED' || ro.lane_status === 'VOIDED') {
+        throw new ApiError(
+          422,
+          'RO_LOCKED',
+          `Cannot add diagnostic job to ${ro.lane_status} repair order`,
+        );
+      }
+
+      const maxJobSort = await client.query<{ max_sort: number | null }>(
+        'SELECT MAX(sort_order) AS max_sort FROM jobs WHERE ro_id = $1',
+        [ro.id],
+      );
+      const nextJobSort = (maxJobSort.rows[0]?.max_sort ?? 0) + 1;
+
+      const jobTitle = body.title?.trim() || `DTC ${dtc.code} Diagnostic Testing`;
+      const customerDesc = `${dtc.description}${dtc.freeze_frame_note ? ` — ${dtc.freeze_frame_note}` : ''}`;
+
+      const jobIns = await client.query(
+        `INSERT INTO jobs (
+           shop_id, ro_id, option_tier, title, customer_description,
+           tech_user_id, approval_status, work_status, sort_order
+         ) VALUES ($1, $2, 'SINGLE', $3, $4, $5, 'PENDING', 'NOT_STARTED', $6)
+         RETURNING *`,
+        [
+          session.shopId,
+          ro.id,
+          jobTitle,
+          customerDesc,
+          ro.lead_tech_user_id ?? session.userId,
+          nextJobSort,
+        ],
+      );
+      const job = jobIns.rows[0]!;
+
+      const resolved = resolveNewLineItemFinancials({
+        lineType: 'DIAGNOSTIC_LABOR',
+        qty: 1,
+        billedHours: billedHours.toFixed(2),
+        unitCostCents: 0,
+        pricingCtx,
+        customerLaborMatrix: custVehPricing.customerLaborMatrix,
+        customerPartsMatrix: custVehPricing.customerPartsMatrix,
+        vehicleOverrideRateCents: custVehPricing.vehicleOverrideRateCents,
+      });
+
+      const maxLineSort = await client.query<{ max_sort: number | null }>(
+        'SELECT MAX(sort_order) AS max_sort FROM line_items WHERE ro_id = $1',
+        [ro.id],
+      );
+      const nextLineSort = (maxLineSort.rows[0]?.max_sort ?? 0) + 1;
+
+      await client.query(
+        `INSERT INTO line_items (
+           shop_id, ro_id, job_id, line_type, part_condition, description,
+           qty, billed_hours, flagged_hours, unit_cost_cents, unit_price_cents,
+           core_cost_cents, core_price_cents, discount_cents, line_subtotal_cents,
+           is_taxable, tax_category, labor_rate_cents, matrix_tier_label,
+           tech_user_id, is_locked_by_auth, sort_order
+         ) VALUES (
+           $1, $2, $3, 'DIAGNOSTIC_LABOR', 'NONE', $4,
+           '1.0000', $5, '0.00', '0', $6,
+           '0', '0', '0', $7,
+           $8, $9, $10, $11,
+           $12, false, $13
+         )`,
+        [
+          session.shopId,
+          ro.id,
+          job.id,
+          `${dtc.code} Scan & Pinpoint Diagnostic Labor`,
+          billedHours.toFixed(2),
+          resolved.unitPriceCents.toString(),
+          resolved.lineSubtotalCents.toString(),
+          resolved.isTaxable,
+          resolved.taxCategory,
+          resolved.laborRateCents.toString(),
+          resolved.matrixTierLabel,
+          ro.lead_tech_user_id ?? null,
+          nextLineSort,
+        ],
+      );
+
+      const dtcUpd = await client.query(
+        `UPDATE inspection_dtcs SET linked_job_id = $1, updated_at = now() WHERE id = $2 RETURNING *`,
+        [job.id, dtcId],
+      );
+      await client.query(
+        'UPDATE repair_orders SET version = version + 1, updated_at = now() WHERE id = $1',
+        [ro.id],
+      );
+
+      const allLines = await client.query<DbLineItemRow>(
+        'SELECT * FROM line_items WHERE ro_id = $1 ORDER BY sort_order ASC',
+        [ro.id],
+      );
+      const financialSummary = computeRoFinancialSummary({
+        lines: allLines.rows,
+        pricingCtx,
+        customerTaxExempt: custVehPricing.customerTaxExempt,
+        taxExemptCertNo: custVehPricing.taxExemptCertNo,
+        authorizedCeilingCents: 0n,
+        hasActiveAuthorizedRevision: false,
+      });
+
+      await appendAuditLog(client, {
+        shopId: session.shopId,
+        actorUserId: session.userId,
+        actorRole: session.roleCode,
+        entityType: 'inspection_dtc',
+        entityId: dtcId,
+        action: 'CREATE_JOB_FROM_DTC',
+        after: { code: dtc.code, job_id: job.id, ro_id: ro.id },
+        ipAddress: request.ip,
+      });
+
+      return {
+        dtc: dtcUpd.rows[0]!,
+        job,
+        ro_totals: financialSummary,
+        financial_summary: financialSummary,
+        already_linked: false,
+      };
+    });
+
+    if (!out.already_linked) {
+      ctx.events.publish(session.shopId, 'ro.updated', { roId: out.job.ro_id });
+      ctx.events.publish(session.shopId, 'dvi.updated', {
+        roId: out.job.ro_id,
+        inspectionId: id,
+      });
+    }
+
+    return reply.code(out.already_linked ? 200 : 201).send(out);
   });
 
   app.post('/v1/media/multipart/init', async (request, reply) => {

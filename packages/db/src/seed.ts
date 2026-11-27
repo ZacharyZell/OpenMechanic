@@ -1278,6 +1278,61 @@ export async function seedGenuineMotorsDemoExtras(pool: Pool, seed: SeedResult):
       );
     }
 
+    // -------------------------------------------------------------------------
+    // V1.5 Demo Extras: RO #1001 DVI Tire/Brake/Battery Measurements & 2 DTCs
+    // -------------------------------------------------------------------------
+    const ro1001InspRes = await client.query<{ id: string }>(
+      `SELECT id FROM inspections WHERE shop_id = $1 AND ro_id = $2 ORDER BY created_at ASC LIMIT 1`,
+      [seed.shopAId, seed.fiftyLineRoId],
+    );
+    const ro1001InspectionId = ro1001InspRes.rows[0]?.id;
+    if (ro1001InspectionId) {
+      const measurementsPayload = {
+        tires: {
+          fl: { tread_32nds: 7, pressure_psi: 35, dot_code: '3823' },
+          fr: { tread_32nds: 7, pressure_psi: 35, dot_code: '3823' },
+          rl: { tread_32nds: 4, pressure_psi: 33, dot_code: '1922' },
+          rr: { tread_32nds: 3, pressure_psi: 31, dot_code: '1922' },
+        },
+        brakes: {
+          fl_mm: 8,
+          fr_mm: 8,
+          rl_mm: 3,
+          rr_mm: 3,
+        },
+        battery: {
+          measured_cca: 610,
+          rated_cca: 650,
+          voltage: 12.5,
+          health_status: 'GOOD',
+        },
+      };
+
+      await client.query(
+        `UPDATE inspections
+         SET measurements_jsonb = $1::jsonb
+         WHERE id = $2 AND shop_id = $3 AND measurements_jsonb = '{}'::jsonb`,
+        [JSON.stringify(measurementsPayload), ro1001InspectionId, seed.shopAId],
+      );
+
+      await client.query(
+        `INSERT INTO inspection_dtcs (
+           shop_id, inspection_id, ro_id, vehicle_id, code, system, severity, status,
+           description, freeze_frame_note, scan_tool_source
+         ) VALUES
+         ($1, $2, $3, $4, 'P0420', 'POWERTRAIN', 'WARNING', 'ACTIVE',
+          'Catalyst System Efficiency Below Threshold (Bank 1)',
+          'ECT 194°F · RPM 2,150 · Bank 1 Sensor 2 voltage oscillating with Sensor 1.',
+          'OBD-II / CAN Scan'),
+         ($1, $2, $3, $4, 'P0171', 'POWERTRAIN', 'CRITICAL', 'ACTIVE',
+          'System Too Lean (Bank 1)',
+          'LTFT B1 +18.7% · STFT B1 +9.4% at idle; inspect intake boot and MAF sensor.',
+          'OBD-II / CAN Scan')
+         ON CONFLICT (shop_id, inspection_id, code, status) DO NOTHING`,
+        [seed.shopAId, ro1001InspectionId, seed.fiftyLineRoId, seed.vehicleAId],
+      );
+    }
+
     await client.query('COMMIT');
   } catch (err) {
     try {

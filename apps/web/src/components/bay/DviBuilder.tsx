@@ -5,23 +5,36 @@ import Link from 'next/link';
 import {
   AlertTriangle,
   ArrowLeft,
+  BatteryCharging,
   Camera,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Cpu,
+  Disc,
+  Gauge,
   Mic,
   MicOff,
   MinusCircle,
   OctagonAlert,
+  Plus,
+  Save,
   Send,
+  Trash2,
   Video,
+  Wrench,
 } from 'lucide-react';
 import type {
+  BatteryHealthStatus,
+  DiagnosticTroubleCode,
+  DtcSeverity,
+  DtcSystem,
   Inspection,
   InspectionCondition,
   InspectionItem,
   InspectionMedia,
   SparseInspectionItemPatch,
+  VehicleHealthMeasurements,
 } from '@openmechanic/contracts';
 import {
   Badge,
@@ -29,6 +42,7 @@ import {
   Card,
   Input,
   ModalSheet,
+  VehicleHealthVisualCard,
 } from '@/components/ui';
 import {
   ApiError,
@@ -67,17 +81,35 @@ function extractInspectionPayload(raw: unknown): {
   inspection: Inspection | null;
   items: InspectionItem[];
   media: InspectionMedia[];
+  measurements: VehicleHealthMeasurements;
+  dtcs: DiagnosticTroubleCode[];
 } {
   if (!raw || typeof raw !== 'object') {
-    return { inspection: null, items: [], media: [] };
+    return {
+      inspection: null,
+      items: [],
+      media: [],
+      measurements: {},
+      dtcs: [],
+    };
   }
   const obj = raw as Record<string, unknown>;
   const inspObj = obj.inspection as
-    | (Inspection & { items?: InspectionItem[]; media?: InspectionMedia[] })
+    | (Inspection & {
+        items?: InspectionItem[];
+        media?: InspectionMedia[];
+        measurements_jsonb?: VehicleHealthMeasurements;
+      })
     | null
     | undefined;
   if (!inspObj) {
-    return { inspection: null, items: [], media: [] };
+    return {
+      inspection: null,
+      items: [],
+      media: [],
+      measurements: {},
+      dtcs: [],
+    };
   }
   const items = Array.isArray(obj.items)
     ? (obj.items as InspectionItem[])
@@ -89,7 +121,14 @@ function extractInspectionPayload(raw: unknown): {
     : Array.isArray(inspObj.media)
       ? inspObj.media
       : [];
-  return { inspection: inspObj, items, media };
+  const measurements =
+    (obj.measurements as VehicleHealthMeasurements | undefined) ??
+    inspObj.measurements_jsonb ??
+    {};
+  const dtcs = Array.isArray(obj.dtcs)
+    ? (obj.dtcs as DiagnosticTroubleCode[])
+    : [];
+  return { inspection: inspObj, items, media, measurements, dtcs };
 }
 
 function OutboxThumb({ blob, mediaType, label }: { blob: Blob; mediaType: 'PHOTO' | 'VIDEO'; label: string }) {
@@ -149,6 +188,22 @@ export function DviBuilder({ roId }: { roId: string }) {
   const [submittingDvi, setSubmittingDvi] = useState(false);
   const [submittedNotice, setSubmittedNotice] = useState<string | null>(null);
 
+  // V1.5 Tire/Brake/Battery Measurements & OBD-II DTC state
+  const [measurements, setMeasurements] = useState<VehicleHealthMeasurements>(
+    {},
+  );
+  const [savingMeasurements, setSavingMeasurements] = useState(false);
+  const [measureStatusMsg, setMeasureStatusMsg] = useState<string | null>(null);
+  const [dtcs, setDtcs] = useState<DiagnosticTroubleCode[]>([]);
+  const [dtcCode, setDtcCode] = useState('');
+  const [dtcDesc, setDtcDesc] = useState('');
+  const [dtcSystem, setDtcSystem] = useState<DtcSystem>('POWERTRAIN');
+  const [dtcSeverity, setDtcSeverity] = useState<DtcSeverity>('WARNING');
+  const [dtcNote, setDtcNote] = useState('');
+  const [scanText, setScanText] = useState('');
+  const [dtcBusy, setDtcBusy] = useState(false);
+  const [dtcStatusMsg, setDtcStatusMsg] = useState<string | null>(null);
+
   const loadInspection = useCallback(async () => {
     setErrorMsg(null);
     try {
@@ -168,6 +223,8 @@ export function DviBuilder({ roId }: { roId: string }) {
       setInspection(extracted.inspection);
       setItems(extracted.items);
       setServerMedia(extracted.media);
+      setMeasurements(extracted.measurements);
+      setDtcs(extracted.dtcs);
       setActiveItemId((prev) => {
         if (prev && extracted.items.some((i) => i.id === prev)) return prev;
         return extracted.items[0]?.id ?? null;
@@ -196,6 +253,179 @@ export function DviBuilder({ roId }: { roId: string }) {
       }
     });
   }, [inspection, roId, onMediaSyncedSubscribe]);
+
+  function parseOptionalNumber(raw: string): number | null {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    const n = Number(trimmed);
+    return Number.isFinite(n) ? n : null;
+  }
+
+  function updateTireField(
+    wheel: 'fl' | 'fr' | 'rl' | 'rr',
+    field: 'tread_32nds' | 'pressure_psi' | 'dot_code',
+    raw: string,
+  ) {
+    setMeasurements((prev) => ({
+      ...prev,
+      tires: {
+        ...(prev.tires ?? {}),
+        [wheel]: {
+          ...(prev.tires?.[wheel] ?? {}),
+          [field]:
+            field === 'dot_code'
+              ? raw.trim() || null
+              : parseOptionalNumber(raw),
+        },
+      },
+    }));
+  }
+
+  function updateBrakeField(
+    wheelKey: 'fl_mm' | 'fr_mm' | 'rl_mm' | 'rr_mm',
+    raw: string,
+  ) {
+    setMeasurements((prev) => ({
+      ...prev,
+      brakes: {
+        ...(prev.brakes ?? {}),
+        [wheelKey]: parseOptionalNumber(raw),
+      },
+    }));
+  }
+
+  function updateBatteryField(
+    field: 'measured_cca' | 'rated_cca' | 'voltage' | 'health_status',
+    raw: string,
+  ) {
+    setMeasurements((prev) => ({
+      ...prev,
+      battery: {
+        ...(prev.battery ?? {}),
+        [field]:
+          field === 'health_status'
+            ? ((raw || null) as BatteryHealthStatus | null)
+            : field === 'voltage'
+              ? parseOptionalNumber(raw)
+              : (() => {
+                  const n = parseOptionalNumber(raw);
+                  return n !== null ? Math.round(n) : null;
+                })(),
+      },
+    }));
+  }
+
+  async function handleSaveMeasurements() {
+    if (!inspection) return;
+    setSavingMeasurements(true);
+    setMeasureStatusMsg(null);
+    setErrorMsg(null);
+    try {
+      const res = await dviApi.updateMeasurements(inspection.id, measurements);
+      setMeasurements(res.measurements ?? measurements);
+      setMeasureStatusMsg('Saved Tire, Brake & Battery measurements.');
+    } catch (err) {
+      setErrorMsg(
+        err instanceof ApiError
+          ? err.message
+          : 'Failed to save vehicle measurements.',
+      );
+    } finally {
+      setSavingMeasurements(false);
+    }
+  }
+
+  async function handleAddSingleDtc(e: React.FormEvent) {
+    e.preventDefault();
+    if (!inspection || !dtcCode.trim()) return;
+    setDtcBusy(true);
+    setDtcStatusMsg(null);
+    setErrorMsg(null);
+    try {
+      const res = await dviApi.addDtcs(inspection.id, {
+        code: dtcCode.trim().toUpperCase(),
+        description: dtcDesc.trim() || undefined,
+        system: dtcSystem,
+        severity: dtcSeverity,
+        freeze_frame_note: dtcNote.trim() || null,
+      });
+      setDtcs(res.dtcs);
+      setDtcCode('');
+      setDtcDesc('');
+      setDtcNote('');
+      setDtcStatusMsg(`Added ${res.added_count} DTC code(s).`);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof ApiError ? err.message : 'Unable to add OBD-II DTC.',
+      );
+    } finally {
+      setDtcBusy(false);
+    }
+  }
+
+  async function handleParseScanReport() {
+    if (!inspection || !scanText.trim()) return;
+    setDtcBusy(true);
+    setDtcStatusMsg(null);
+    setErrorMsg(null);
+    try {
+      const res = await dviApi.addDtcs(inspection.id, {
+        scan_text: scanText,
+        scan_tool_source: 'Bay OBD-II Scan Report',
+      });
+      setDtcs(res.dtcs);
+      setScanText('');
+      setDtcStatusMsg(
+        `Parsed scan report: added ${res.added_count} OBD-II fault code(s).`,
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof ApiError
+          ? err.message
+          : 'No valid OBD-II codes (e.g. P0420) found in scan text.',
+      );
+    } finally {
+      setDtcBusy(false);
+    }
+  }
+
+  async function handleDeleteDtc(dtcId: string) {
+    if (!inspection) return;
+    setDtcBusy(true);
+    setErrorMsg(null);
+    try {
+      await dviApi.deleteDtc(inspection.id, dtcId);
+      setDtcs((prev) => prev.filter((d) => d.id !== dtcId));
+    } catch (err) {
+      setErrorMsg(
+        err instanceof ApiError ? err.message : 'Failed to remove DTC.',
+      );
+    } finally {
+      setDtcBusy(false);
+    }
+  }
+
+  async function handleCreateJobFromDtc(dtcId: string) {
+    if (!inspection) return;
+    setDtcBusy(true);
+    setDtcStatusMsg(null);
+    setErrorMsg(null);
+    try {
+      const res = await dviApi.createJobFromDtc(inspection.id, dtcId, {
+        billed_hours: 1,
+      });
+      setDtcs((prev) => prev.map((d) => (d.id === dtcId ? res.dtc : d)));
+      setDtcStatusMsg(`Added Diagnostic Labor job for ${res.dtc.code}.`);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof ApiError
+          ? err.message
+          : 'Failed to create diagnostic job.',
+      );
+    } finally {
+      setDtcBusy(false);
+    }
+  }
 
   const categories = useMemo(() => {
     const set = new Set<string>();
@@ -876,6 +1106,449 @@ export function DviBuilder({ roId }: { roId: string }) {
               className="w-full rounded-xl border-2 border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[var(--text-primary)] p-3 text-base placeholder:text-[var(--text-muted)]"
             />
           </div>
+        </Card>
+      )}
+
+      {/* V1.5 Tire, Brake & 12V Battery Health Matrix */}
+      {inspection && (
+        <Card
+          density="touch"
+          padding="md"
+          className="flex flex-col gap-4"
+          data-testid="z22-dvi-measurements"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Gauge
+                className="h-5 w-5 text-[var(--accent-primary)] shrink-0"
+                aria-hidden="true"
+              />
+              <h2 className="text-base sm:text-lg font-bold text-[var(--text-primary)]">
+                Tire, Brake &amp; 12V Battery Measurements
+              </h2>
+            </div>
+            <Button
+              type="button"
+              variant="primary"
+              size="touch"
+              loading={savingMeasurements}
+              onClick={() => void handleSaveMeasurements()}
+              leftIcon={<Save className="h-4 w-4" aria-hidden="true" />}
+              data-testid="save-dvi-measurements-btn"
+            >
+              Save Measurements
+            </Button>
+          </div>
+
+          {measureStatusMsg && (
+            <Badge variant="pass" size="md" data-testid="dvi-measurements-saved">
+              <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+              <span>{measureStatusMsg}</span>
+            </Badge>
+          )}
+
+          {/* Tires 4-Corner Grid */}
+          <div className="flex flex-col gap-2">
+            <div className="text-xs font-bold uppercase tracking-wide text-[var(--text-secondary)]">
+              Tires (Tread 32nds &amp; PSI)
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              {(
+                [
+                  { key: 'fl', label: 'Front Left (FL)' },
+                  { key: 'fr', label: 'Front Right (FR)' },
+                  { key: 'rl', label: 'Rear Left (RL)' },
+                  { key: 'rr', label: 'Rear Right (RR)' },
+                ] as const
+              ).map(({ key, label }) => {
+                const tire = measurements.tires?.[key];
+                return (
+                  <div
+                    key={key}
+                    className="rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] p-2.5 flex flex-col gap-2"
+                  >
+                    <div className="text-xs font-bold text-[var(--text-primary)]">
+                      {label}
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <Input
+                        label="32nds"
+                        type="number"
+                        min={0}
+                        max={32}
+                        mono
+                        value={
+                          tire?.tread_32nds !== null &&
+                          tire?.tread_32nds !== undefined
+                            ? String(tire.tread_32nds)
+                            : ''
+                        }
+                        onChange={(e) =>
+                          updateTireField(key, 'tread_32nds', e.target.value)
+                        }
+                        data-testid={`tire-${key}-tread`}
+                      />
+                      <Input
+                        label="PSI"
+                        type="number"
+                        min={0}
+                        max={150}
+                        mono
+                        value={
+                          tire?.pressure_psi !== null &&
+                          tire?.pressure_psi !== undefined
+                            ? String(tire.pressure_psi)
+                            : ''
+                        }
+                        onChange={(e) =>
+                          updateTireField(key, 'pressure_psi', e.target.value)
+                        }
+                        data-testid={`tire-${key}-psi`}
+                      />
+                    </div>
+                    <Input
+                      label="DOT Code"
+                      mono
+                      value={tire?.dot_code ?? ''}
+                      onChange={(e) =>
+                        updateTireField(key, 'dot_code', e.target.value)
+                      }
+                      placeholder="DOT..."
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Brakes 4-Corner Grid */}
+          <div className="flex flex-col gap-2">
+            <div className="text-xs font-bold uppercase tracking-wide text-[var(--text-secondary)] flex items-center gap-1.5">
+              <Disc className="h-4 w-4" aria-hidden="true" />
+              <span>Brake Pads (mm)</span>
+            </div>
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+              {(
+                [
+                  { key: 'fl_mm', label: 'FL Pad (mm)' },
+                  { key: 'fr_mm', label: 'FR Pad (mm)' },
+                  { key: 'rl_mm', label: 'RL Pad (mm)' },
+                  { key: 'rr_mm', label: 'RR Pad (mm)' },
+                ] as const
+              ).map(({ key, label }) => {
+                const val = measurements.brakes?.[key];
+                return (
+                  <Input
+                    key={key}
+                    label={label}
+                    type="number"
+                    min={0}
+                    max={30}
+                    step="0.5"
+                    mono
+                    value={val !== null && val !== undefined ? String(val) : ''}
+                    onChange={(e) => updateBrakeField(key, e.target.value)}
+                    data-testid={`brake-${key}`}
+                  />
+                );
+              })}
+            </div>
+          </div>
+
+          {/* 12V Battery */}
+          <div className="flex flex-col gap-2">
+            <div className="text-xs font-bold uppercase tracking-wide text-[var(--text-secondary)] flex items-center gap-1.5">
+              <BatteryCharging className="h-4 w-4" aria-hidden="true" />
+              <span>12V Battery Load Test</span>
+            </div>
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 items-end">
+              <Input
+                label="Measured CCA"
+                type="number"
+                min={0}
+                mono
+                value={
+                  measurements.battery?.measured_cca !== null &&
+                  measurements.battery?.measured_cca !== undefined
+                    ? String(measurements.battery.measured_cca)
+                    : ''
+                }
+                onChange={(e) =>
+                  updateBatteryField('measured_cca', e.target.value)
+                }
+                data-testid="battery-measured-cca"
+              />
+              <Input
+                label="Rated CCA"
+                type="number"
+                min={0}
+                mono
+                value={
+                  measurements.battery?.rated_cca !== null &&
+                  measurements.battery?.rated_cca !== undefined
+                    ? String(measurements.battery.rated_cca)
+                    : ''
+                }
+                onChange={(e) =>
+                  updateBatteryField('rated_cca', e.target.value)
+                }
+                data-testid="battery-rated-cca"
+              />
+              <Input
+                label="Resting Volts"
+                type="number"
+                step="0.1"
+                min={0}
+                max={48}
+                mono
+                value={
+                  measurements.battery?.voltage !== null &&
+                  measurements.battery?.voltage !== undefined
+                    ? String(measurements.battery.voltage)
+                    : ''
+                }
+                onChange={(e) => updateBatteryField('voltage', e.target.value)}
+                data-testid="battery-voltage"
+              />
+              <div className="flex flex-col gap-1">
+                <label
+                  htmlFor="battery-health-status"
+                  className="text-xs font-semibold text-[var(--text-secondary)]"
+                >
+                  Battery Health
+                </label>
+                <select
+                  id="battery-health-status"
+                  value={measurements.battery?.health_status ?? ''}
+                  onChange={(e) =>
+                    updateBatteryField('health_status', e.target.value)
+                  }
+                  data-testid="battery-health-select"
+                  className="min-h-[44px] px-3 rounded-lg border-2 border-[var(--border-strong)] bg-[var(--bg-canvas)] text-sm font-semibold text-[var(--text-primary)]"
+                >
+                  <option value="">Not Tested</option>
+                  <option value="GOOD">GOOD</option>
+                  <option value="MARGINAL">MARGINAL</option>
+                  <option value="REPLACE">REPLACE</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <VehicleHealthVisualCard
+            measurements={measurements}
+            density="touch"
+            title="Customer-Ready Vehicle Health Preview"
+          />
+        </Card>
+      )}
+
+      {/* V1.5 OBD-II Diagnostic Trouble Codes (DTCs) */}
+      {inspection && (
+        <Card
+          density="touch"
+          padding="md"
+          className="flex flex-col gap-4"
+          data-testid="z23-dvi-dtcs"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Cpu
+                className="h-5 w-5 text-[var(--accent-primary)] shrink-0"
+                aria-hidden="true"
+              />
+              <h2 className="text-base sm:text-lg font-bold text-[var(--text-primary)]">
+                OBD-II Trouble Codes ({dtcs.length})
+              </h2>
+            </div>
+            {dtcStatusMsg && (
+              <Badge variant="pass" size="sm">
+                {dtcStatusMsg}
+              </Badge>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {/* Manual Single DTC Add */}
+            <form
+              onSubmit={(e) => void handleAddSingleDtc(e)}
+              className="rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] p-3 flex flex-col gap-2.5"
+            >
+              <div className="text-xs font-bold uppercase tracking-wide text-[var(--text-secondary)]">
+                Add Single Fault Code
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <Input
+                  label="DTC Code"
+                  mono
+                  maxLength={5}
+                  value={dtcCode}
+                  onChange={(e) => setDtcCode(e.target.value.toUpperCase())}
+                  placeholder="P0420"
+                  data-testid="dtc-code-input"
+                />
+                <div className="flex flex-col gap-1">
+                  <label
+                    htmlFor="dtc-system-select"
+                    className="text-xs font-semibold text-[var(--text-secondary)]"
+                  >
+                    System
+                  </label>
+                  <select
+                    id="dtc-system-select"
+                    value={dtcSystem}
+                    onChange={(e) => setDtcSystem(e.target.value as DtcSystem)}
+                    className="min-h-[44px] px-2.5 rounded-lg border-2 border-[var(--border-strong)] bg-[var(--bg-canvas)] text-xs font-semibold text-[var(--text-primary)]"
+                  >
+                    <option value="POWERTRAIN">POWERTRAIN</option>
+                    <option value="BODY">BODY</option>
+                    <option value="CHASSIS">CHASSIS</option>
+                    <option value="NETWORK">NETWORK</option>
+                  </select>
+                </div>
+                <div className="flex flex-col gap-1">
+                  <label
+                    htmlFor="dtc-severity-select"
+                    className="text-xs font-semibold text-[var(--text-secondary)]"
+                  >
+                    Severity
+                  </label>
+                  <select
+                    id="dtc-severity-select"
+                    value={dtcSeverity}
+                    onChange={(e) =>
+                      setDtcSeverity(e.target.value as DtcSeverity)
+                    }
+                    className="min-h-[44px] px-2.5 rounded-lg border-2 border-[var(--border-strong)] bg-[var(--bg-canvas)] text-xs font-semibold text-[var(--text-primary)]"
+                  >
+                    <option value="CRITICAL">CRITICAL</option>
+                    <option value="WARNING">WARNING</option>
+                    <option value="INFO">INFO</option>
+                  </select>
+                </div>
+              </div>
+              <Input
+                label="Description (optional — auto-fills standard SAE definition)"
+                value={dtcDesc}
+                onChange={(e) => setDtcDesc(e.target.value)}
+                placeholder="Catalyst System Efficiency Below Threshold"
+                data-testid="dtc-description-input"
+              />
+              <Input
+                label="Freeze-Frame / Tech Note (optional)"
+                value={dtcNote}
+                onChange={(e) => setDtcNote(e.target.value)}
+                placeholder="Occurred at 2,400 RPM warm cruise"
+              />
+              <Button
+                type="submit"
+                variant="secondary"
+                size="touch"
+                loading={dtcBusy}
+                disabled={!dtcCode.trim()}
+                leftIcon={<Plus className="h-4 w-4" aria-hidden="true" />}
+                data-testid="add-dtc-btn"
+              >
+                Add DTC
+              </Button>
+            </form>
+
+            {/* Paste Scan Report Bulk Extractor */}
+            <div className="rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] p-3 flex flex-col gap-2.5">
+              <div className="text-xs font-bold uppercase tracking-wide text-[var(--text-secondary)]">
+                Paste OBD-II Scan Tool Report
+              </div>
+              <textarea
+                rows={5}
+                value={scanText}
+                onChange={(e) => setScanText(e.target.value)}
+                placeholder="Paste scan tool dump here (e.g. P0420 Catalyst efficiency, P0171 System Too Lean Bank 1, C0035 Left Front Wheel Speed)..."
+                data-testid="dtc-scan-text-input"
+                className="w-full rounded-lg border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)] p-2.5 text-xs mono-code"
+              />
+              <Button
+                type="button"
+                variant="primary"
+                size="touch"
+                loading={dtcBusy}
+                disabled={!scanText.trim()}
+                onClick={() => void handleParseScanReport()}
+                data-testid="parse-dtc-report-btn"
+              >
+                Parse Scan Report
+              </Button>
+            </div>
+          </div>
+
+          {dtcs.length > 0 && (
+            <div className="flex flex-col gap-2">
+              {dtcs.map((dtc) => (
+                <div
+                  key={dtc.id}
+                  data-testid={`dtc-row-${dtc.code}`}
+                  className="rounded-xl border-2 border-[var(--border-strong)] bg-[var(--bg-canvas)] p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                >
+                  <div className="min-w-0 flex flex-col gap-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Badge
+                        variant={
+                          dtc.severity === 'CRITICAL'
+                            ? 'urgent'
+                            : dtc.severity === 'WARNING'
+                              ? 'monitor'
+                              : 'accent'
+                        }
+                        solid
+                        mono
+                      >
+                        {dtc.code}
+                      </Badge>
+                      <Badge variant="outline">{dtc.system}</Badge>
+                      <Badge variant="neutral">{dtc.status}</Badge>
+                      {dtc.linked_job_id && (
+                        <Badge variant="pass">Diag Job Linked</Badge>
+                      )}
+                    </div>
+                    <div className="text-sm font-bold text-[var(--text-primary)]">
+                      {dtc.description}
+                    </div>
+                    {dtc.freeze_frame_note && (
+                      <div className="text-xs text-[var(--text-secondary)]">
+                        Freeze-frame: {dtc.freeze_frame_note}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {!dtc.linked_job_id && (
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="touch"
+                        loading={dtcBusy}
+                        onClick={() => void handleCreateJobFromDtc(dtc.id)}
+                        leftIcon={<Wrench className="h-4 w-4" aria-hidden="true" />}
+                        data-testid={`dtc-create-job-${dtc.code}`}
+                      >
+                        + Add Diag Job
+                      </Button>
+                    )}
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="touch"
+                      loading={dtcBusy}
+                      onClick={() => void handleDeleteDtc(dtc.id)}
+                      aria-label={`Delete DTC ${dtc.code}`}
+                      data-testid={`dtc-delete-${dtc.code}`}
+                    >
+                      <Trash2 className="h-4 w-4" aria-hidden="true" />
+                    </Button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </Card>
       )}
 

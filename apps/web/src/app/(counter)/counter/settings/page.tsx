@@ -4,14 +4,18 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   Archive,
   CheckCircle2,
+  Copy,
   Cpu,
   Download,
+  ExternalLink,
   KeyRound,
   Plus,
+  QrCode,
   RefreshCw,
   Save,
   ShieldAlert,
   ShieldCheck,
+  Smartphone,
   Sparkles,
   Trash2,
   Users,
@@ -31,6 +35,7 @@ import {
   CardHeader,
   CardTitle,
   Input,
+  QrCodeSvg,
   Select,
 } from '@/components/ui';
 import {
@@ -47,6 +52,7 @@ import {
   type IntegrationProvider,
   type ShopBackupSnapshotRecord,
   type ShopIntegrationSummary,
+  type ShopNetworkInfoResponse,
   type ShopSettingsResponse,
   type TeamMemberSummary,
 } from '@/lib/api-client';
@@ -57,7 +63,8 @@ type SettingsTab =
   | 'canned_jobs'
   | 'integrations'
   | 'byo_integrations'
-  | 'backups';
+  | 'backups'
+  | 'bay_qr';
 
 interface ProviderFieldSpec {
   key: string;
@@ -261,6 +268,12 @@ export default function ShopSettingsPage() {
   const [restoreSummary, setRestoreSummary] =
     useState<BackupRestoreSummary | null>(null);
 
+  // Mobile & Bay QR Network Info (V1.5)
+  const [networkInfo, setNetworkInfo] = useState<ShopNetworkInfoResponse | null>(
+    null,
+  );
+  const [selectedHostAddress, setSelectedHostAddress] = useState<string>('PRIMARY');
+
   const hydrateFromSettings = useCallback((data: ExtendedSettingsResponse) => {
     if (data.shop) {
       setShopName(data.shop.name ?? '');
@@ -326,7 +339,7 @@ export default function ShopSettingsPage() {
     setLoading(true);
     setErrorMsg(null);
     try {
-      const [settingsRes, teamRes, integrationsRes, backupsRes] =
+      const [settingsRes, teamRes, integrationsRes, backupsRes, netRes] =
         await Promise.all([
           settingsApi.getSettings() as Promise<ExtendedSettingsResponse>,
           settingsApi.getTeam().catch(() => ({ team: [] })),
@@ -340,6 +353,7 @@ export default function ShopSettingsPage() {
               blocked: err instanceof ApiError && err.status === 403,
               snapshots: [] as ShopBackupSnapshotRecord[],
             })),
+          settingsApi.getNetworkInfo().catch(() => null),
         ]);
       hydrateFromSettings(settingsRes);
       if (teamRes.team.length > 0) {
@@ -351,6 +365,14 @@ export default function ShopSettingsPage() {
       setBackupRbacBlocked(backupsRes.blocked);
       if (!backupsRes.blocked) {
         setBackupSnapshots(backupsRes.snapshots);
+      }
+      if (netRes) {
+        setNetworkInfo(netRes);
+        if (netRes.lan_urls[0]) {
+          setSelectedHostAddress((prev) =>
+            prev === 'PRIMARY' ? netRes.lan_urls[0]!.address : prev,
+          );
+        }
       }
     } catch (err) {
       setErrorMsg(
@@ -747,6 +769,11 @@ export default function ShopSettingsPage() {
             key: 'backups' as const,
             label: `Backups (${backupSnapshots.length})`,
             Icon: Archive,
+          },
+          {
+            key: 'bay_qr' as const,
+            label: 'Mobile & Bay QR',
+            Icon: QrCode,
           },
         ].map(({ key, label, Icon }) => (
           <Button
@@ -1717,6 +1744,202 @@ export default function ShopSettingsPage() {
               </div>
             </>
           )}
+        </div>
+      )}
+
+      {/* TAB 7: MOBILE & BAY TABLET QR CONNECT (V1.5) */}
+      {activeTab === 'bay_qr' && (
+        <div className="flex flex-col gap-4" data-testid="z26-bay-qr">
+          <Card density="compact" padding="md">
+            <CardHeader>
+              <div>
+                <CardTitle className="flex items-center gap-2">
+                  <Smartphone
+                    className="h-4 w-4 text-[var(--accent-primary)]"
+                    aria-hidden="true"
+                  />
+                  <span>
+                    Zero-App Mobile Bay &amp; Customer Booking QR Codes
+                  </span>
+                </CardTitle>
+                <p className="text-xs text-[var(--text-secondary)] mt-0.5">
+                  100% offline SVG QR generation (zero external services). Point any iPad, Android tablet, or phone camera to launch Bay DVI Mode or Online Booking.
+                </p>
+              </div>
+              <Badge variant="pass" size="sm">
+                Offline SVG QR
+              </Badge>
+            </CardHeader>
+
+            {networkInfo && (
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <span className="text-xs font-semibold text-[var(--text-secondary)]">
+                  Target Host / LAN IP:
+                </span>
+                <Button
+                  type="button"
+                  variant={
+                    selectedHostAddress === 'PRIMARY' ? 'primary' : 'secondary'
+                  }
+                  size="compact"
+                  onClick={() => setSelectedHostAddress('PRIMARY')}
+                  data-testid="qr-host-primary"
+                >
+                  App Origin ({networkInfo.app_origin})
+                </Button>
+                {networkInfo.lan_urls.map((lan) => (
+                  <Button
+                    key={`${lan.interface_name}-${lan.address}`}
+                    type="button"
+                    variant={
+                      selectedHostAddress === lan.address
+                        ? 'primary'
+                        : 'secondary'
+                    }
+                    size="compact"
+                    onClick={() => setSelectedHostAddress(lan.address)}
+                    data-testid={`qr-host-${lan.address}`}
+                  >
+                    {lan.interface_name}: {lan.address}
+                  </Button>
+                ))}
+              </div>
+            )}
+          </Card>
+
+          {(() => {
+            const activeLan = networkInfo?.lan_urls.find(
+              (l) => l.address === selectedHostAddress,
+            );
+            const fallbackOrigin =
+              typeof window !== 'undefined'
+                ? window.location.origin
+                : 'http://localhost:3000';
+            const bayUrl =
+              activeLan?.bay_url ??
+              networkInfo?.primary_urls.bay_url ??
+              `${fallbackOrigin}/bay`;
+            const bookingUrl =
+              activeLan?.booking_url ??
+              networkInfo?.primary_urls.booking_url ??
+              `${fallbackOrigin}/book/${networkInfo?.public_slug ?? 'genuine-motors'}`;
+            const counterUrl =
+              activeLan?.counter_url ??
+              networkInfo?.primary_urls.counter_url ??
+              `${fallbackOrigin}/counter`;
+
+            const copyTargetUrl = async (label: string, url: string) => {
+              try {
+                await navigator.clipboard.writeText(url);
+                setSuccessMsg(`Copied ${label} URL: ${url}`);
+              } catch {
+                setSuccessMsg(`${label} URL: ${url}`);
+              }
+            };
+
+            return (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+                <Card
+                  density="compact"
+                  padding="md"
+                  className="flex flex-col items-center gap-3 text-center"
+                >
+                  <div className="w-full flex items-center justify-between gap-2">
+                    <span className="text-sm font-bold text-[var(--text-primary)]">
+                      Shop-Floor Bay Tablet Mode
+                    </span>
+                    <Badge variant="accent" size="sm">
+                      /bay
+                    </Badge>
+                  </div>
+                  <QrCodeSvg
+                    value={bayUrl}
+                    size={184}
+                    label={`QR code for Shop-Floor Bay Tablet (${bayUrl})`}
+                    testId="qr-code-bay"
+                  />
+                  <div
+                    className="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-xs mono-code text-[var(--text-primary)] break-all"
+                    data-testid="qr-url-bay"
+                  >
+                    {bayUrl}
+                  </div>
+                  <div className="w-full flex flex-wrap items-center justify-center gap-2">
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="compact"
+                      onClick={() => void copyTargetUrl('Bay Mode', bayUrl)}
+                      leftIcon={<Copy className="h-3.5 w-3.5" aria-hidden="true" />}
+                      data-testid="copy-bay-url-btn"
+                    >
+                      Copy URL
+                    </Button>
+                    <a
+                      href={bayUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 min-h-[34px] px-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-alt)] text-xs font-semibold text-[var(--text-primary)]"
+                    >
+                      <span>Open Bay</span>
+                      <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                    </a>
+                  </div>
+                </Card>
+
+                <Card
+                  density="compact"
+                  padding="md"
+                  className="flex flex-col items-center gap-3 text-center"
+                >
+                  <div className="w-full flex items-center justify-between gap-2">
+                    <span className="text-sm font-bold text-[var(--text-primary)]">
+                      Customer Self-Booking Portal
+                    </span>
+                    <Badge variant="pass" size="sm">
+                      /book/{networkInfo?.public_slug ?? 'genuine-motors'}
+                    </Badge>
+                  </div>
+                  <QrCodeSvg
+                    value={bookingUrl}
+                    size={184}
+                    label={`QR code for Online Service Booking (${bookingUrl})`}
+                    testId="qr-code-booking"
+                  />
+                  <div
+                    className="w-full rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-xs mono-code text-[var(--text-primary)] break-all"
+                    data-testid="qr-url-booking"
+                  >
+                    {bookingUrl}
+                  </div>
+                  <div className="w-full flex flex-wrap items-center justify-center gap-2">
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="compact"
+                      onClick={() =>
+                        void copyTargetUrl('Public Booking', bookingUrl)
+                      }
+                      leftIcon={<Copy className="h-3.5 w-3.5" aria-hidden="true" />}
+                      data-testid="copy-booking-url-btn"
+                    >
+                      Copy URL
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="compact"
+                      onClick={() => void copyTargetUrl('Counter', counterUrl)}
+                      leftIcon={<Copy className="h-3.5 w-3.5" aria-hidden="true" />}
+                      data-testid="copy-counter-url-btn"
+                    >
+                      Copy Counter URL
+                    </Button>
+                  </div>
+                </Card>
+              </div>
+            );
+          })()}
         </div>
       )}
     </div>

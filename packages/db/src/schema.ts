@@ -428,6 +428,7 @@ export const inspections = pgTable('inspections', {
   status: text('status').notNull().default('DRAFT'),
   introVideoMediaId: uuid('intro_video_media_id'),
   techSummary: text('tech_summary'),
+  measurementsJsonb: jsonb('measurements_jsonb').notNull().default({}),
   submittedAt: timestamp('submitted_at', { withTimezone: true }),
   version: integer('version').notNull().default(1),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -999,4 +1000,34 @@ export const shopBackupSnapshots = pgTable('shop_backup_snapshots', {
   byteSize: bigint('byte_size', { mode: 'bigint' }).notNull(),
   storagePath: text('storage_path').notNull(),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+// ============================================================================
+// 14. DVI Measurements & OBD-II Diagnostic Trouble Codes (V1.5)
+// ============================================================================
+
+export const inspectionDtcs = pgTable('inspection_dtcs', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id),
+  inspectionId: uuid('inspection_id')
+    .notNull()
+    .references(() => inspections.id),
+  roId: uuid('ro_id')
+    .notNull()
+    .references(() => repairOrders.id),
+  vehicleId: uuid('vehicle_id')
+    .notNull()
+    .references(() => vehicles.id),
+  code: text('code').notNull(),
+  system: text('system').notNull(),
+  severity: text('severity').notNull().default('WARNING'),
+  status: text('status').notNull().default('ACTIVE'),
+  description: text('description').notNull(),
+  freezeFrameNote: text('freeze_frame_note'),
+  scanToolSource: text('scan_tool_source'),
+  linkedJobId: uuid('linked_job_id').references(() => jobs.id),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });

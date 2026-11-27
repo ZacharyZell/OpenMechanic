@@ -7,3 +7,5 @@ export * from './ModalSheet';
 export * from './ThemeToggle';
 export * from './AppTopBar';
 export * from './VinBarcodeScannerModal';
+export * from './QrCodeSvg';
+export * from './VehicleHealthVisualCard';

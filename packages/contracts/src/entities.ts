@@ -2,6 +2,10 @@ import { z } from 'zod';
 import type { EncryptedSecretEnvelope } from './crypto.js';
 import { EncryptedSecretEnvelopeSchema } from './crypto.js';
 import {
+  DiagnosticTroubleCodeSchema,
+  VehicleHealthMeasurementsSchema,
+} from './portal.js';
+import {
   AuthorizationChannelSchema,
   ComplianceProfile,
   ComplianceProfileSchema,
@@ -994,6 +998,8 @@ export const PortalApprovalDTOSchema = z
       .strict(),
     dvi_items: z.array(PortalDviItemDTOSchema),
     jobs: z.array(PortalJobDTOSchema),
+    measurements: VehicleHealthMeasurementsSchema.nullable().optional(),
+    dtcs: z.array(DiagnosticTroubleCodeSchema).optional(),
     expires_at: IsoDateTimeSchema,
   })
   .strict();
@@ -1012,7 +1018,60 @@ export interface RawPortalSource {
   jobs: Array<
     Record<string, unknown> & { line_items?: Array<Record<string, unknown>> }
   >;
+  measurements?: Record<string, unknown> | null;
+  dtcs?: Array<Record<string, unknown>>;
   expires_at: string;
+}
+
+function projectTireMeasurement(raw: unknown) {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const r = raw as Record<string, unknown>;
+  return {
+    tread_32nds: r.tread_32nds ?? null,
+    pressure_psi: r.pressure_psi ?? null,
+    dot_code: r.dot_code ?? null,
+  };
+}
+
+function projectPortalMeasurements(raw: Record<string, unknown> | null | undefined) {
+  if (raw === undefined) return undefined;
+  if (raw === null) return null;
+  const tiresRaw = raw.tires && typeof raw.tires === 'object' ? (raw.tires as Record<string, unknown>) : undefined;
+  const brakesRaw = raw.brakes && typeof raw.brakes === 'object' ? (raw.brakes as Record<string, unknown>) : undefined;
+  const batteryRaw = raw.battery && typeof raw.battery === 'object' ? (raw.battery as Record<string, unknown>) : undefined;
+
+  return {
+    ...(tiresRaw
+      ? {
+          tires: {
+            ...(tiresRaw.fl ? { fl: projectTireMeasurement(tiresRaw.fl) } : {}),
+            ...(tiresRaw.fr ? { fr: projectTireMeasurement(tiresRaw.fr) } : {}),
+            ...(tiresRaw.rl ? { rl: projectTireMeasurement(tiresRaw.rl) } : {}),
+            ...(tiresRaw.rr ? { rr: projectTireMeasurement(tiresRaw.rr) } : {}),
+          },
+        }
+      : {}),
+    ...(brakesRaw
+      ? {
+          brakes: {
+            fl_mm: brakesRaw.fl_mm ?? null,
+            fr_mm: brakesRaw.fr_mm ?? null,
+            rl_mm: brakesRaw.rl_mm ?? null,
+            rr_mm: brakesRaw.rr_mm ?? null,
+          },
+        }
+      : {}),
+    ...(batteryRaw
+      ? {
+          battery: {
+            measured_cca: batteryRaw.measured_cca ?? null,
+            rated_cca: batteryRaw.rated_cca ?? null,
+            voltage: batteryRaw.voltage ?? null,
+            health_status: batteryRaw.health_status ?? null,
+          },
+        }
+      : {}),
+  };
 }
 
 /**
@@ -1120,6 +1179,24 @@ export function toPortalApprovalDTO(raw: RawPortalSource): PortalApprovalDTO {
         // NOTE: unit_cost_cents, core_cost_cents, vendor_id, flagged_hours, GP% are NEVER included
       })),
     })),
+    ...(raw.measurements !== undefined
+      ? { measurements: projectPortalMeasurements(raw.measurements) }
+      : {}),
+    ...(raw.dtcs !== undefined
+      ? {
+          dtcs: (raw.dtcs ?? []).map((d) => ({
+            id: d.id,
+            code: d.code,
+            system: d.system,
+            severity: d.severity,
+            status: d.status,
+            description: d.description,
+            freeze_frame_note: d.freeze_frame_note ?? null,
+            scan_tool_source: d.scan_tool_source ?? null,
+            linked_job_id: d.linked_job_id ?? null,
+          })),
+        }
+      : {}),
     expires_at: raw.expires_at,
   };
 

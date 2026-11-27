@@ -1,0 +1,35 @@
+# Git & local caches
+.git
+.gitignore
+node_modules
+**/.next
+**/.turbo
+**/dist
+**/coverage
+*.tsbuildinfo
+
+# Local secrets & runtime data
+.env
+.env.*
+!.env.example
+!deploy/.env.example
+.data
+tmp
+.pgdata
+pgdata
+pgdata-*
+*.pid
+*.sock
+*.log
+
+# Documentation media & E2E artifacts (keep package.json manifests for pnpm frozen-lockfile)
+docs/screenshots
+tests/**/test-results
+tests/**/playwright-report
+tests/**/screenshots
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo

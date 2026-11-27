@@ -1,12 +1,17 @@
 import type {
   AuthorizationChannel,
   AuthorizationEvent,
+  BatteryHealthStatus,
   ComplianceProfile,
   CoreCustomerStatus,
   CoreReturn,
   CoreVendorStatus,
   Customer,
+  DiagnosticTroubleCode,
   DiscountTaxScope,
+  DtcSeverity,
+  DtcStatus,
+  DtcSystem,
   Inspection,
   InspectionItem,
   InspectionMedia,
@@ -38,6 +43,7 @@ import type {
   TeardownMeta,
   Vehicle,
   VehicleDecodeResult,
+  VehicleHealthMeasurements,
   VehicleSafetyAlertsResult,
   Vendor,
 } from '@openmechanic/contracts';
@@ -574,17 +580,55 @@ export interface UpdateShopSettingsInput {
   }>;
 }
 
+export type ImportSourceSystem =
+  | LegacySourceSystem
+  | 'CSV_JSON'
+  | 'SHOP_WARE'
+  | 'AUTOLEAP'
+  | 'AUTO';
+
+export interface ImportPresetInfo {
+  id: string;
+  label: string;
+  source_system: Exclude<ImportSourceSystem, 'AUTO'>;
+  description: string;
+  expected_headers: string[];
+  sample_csv: string;
+}
+
 export interface ImportDryRunResult {
   dry_run_id: string;
-  source_system: LegacySourceSystem | 'CSV_JSON';
+  source_system: ImportSourceSystem;
+  detected_source_system?: string;
   customers_matched: number;
   customers_to_create: number;
   vehicles_matched: number;
   vehicles_to_create: number;
+  duplicate_vin_count?: number;
+  duplicate_phone_count?: number;
   ros_to_archive: number;
   warnings: string[];
   errors: string[];
-  preview_rows?: Array<Record<string, unknown>>;
+  preview_rows?: Array<
+    Record<string, unknown> & { dedup_action?: 'CREATE' | 'MERGE' }
+  >;
+}
+
+export interface ShopNetworkInfoResponse {
+  app_origin: string;
+  public_slug: string | null;
+  lan_urls: Array<{
+    interface_name: string;
+    address: string;
+    bay_url: string;
+    counter_url: string;
+    booking_url: string | null;
+  }>;
+  primary_urls: {
+    bay_url: string;
+    counter_url: string;
+    booking_url: string | null;
+  };
 }
 
 export interface ImportCommitResult {
@@ -1308,9 +1352,13 @@ export const roApi = {
 export const dviApi = {
   getOrCreateForRo: (roId: string) =>
     apiFetch<{
-      inspection: Inspection;
+      inspection: Inspection & {
+        measurements_jsonb?: VehicleHealthMeasurements;
+      };
       items: InspectionItem[];
       media: InspectionMedia[];
+      measurements?: VehicleHealthMeasurements;
+      dtcs?: DiagnosticTroubleCode[];
     }>(`/v1/repair-orders/${roId}/inspection`),
   createForRo: (
     roId: string,
@@ -1328,6 +1376,48 @@ export const dviApi = {
     apiFetch<{ item: InspectionItem }>(
       `/v1/inspections/${inspectionId}/items/${itemId}`,
       { method: 'PATCH', body: patch },
+    ),
+  updateMeasurements: (
+    inspectionId: string,
+    measurements: VehicleHealthMeasurements,
+  ) =>
+    apiFetch<{
+      inspection: Inspection;
+      measurements: VehicleHealthMeasurements;
+    }>(`/v1/inspections/${encodeURIComponent(inspectionId)}/measurements`, {
+      method: 'PATCH',
+      body: measurements,
+    }),
+  addDtcs: (
+    inspectionId: string,
+    input: {
+      code?: string;
+      description?: string;
+      system?: DtcSystem;
+      severity?: DtcSeverity;
+      status?: DtcStatus;
+      freeze_frame_note?: string | null;
+      scan_tool_source?: string | null;
+      scan_text?: string;
+    },
+  ) =>
+    apiFetch<{ dtcs: DiagnosticTroubleCode[]; added_count: number }>(
+      `/v1/inspections/${encodeURIComponent(inspectionId)}/dtcs`,
+      { method: 'POST', body: input },
+    ),
+  deleteDtc: (inspectionId: string, dtcId: string) =>
+    apiFetch<{ ok: boolean }>(
+      `/v1/inspections/${encodeURIComponent(inspectionId)}/dtcs/${encodeURIComponent(dtcId)}`,
+      { method: 'DELETE' },
+    ),
+  createJobFromDtc: (
+    inspectionId: string,
+    dtcId: string,
+    input?: { billed_hours?: number; title?: string },
+  ) =>
+    apiFetch<{ dtc: DiagnosticTroubleCode; job: Job; ro_totals?: unknown }>(
+      `/v1/inspections/${encodeURIComponent(inspectionId)}/dtcs/${encodeURIComponent(dtcId)}/create-job`,
+      { method: 'POST', body: input ?? {} },
     ),
   submit: (inspectionId: string, techSummary?: string) =>
     apiFetch<{ inspection: Inspection }>(
@@ -1566,6 +1656,8 @@ export const settingsApi = {
       body: input,
     }),
   getTeam: () => apiFetch<{ team: TeamMemberSummary[] }>('/v1/team'),
+  getNetworkInfo: () =>
+    apiFetch<ShopNetworkInfoResponse>('/v1/shop/network-info'),
   listCannedJobs: () =>
     apiFetch<{ canned_jobs: CannedJobDetail[] }>('/v1/canned-jobs'),
   createCannedJob: (input: {
@@ -1608,8 +1700,10 @@ export const settingsApi = {
 };
 
 export const importApi = {
+  listPresets: () =>
+    apiFetch<{ presets: ImportPresetInfo[] }>('/v1/import/presets'),
   dryRun: (input: {
-    source_system: LegacySourceSystem | 'CSV_JSON';
+    source_system: ImportSourceSystem;
     csv_text?: string;
     payload?: unknown;
     filename?: string;
@@ -1620,7 +1714,7 @@ export const importApi = {
     }),
   commit: (input: {
     dry_run_id?: string;
-    source_system?: LegacySourceSystem | 'CSV_JSON';
+    source_system?: ImportSourceSystem;
     csv_text?: string;
     payload?: unknown;
     ro_number_offset?: number;

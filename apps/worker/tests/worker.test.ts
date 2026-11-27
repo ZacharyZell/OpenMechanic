@@ -12,6 +12,7 @@ import {
   formatBigIntCents,
   indexShopFsmDocument,
   parseNhtsaTsbStream,
+  scanShopRetentionFollowups,
   searchShopFsmSnippets,
   syncNhtsaRecallsAndTsbs,
   syncNhtsaTsbs,
@@ -457,6 +458,92 @@ endstream endobj
 
       // Large BigInt formatting without IEEE-754 precision loss
       expect(formatBigIntCents(900719925474099312n)).toBe('9007199254740993.12');
+    });
+  });
+
+  describe('Retention follow-up scanner', () => {
+    it('aggregates declined job totals in BigInt cents and idempotently upserts follow-ups', async () => {
+      const queries: Array<{ sql: string; params: unknown[] }> = [];
+      let insertIndex = 0;
+
+      const mockClient = {
+        query: vi.fn(async (sql: string, params: unknown[] = []) => {
+          queries.push({ sql, params });
+          if (sql.includes('FROM jobs j')) {
+            return {
+              rows: [
+                {
+                  job_id: '00000000-0000-0000-0000-000000000101',
+                  ro_id: '00000000-0000-0000-0000-000000000201',
+                  ro_number: 1002,
+                  customer_id: '00000000-0000-0000-0000-000000000301',
+                  vehicle_id: '00000000-0000-0000-0000-000000000401',
+                  title: 'Rear Differential Service',
+                  customer_description: '75W-90 synthetic axle fluid',
+                  updated_at: '2026-10-01T12:00:00Z',
+                  year: 2018,
+                  make: 'GMC',
+                  model: 'Yukon',
+                },
+              ],
+            };
+          }
+          if (sql.includes('FROM line_items') && sql.includes('ANY($2::uuid[])')) {
+            return {
+              rows: [
+                { job_id: '00000000-0000-0000-0000-000000000101', line_subtotal_cents: '18500' },
+                { job_id: '00000000-0000-0000-0000-000000000101', line_subtotal_cents: '13900' },
+              ],
+            };
+          }
+          if (sql.includes('FROM repair_orders ro')) {
+            return {
+              rows: [
+                {
+                  ro_id: '00000000-0000-0000-0000-000000000202',
+                  ro_number: 990,
+                  customer_id: '00000000-0000-0000-0000-000000000302',
+                  vehicle_id: '00000000-0000-0000-0000-000000000402',
+                  customer_concern: 'Oil service & filter',
+                  closed_anchor: '2026-06-01T12:00:00Z',
+                  year: 2020,
+                  make: 'Honda',
+                  model: 'Accord',
+                },
+              ],
+            };
+          }
+          if (sql.includes('FROM line_items WHERE shop_id = $1 AND ro_id = $2')) {
+            return {
+              rows: [{ line_subtotal_cents: '12950' }],
+            };
+          }
+          if (sql.includes('INSERT INTO retention_followups')) {
+            insertIndex += 1;
+            return {
+              rows: [{ id: `00000000-0000-0000-0000-00000000090${insertIndex}` }],
+            };
+          }
+          return { rows: [] };
+        }),
+      } as unknown as PoolClient;
+
+      const refDate = new Date('2026-11-27T10:00:00Z');
+      const result = await scanShopRetentionFollowups(
+        mockClient,
+        '00000000-0000-0000-0000-00000000000a',
+        refDate,
+      );
+
+      expect(result.declined_scanned).toBe(1);
+      expect(result.maintenance_scanned).toBe(1);
+      expect(result.inserted_count).toBe(2);
+      expect(result.total_estimated_cents).toBe(32400 + 12950);
+
+      const declinedInsert = queries.find((q) => q.sql.includes("'DECLINED_JOB'"));
+      expect(declinedInsert?.params).toContain('32400');
+      const maintInsert = queries.find((q) => q.params.includes('OIL_SERVICE_DUE'));
+      expect(maintInsert?.params).toContain('12950');
     });
   });
 });

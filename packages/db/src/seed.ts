@@ -939,8 +939,9 @@ export async function seedGenuineMotorsDemoExtras(pool: Pool, seed: SeedResult):
     // V1.2 Demo Extras: 1 DECLINED job on RO #1002 for Declined-Work Re-Quote
     // -------------------------------------------------------------------------
     const ro1002Id = seed.shopARoIds[1];
+    let declinedJobId: string | null = null;
     if (ro1002Id) {
-      const declinedJobId = (
+      declinedJobId = (
         await client.query<{ id: string }>(
           `INSERT INTO jobs (
              shop_id, ro_id, title, customer_description, tech_user_id,
@@ -1201,6 +1202,79 @@ export async function seedGenuineMotorsDemoExtras(pool: Pool, seed: SeedResult):
           item.packQty,
           item.inStockQty,
         ],
+      );
+    }
+
+    // -------------------------------------------------------------------------
+    // V1.4 Demo Extras: Public Booking Slug, 3 Retention Follow-Ups, 1 Online Request
+    // -------------------------------------------------------------------------
+    await client.query(
+      `UPDATE shops
+       SET public_slug = 'genuine-motors',
+           online_booking_enabled = true
+       WHERE id = $1`,
+      [seed.shopAId],
+    );
+
+    await client.query(
+      `INSERT INTO retention_followups (
+         shop_id, customer_id, vehicle_id, source_ro_id, source_job_id, kind,
+         title, reason_summary, due_date, estimated_cents, status
+       ) VALUES
+       ($1, $2, $3, $4, $5, 'DECLINED_JOB',
+        'Rear Differential & Transfer Case Fluid Service (RO #1002)',
+        'Declined during 2018 GMC Yukon Denali inspection at 82,410 mi — synthetic 75W-90 axle & Auto-Trac II transfer case service.',
+        (now() AT TIME ZONE 'America/Los_Angeles')::date + 7, 32400, 'OPEN'),
+       ($1, $6, $7, $8, NULL, 'OIL_SERVICE_DUE',
+        'Full Synthetic 5W-30 Oil Service & 27-Pt Safety DVI',
+        '2019 Honda Accord EX-L approaching 5,000-mile dexos1 synthetic oil & filter service window.',
+        (now() AT TIME ZONE 'America/Los_Angeles')::date + 3, 21320, 'OPEN'),
+       ($1, $9, $10, $11, NULL, 'ANNUAL_INSPECTION',
+        'Annual CA Smog Readiness & 45k Brake Safety Check',
+        '2021 Toyota 4Runner TRD Off-Road annual emissions pre-check and front rotor thickness inspection.',
+        (now() AT TIME ZONE 'America/Los_Angeles')::date + 14, 16500, 'OPEN')
+       ON CONFLICT (
+         shop_id,
+         vehicle_id,
+         kind,
+         COALESCE(source_job_id, source_ro_id, '00000000-0000-0000-0000-000000000000'::uuid)
+       ) DO NOTHING`,
+      [
+        seed.shopAId,
+        keller.customerId,
+        keller.vehicleId,
+        ro1002Id ?? null,
+        declinedJobId,
+        seed.customerAId,
+        seed.vehicleAId,
+        seed.fiftyLineRoId,
+        bennett.customerId,
+        bennett.vehicleId,
+        ro1003Id ?? null,
+      ],
+    );
+
+    const kim = pairs[3]!;
+    const existingBookingReq = await client.query<{ id: string }>(
+      `SELECT id FROM appointments WHERE shop_id = $1 AND request_ref = 'GM-BOOK-101' LIMIT 1`,
+      [seed.shopAId],
+    );
+    if (existingBookingReq.rows.length === 0) {
+      await client.query(
+        `INSERT INTO appointments (
+           shop_id, customer_id, vehicle_id, advisor_user_id,
+           scheduled_start, scheduled_end, estimated_hours, is_waiter,
+           status, source, request_ref, concern_summary, notes
+         ) VALUES (
+           $1, $2, $3, $4,
+           (date_trunc('day', now() AT TIME ZONE 'America/Los_Angeles') + interval '1 day 10 hours') AT TIME ZONE 'America/Los_Angeles',
+           (date_trunc('day', now() AT TIME ZONE 'America/Los_Angeles') + interval '1 day 11 hours 30 minutes') AT TIME ZONE 'America/Los_Angeles',
+           '1.50', true,
+           'REQUESTED', 'ONLINE_BOOKING', 'GM-BOOK-101',
+           'Online Booking: 60k CVT & spark plug maintenance + A/C performance check',
+           'Submitted via Genuine Motors online booking portal; customer prefers morning waiter bay.'
+         )`,
+        [seed.shopAId, kim.customerId, kim.vehicleId, seed.advisorAId],
       );
     }
 

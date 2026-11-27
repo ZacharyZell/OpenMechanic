@@ -374,12 +374,16 @@ export function BayWorkbench() {
                   {summary.flagged_hours.toFixed(2)}h
                 </div>
               </div>
-              <div className="border-l-2 border-[var(--border-strong)] pl-4 hidden sm:block">
+              <div className="border-l-2 border-[var(--border-strong)] pl-4">
                 <div className="text-xs font-semibold text-[var(--text-muted)]">
-                  Efficiency
+                  Flagged vs. Clocked
                 </div>
-                <div className="text-base font-bold text-[var(--pass-fg)]">
-                  {efficiencyPct}%
+                <div
+                  className="text-base font-bold text-[var(--pass-fg)]"
+                  data-testid="bay-flagged-vs-clocked-pill"
+                >
+                  {efficiencyPct}% ({summary.flagged_hours.toFixed(2)}h /{' '}
+                  {formatMinutesAsHours(summary.clocked_minutes)}h)
                 </div>
               </div>
             </div>

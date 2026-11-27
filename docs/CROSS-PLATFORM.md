@@ -88,9 +88,13 @@ pnpm uninstall:mac-app
 
 ---
 
-## 4. iOS / iPadOS & Android PWA + Tailscale Setup
+## 4. iOS / iPadOS, Android PWA, Public Booking & Tailscale Setup
 
-Bay tablets and phones require a **Secure Context (HTTPS)** for camera capture (`navigator.mediaDevices`), live barcode detection, and Service Worker offline caching. You can expose your shop server over HTTPS using either **Caddy LAN TLS** or **Tailscale**.
+Bay tablets, phones, and customer mobile browsers require a **Secure Context (HTTPS)** for camera capture (`navigator.mediaDevices`), live barcode detection, and Service Worker offline caching. You can expose your shop server over HTTPS using either **Caddy LAN TLS** or **Tailscale**.
+
+### Public Online Booking (`/book/[slug]`)
+- Every shop has a dedicated, zero-PII public booking page (e.g. `https://<your-shop-host>/book/genuine-motors` or `http://localhost:3100/book/genuine-motors` locally), powered by the scoped `resolve_public_booking_shop` database RPC so customer records remain completely isolated.
+- Incoming customer requests land in `/counter/schedule` under **Online Booking Requests** (`REQUESTED` status) with real-time SSE updates and one-click **[Confirm & Assign Bay]**.
 
 ### Option A: Tailscale (`tailscale serve`) — Recommended for Multi-Device & Remote Bay Access
 Tailscale gives your shop desktop, bay iPads, Android tablets, and phones zero-config encrypted HTTPS (`https://<machine-name>.<tailnet>.ts.net`) without router port-forwarding or manual certificate trust steps:
@@ -133,3 +137,10 @@ In Docker deployments, **Caddy 2** automatically provisions LAN TLS (`tls intern
   1. Load **2" × 1"** (50.8mm × 25.4mm) direct-thermal labels.
   2. In the browser Print dialog, select the thermal printer, set **Paper Size** to `2" × 1"` (or custom `2in × 1in`), set **Margins** to `None`, and uncheck **Headers and footers**.
   3. OpenMechanic's `@media print` `.thermal-sticker-2x1` stylesheet formats the sticker edge-to-edge for crisp thermal output, while standard RO Print (`/counter/ro/[id]/print`) remains formatted for 8.5" × 11" statutory BAR estimates and invoices.
+
+---
+
+## 6. Verified Shop Backups & Cross-Platform Restore (`v0.4.0`)
+
+- **Owner / Manager RBAC:** Open **Settings -> Backups** (`/counter/settings`) to create, verify (`SHA-256`), download (`JSON_BUNDLE`), or dry-run restore shop snapshots (`canned_jobs`, `vendors`, `vendor_catalog_items`, `customers`, `vehicles`).
+- **Secret-Free Portability:** Backup bundles deliberately exclude user password hashes, integration secrets, and immutable ledger tables (`audit_logs`, `invoices`, `payments`, `authorization_events`), making them safe to move between **Windows** (`.data\media\backups\<shopId>\`), **macOS** (`.data/media/backups/<shopId>/`), and **Docker** deployments.

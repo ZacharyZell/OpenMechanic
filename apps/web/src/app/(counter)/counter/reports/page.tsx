@@ -10,6 +10,7 @@ import {
   FileDown,
   RefreshCw,
   ShieldAlert,
+  Timer,
   TrendingUp,
 } from 'lucide-react';
 import {
@@ -27,6 +28,7 @@ import {
   type ArAgingRow,
   type KpiReportResponse,
   type PayrollReportResponse,
+  type TechEfficiencyReportResponse,
 } from '@/lib/api-client';
 
 interface NormalizedKpi {
@@ -117,6 +119,9 @@ export default function ReportsPage() {
   const [kpi, setKpi] = useState<NormalizedKpi | null>(null);
   const [payrollRows, setPayrollRows] = useState<NormalizedTechPayrollRow[]>([]);
   const [payrollDisclaimer, setPayrollDisclaimer] = useState('');
+  const [techEfficiency, setTechEfficiency] =
+    useState<TechEfficiencyReportResponse | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const [totalArCents, setTotalArCents] = useState(0);
   const [arAccounts, setArAccounts] = useState<NormalizedArAccount[]>([]);
 
@@ -127,13 +132,15 @@ export default function ReportsPage() {
     const from = new Date(Date.now() - rangeDays * 86400_000).toISOString();
 
     try {
-      const [kpiRes, payRes, arRes] = await Promise.all([
+      const [kpiRes, payRes, arRes, effRes] = await Promise.all([
         reportsApi.getKpi({ from, to }) as Promise<KpiReportResponse & Record<string, unknown>>,
         reportsApi.getPayroll({ from, to }) as Promise<PayrollReportResponse & Record<string, unknown>>,
         reportsApi.getArAging() as Promise<ArAgingReportResponse & Record<string, unknown>>,
+        reportsApi.getTechEfficiency({ from, to }).catch(() => null),
       ]);
 
       setKpi(normalizeKpi(kpiRes));
+      setTechEfficiency(effRes);
 
       const rawTechs = Array.isArray(payRes.technicians) ? payRes.technicians : [];
       setPayrollRows(
@@ -208,6 +215,28 @@ export default function ReportsPage() {
   useEffect(() => {
     void loadReports();
   }, [loadReports]);
+
+  const hasActiveTechTimer = Boolean(
+    techEfficiency?.technicians.some((t) => Boolean(t.active_timer)),
+  );
+
+  useEffect(() => {
+    if (!hasActiveTechTimer) return;
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [hasActiveTechTimer]);
+
+  function formatLiveTimerSeconds(baseElapsed: number, generatedAt: string): string {
+    const baseMs = Date.parse(generatedAt);
+    const delta = Number.isNaN(baseMs)
+      ? 0
+      : Math.max(0, Math.floor((nowMs - baseMs) / 1000));
+    const total = Math.max(0, baseElapsed + delta);
+    const h = Math.floor(total / 3600);
+    const m = Math.floor((total % 3600) / 60);
+    const s = total % 60;
+    return [h, m, s].map((n) => String(n).padStart(2, '0')).join(':');
+  }
 
   async function handleExportPayrollCsv() {
     const to = new Date().toISOString();
@@ -343,6 +372,113 @@ export default function ReportsPage() {
           </Card>
         </section>
       )}
+
+      {/* Live Bay Timeclock & Tech Efficiency Board (V1.4) */}
+      <Card
+        density="compact"
+        padding="md"
+        className="flex flex-col gap-3"
+        data-testid="z20-tech-efficiency"
+      >
+        <CardHeader className="mb-0">
+          <div className="flex items-center gap-2">
+            <Timer
+              className="h-4 w-4 text-[var(--accent-primary)]"
+              aria-hidden="true"
+            />
+            <CardTitle>Bay Timeclock &amp; Tech Efficiency</CardTitle>
+          </div>
+          <Badge variant="outline" size="sm">
+            {techEfficiency?.technicians.filter((t) => t.active_timer).length ?? 0}{' '}
+            Active Bay Timers
+          </Badge>
+        </CardHeader>
+
+        {!techEfficiency || techEfficiency.technicians.length === 0 ? (
+          <div className="py-5 text-center text-xs text-[var(--text-muted)]">
+            No technician bay efficiency data available in this window.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+            {techEfficiency.technicians.map((tech) => {
+              const effVariant =
+                tech.efficiency_pct >= 100
+                  ? 'pass'
+                  : tech.efficiency_pct > 0
+                    ? 'monitor'
+                    : 'neutral';
+              return (
+                <div
+                  key={tech.tech_user_id}
+                  data-testid={`tech-efficiency-card-${tech.tech_user_id}`}
+                  className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 flex flex-col gap-2"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-sm font-bold text-[var(--text-primary)] truncate">
+                        {tech.tech_name}
+                      </div>
+                      <div className="text-[11px] text-[var(--text-muted)]">
+                        {tech.active_timer
+                          ? `Active: ${
+                              tech.active_timer.ro_number
+                                ? `RO #${tech.active_timer.ro_number}`
+                                : 'Bay Job'
+                            }${
+                              tech.active_timer.bay_label
+                                ? ` · ${tech.active_timer.bay_label}`
+                                : ''
+                            }`
+                          : 'No active timer running'}
+                      </div>
+                    </div>
+                    <Badge variant={effVariant} size="sm">
+                      <span className="tabular-nums">
+                        {tech.efficiency_pct.toFixed(1)}% Eff.
+                      </span>
+                    </Badge>
+                  </div>
+
+                  {tech.active_timer && (
+                    <div className="rounded-md border border-[var(--pass-solid)] bg-[var(--pass-bg)] text-[var(--pass-fg)] px-2.5 py-1.5 flex items-center justify-between gap-2 text-xs">
+                      <span className="truncate font-semibold">
+                        {tech.active_timer.job_title ?? 'Job Timer'}
+                      </span>
+                      <span className="mono-code font-bold tabular-nums shrink-0">
+                        {formatLiveTimerSeconds(
+                          tech.active_timer.elapsed_seconds,
+                          techEfficiency.generated_at,
+                        )}
+                      </span>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-3 gap-2 pt-1 border-t border-[var(--border-subtle)] text-[11px] tabular-nums">
+                    <div>
+                      <div className="text-[var(--text-muted)]">Flagged</div>
+                      <div className="font-bold text-[var(--text-primary)]">
+                        {tech.flagged_hours.toFixed(2)}h
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[var(--text-muted)]">Clocked</div>
+                      <div className="font-bold text-[var(--text-primary)]">
+                        {(tech.clocked_minutes / 60).toFixed(2)}h
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[var(--text-muted)]">Billed</div>
+                      <div className="font-bold text-[var(--accent-primary)]">
+                        {tech.billed_hours.toFixed(2)}h
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </Card>
 
       {/* Tech Flat-Rate vs Clocked Payroll Table */}
       <Card density="compact" padding="md" className="flex flex-col gap-3">

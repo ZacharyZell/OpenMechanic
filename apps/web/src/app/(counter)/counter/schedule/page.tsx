@@ -6,6 +6,8 @@ import {
   CalendarClock,
   CheckCircle2,
   Clock,
+  Copy,
+  Globe,
   MessageSquare,
   Plus,
   RefreshCw,
@@ -25,6 +27,7 @@ import {
 import {
   ApiError,
   apiFetch,
+  appointmentsApi,
   commsApi,
   getEventsStreamUrl,
   intakeApi,
@@ -57,6 +60,9 @@ export default function ScheduleAndCommsPage() {
   } | null>(null);
 
   const [appointments, setAppointments] = useState<AppointmentRecord[]>([]);
+  const [requestedBookings, setRequestedBookings] = useState<AppointmentRecord[]>([]);
+  const [requestBays, setRequestBays] = useState<Record<string, string>>({});
+  const [publicSlug, setPublicSlug] = useState('genuine-motors');
   const [bayCapacity, setBayCapacity] = useState<BayCapacityStat[]>([]);
   const [statusFilter, setStatusFilter] = useState<AppointmentStatus | 'ALL'>('ALL');
 
@@ -95,34 +101,46 @@ export default function ScheduleAndCommsPage() {
     setLoading(true);
     setErrorMsg(null);
     try {
-      const [apptRes, msgRes, custRes, teamRes] = await Promise.all([
-        apiFetch<{
-          appointments: AppointmentRecord[];
-          bay_capacity?: BayCapacityStat[];
-        }>(
-          `/v1/appointments${statusFilter !== 'ALL' ? `?status=${statusFilter}` : ''}`,
-        ),
-        apiFetch<{
-          messages: CustomerMessageRecord[];
-          unread_count?: number;
-        }>(
-          `/v1/messages${
-            unreadOnly || advisorFilter !== 'ALL'
-              ? `?${new URLSearchParams({
-                  ...(unreadOnly ? { unread_only: 'true' } : {}),
-                  ...(advisorFilter !== 'ALL'
-                    ? { advisor_id: advisorFilter }
-                    : {}),
-                }).toString()}`
-              : ''
-          }`,
-        ),
-        intakeApi.listCustomers().catch(() => ({ customers: [] })),
-        settingsApi.getTeam().catch(() => ({ team: [] })),
-      ]);
+      const [apptRes, reqRes, msgRes, custRes, teamRes, settingsRes] =
+        await Promise.all([
+          apiFetch<{
+            appointments: AppointmentRecord[];
+            bay_capacity?: BayCapacityStat[];
+          }>(
+            `/v1/appointments${statusFilter !== 'ALL' ? `?status=${statusFilter}` : ''}`,
+          ),
+          apiFetch<{ appointments: AppointmentRecord[] }>(
+            '/v1/appointments?status=REQUESTED',
+          ).catch(() => ({ appointments: [] as AppointmentRecord[] })),
+          apiFetch<{
+            messages: CustomerMessageRecord[];
+            unread_count?: number;
+          }>(
+            `/v1/messages${
+              unreadOnly || advisorFilter !== 'ALL'
+                ? `?${new URLSearchParams({
+                    ...(unreadOnly ? { unread_only: 'true' } : {}),
+                    ...(advisorFilter !== 'ALL'
+                      ? { advisor_id: advisorFilter }
+                      : {}),
+                  }).toString()}`
+                : ''
+            }`,
+          ),
+          intakeApi.listCustomers().catch(() => ({ customers: [] })),
+          settingsApi.getTeam().catch(() => ({ team: [] })),
+          settingsApi.getSettings().catch(() => null),
+        ]);
 
       setAppointments(apptRes.appointments ?? []);
+      setRequestedBookings(reqRes.appointments ?? []);
       setBayCapacity(apptRes.bay_capacity ?? []);
+      const maybeSlug = (
+        settingsRes?.shop as unknown as { public_slug?: string | null } | undefined
+      )?.public_slug;
+      if (maybeSlug) {
+        setPublicSlug(maybeSlug);
+      }
       setMessages(msgRes.messages ?? []);
       setUnreadCount(Number(msgRes.unread_count ?? 0));
       setCustomers(custRes.customers ?? []);
@@ -177,6 +195,7 @@ export default function ScheduleAndCommsPage() {
     });
     const refresh = () => void loadScheduleAndComms();
     source.addEventListener('appointment.updated', refresh);
+    source.addEventListener('schedule.request_created', refresh);
     source.addEventListener('comms.message_created', refresh);
     return () => source.close();
   }, [loadScheduleAndComms]);
@@ -215,6 +234,38 @@ export default function ScheduleAndCommsPage() {
       );
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function handleConfirmOnlineRequest(appt: AppointmentRecord) {
+    setBusy(true);
+    setErrorMsg(null);
+    setFeedback(null);
+    const chosenBay = requestBays[appt.id] || appt.bay_label || 'Bay 1';
+    try {
+      await appointmentsApi.confirm(appt.id, { bay_label: chosenBay });
+      setFeedback({
+        message: `Confirmed online request ${appt.request_ref ?? ''} for ${appt.customer_name ?? 'Customer'} in ${chosenBay}.`,
+      });
+      await loadScheduleAndComms();
+    } catch (err) {
+      setErrorMsg(
+        err instanceof ApiError
+          ? err.message
+          : 'Failed to confirm online booking request.',
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleCopyBookingLink() {
+    const url = `${window.location.origin}/book/${publicSlug}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      setFeedback({ message: `Copied public booking link: ${url}` });
+    } catch {
+      setFeedback({ message: `Public booking link: ${url}` });
     }
   }
 
@@ -281,6 +332,16 @@ export default function ScheduleAndCommsPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            variant="secondary"
+            size="compact"
+            onClick={() => void handleCopyBookingLink()}
+            leftIcon={<Copy className="h-3.5 w-3.5" aria-hidden="true" />}
+            data-testid="copy-booking-link-btn"
+          >
+            Copy Booking Link
+          </Button>
           <Button
             type="button"
             variant="secondary"
@@ -369,13 +430,126 @@ export default function ScheduleAndCommsPage() {
         </div>
       )}
 
+      {/* Incoming Online Booking Requests (V1.4) */}
+      <Card
+        density="compact"
+        padding="md"
+        className="flex flex-col gap-3"
+        data-testid="online-booking-requests-panel"
+      >
+        <CardHeader className="mb-0">
+          <div className="flex items-center gap-2">
+            <Globe
+              className="h-4 w-4 text-[var(--accent-primary)]"
+              aria-hidden="true"
+            />
+            <CardTitle>
+              Online Booking Requests ({requestedBookings.length})
+            </CardTitle>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              href={`/book/${publicSlug}`}
+              className="text-xs font-semibold text-[var(--accent-primary)] hover:underline"
+            >
+              Preview /book/{publicSlug} →
+            </Link>
+          </div>
+        </CardHeader>
+
+        {requestedBookings.length === 0 ? (
+          <div className="py-3 text-xs text-[var(--text-muted)]">
+            No pending online booking requests. Share your public booking URL via Copy Booking Link above.
+          </div>
+        ) : (
+          <div className="flex flex-col gap-2">
+            {requestedBookings.map((req) => {
+              const chosenBay = requestBays[req.id] || req.bay_label || 'Bay 1';
+              return (
+                <div
+                  key={req.id}
+                  data-testid={`online-request-card-${req.id}`}
+                  className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] p-3 flex flex-col md:flex-row md:items-center justify-between gap-3"
+                >
+                  <div className="min-w-0 flex flex-col gap-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Badge variant="urgent" size="sm">
+                        REQUESTED
+                      </Badge>
+                      {req.request_ref && (
+                        <Badge variant="outline" mono size="sm">
+                          {req.request_ref}
+                        </Badge>
+                      )}
+                      {req.is_waiter && (
+                        <Badge variant="monitor" solid size="sm">
+                          WAITER
+                        </Badge>
+                      )}
+                      <span className="tabular-nums text-xs font-bold text-[var(--text-primary)]">
+                        {new Date(req.scheduled_start).toLocaleString([], {
+                          month: 'short',
+                          day: 'numeric',
+                          hour: 'numeric',
+                          minute: '2-digit',
+                        })}
+                      </span>
+                    </div>
+                    <div className="text-xs font-bold text-[var(--text-primary)]">
+                      {req.customer_name ?? 'Customer'} ·{' '}
+                      <span className="font-semibold text-[var(--text-secondary)]">
+                        {req.vehicle_label ?? 'Vehicle'}
+                      </span>
+                    </div>
+                    {req.concern_summary && (
+                      <div className="text-[11px] text-[var(--text-muted)]">
+                        {req.concern_summary}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <select
+                      aria-label={`Assign bay for ${req.customer_name ?? 'request'}`}
+                      value={chosenBay}
+                      onChange={(e) =>
+                        setRequestBays((prev) => ({
+                          ...prev,
+                          [req.id]: e.target.value,
+                        }))
+                      }
+                      className="min-h-[34px] px-2.5 rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] text-xs font-semibold text-[var(--text-primary)]"
+                    >
+                      <option value="Bay 1">Bay 1</option>
+                      <option value="Bay 2">Bay 2</option>
+                      <option value="Bay 3">Bay 3</option>
+                      <option value="Bay 4">Bay 4</option>
+                    </select>
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="compact"
+                      loading={busy}
+                      onClick={() => void handleConfirmOnlineRequest(req)}
+                      data-testid={`confirm-booking-${req.id}`}
+                    >
+                      Confirm &amp; Assign Bay
+                    </Button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </Card>
+
       {/* Main Split: Appointments (7 cols) + Advisor Comms Inbox (5 cols) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
         <Card density="compact" padding="md" className="lg:col-span-7 flex flex-col gap-3">
           <CardHeader className="mb-0">
             <CardTitle>Appointments ({appointments.length})</CardTitle>
             <div className="flex flex-wrap gap-1.5">
-              {(['ALL', 'BOOKED', 'CONFIRMED', 'CHECKED_IN'] as const).map((st) => (
+              {(['ALL', 'REQUESTED', 'BOOKED', 'CONFIRMED', 'CHECKED_IN'] as const).map((st) => (
                 <Button
                   key={st}
                   type="button"
@@ -412,7 +586,9 @@ export default function ScheduleAndCommsPage() {
                             ? 'pass'
                             : appt.status === 'CONFIRMED'
                               ? 'accent'
-                              : 'monitor'
+                              : appt.status === 'REQUESTED'
+                                ? 'urgent'
+                                : 'monitor'
                         }
                         size="sm"
                       >

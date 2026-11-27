@@ -153,11 +153,24 @@ export default function HomePage() {
           <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-[var(--text-primary)]">
             OpenMechanic — Genuine Motors
           </h1>
-          <p className="text-sm sm:text-base text-[var(--text-secondary)] max-w-2xl">
-            68 Hamilton Dr, Suite H, Novato, CA 94949 · (415) 382-0368 · Unified
-            counter estimating, offline bay DVI, parts &amp; core tracking, and
-            zero-login customer approvals.
-          </p>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="text-sm sm:text-base text-[var(--text-secondary)] max-w-2xl">
+              68 Hamilton Dr, Suite H, Novato, CA 94949 · (415) 382-0368 · Unified
+              counter estimating, offline bay DVI, parts &amp; core tracking, and
+              zero-login customer approvals.
+            </p>
+            <Link href="/book/genuine-motors" className="shrink-0">
+              <Button
+                variant="primary"
+                size="touch"
+                leftIcon={<CalendarClock className="h-4 w-4" />}
+                rightIcon={<ArrowRight className="h-4 w-4" />}
+                data-testid="book-service-online-cta"
+              >
+                Book Service Online
+              </Button>
+            </Link>
+          </div>
         </section>
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">

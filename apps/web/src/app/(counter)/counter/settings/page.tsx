@@ -2,12 +2,15 @@
 
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  Archive,
   CheckCircle2,
   Cpu,
+  Download,
   KeyRound,
   Plus,
   RefreshCw,
   Save,
+  ShieldAlert,
   ShieldCheck,
   Sparkles,
   Trash2,
@@ -33,12 +36,16 @@ import {
 import {
   ApiError,
   apiFetch,
+  backupsApi,
   formatCents,
   integrationsApi,
   settingsApi,
   type AdapterStatusSummary,
+  type BackupRestoreSummary,
+  type BackupVerifyResponse,
   type CannedJobDetail,
   type IntegrationProvider,
+  type ShopBackupSnapshotRecord,
   type ShopIntegrationSummary,
   type ShopSettingsResponse,
   type TeamMemberSummary,
@@ -49,7 +56,8 @@ type SettingsTab =
   | 'tax_matrices'
   | 'canned_jobs'
   | 'integrations'
-  | 'byo_integrations';
+  | 'byo_integrations'
+  | 'backups';
 
 interface ProviderFieldSpec {
   key: string;
@@ -239,6 +247,20 @@ export default function ShopSettingsPage() {
     null,
   );
 
+  // Verified Shop Backups (V1.4)
+  const [backupSnapshots, setBackupSnapshots] = useState<
+    ShopBackupSnapshotRecord[]
+  >([]);
+  const [backupRbacBlocked, setBackupRbacBlocked] = useState(false);
+  const [backupLabel, setBackupLabel] = useState('');
+  const [backupBusy, setBackupBusy] = useState(false);
+  const [verifyResults, setVerifyResults] = useState<
+    Record<string, BackupVerifyResponse>
+  >({});
+  const [restoreJsonText, setRestoreJsonText] = useState('');
+  const [restoreSummary, setRestoreSummary] =
+    useState<BackupRestoreSummary | null>(null);
+
   const hydrateFromSettings = useCallback((data: ExtendedSettingsResponse) => {
     if (data.shop) {
       setShopName(data.shop.name ?? '');
@@ -304,19 +326,31 @@ export default function ShopSettingsPage() {
     setLoading(true);
     setErrorMsg(null);
     try {
-      const [settingsRes, teamRes, integrationsRes] = await Promise.all([
-        settingsApi.getSettings() as Promise<ExtendedSettingsResponse>,
-        settingsApi.getTeam().catch(() => ({ team: [] })),
-        apiFetch<{ integrations: ShopIntegrationSummary[] }>(
-          '/v1/shop/integrations',
-        ).catch(() => ({ integrations: [] })),
-      ]);
+      const [settingsRes, teamRes, integrationsRes, backupsRes] =
+        await Promise.all([
+          settingsApi.getSettings() as Promise<ExtendedSettingsResponse>,
+          settingsApi.getTeam().catch(() => ({ team: [] })),
+          apiFetch<{ integrations: ShopIntegrationSummary[] }>(
+            '/v1/shop/integrations',
+          ).catch(() => ({ integrations: [] })),
+          backupsApi
+            .list()
+            .then((res) => ({ blocked: false, snapshots: res.snapshots }))
+            .catch((err) => ({
+              blocked: err instanceof ApiError && err.status === 403,
+              snapshots: [] as ShopBackupSnapshotRecord[],
+            })),
+        ]);
       hydrateFromSettings(settingsRes);
       if (teamRes.team.length > 0) {
         setTeam(teamRes.team);
       }
       if (integrationsRes.integrations.length > 0) {
         setByoIntegrations(integrationsRes.integrations);
+      }
+      setBackupRbacBlocked(backupsRes.blocked);
+      if (!backupsRes.blocked) {
+        setBackupSnapshots(backupsRes.snapshots);
       }
     } catch (err) {
       setErrorMsg(
@@ -395,6 +429,119 @@ export default function ShopSettingsPage() {
       );
     } finally {
       setBusyProvider(null);
+    }
+  }
+
+  async function handleCreateBackupSnapshot(e: React.FormEvent) {
+    e.preventDefault();
+    setBackupBusy(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      const res = await backupsApi.create({
+        label: backupLabel.trim() || undefined,
+      });
+      setBackupSnapshots((prev) => [res.snapshot, ...prev]);
+      setBackupLabel('');
+      setSuccessMsg(
+        `Created SHA-256 verified backup snapshot "${res.snapshot.label}".`,
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof ApiError
+          ? err.message
+          : 'Failed to create backup snapshot.',
+      );
+    } finally {
+      setBackupBusy(false);
+    }
+  }
+
+  async function handleVerifyBackup(id: string) {
+    setBackupBusy(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      const res = await backupsApi.verify(id);
+      setVerifyResults((prev) => ({ ...prev, [id]: res }));
+      setSuccessMsg(
+        res.valid
+          ? `Backup checksum verified (${res.actual_sha256.slice(0, 12)}...).`
+          : 'Backup checksum mismatch detected!',
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof ApiError ? err.message : 'Failed to verify backup.',
+      );
+    } finally {
+      setBackupBusy(false);
+    }
+  }
+
+  async function handleDownloadBackup(snap: ShopBackupSnapshotRecord) {
+    setErrorMsg(null);
+    const url = backupsApi.getDownloadUrl(snap.id);
+    try {
+      const res = await fetch(url, { credentials: 'include' });
+      if (!res.ok) {
+        setErrorMsg(`Backup download failed (${res.status}).`);
+        return;
+      }
+      const text = await res.text();
+      setRestoreJsonText(text);
+      const blob = new Blob([text], { type: 'application/json' });
+      const objUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = objUrl;
+      a.download = `openmechanic-backup-${snap.id.slice(0, 8)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(objUrl);
+      setSuccessMsg(`Downloaded JSON snapshot "${snap.label}".`);
+    } catch {
+      setErrorMsg('Unable to download backup bundle.');
+    }
+  }
+
+  async function handleDryRunRestoreCheck() {
+    setBackupBusy(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      let jsonText = restoreJsonText.trim();
+      if (!jsonText && backupSnapshots[0]) {
+        const res = await fetch(backupsApi.getDownloadUrl(backupSnapshots[0].id), {
+          credentials: 'include',
+        });
+        if (!res.ok) {
+          throw new Error(`Unable to load snapshot (${res.status}).`);
+        }
+        jsonText = await res.text();
+        setRestoreJsonText(jsonText);
+      }
+      if (!jsonText) {
+        setErrorMsg('Create a backup snapshot or paste/upload a JSON bundle first.');
+        return;
+      }
+      const parsed = JSON.parse(jsonText) as Record<string, unknown>;
+      const preview = await backupsApi.restorePreview(parsed);
+      setRestoreSummary(preview);
+      setSuccessMsg(
+        preview.valid
+          ? `Dry-run restore passed: ${preview.counts.customers} customers, ${preview.counts.vehicles} vehicles, ${preview.counts.canned_jobs} canned jobs ready.`
+          : 'Dry-run restore flagged validation warnings.',
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof ApiError
+          ? err.message
+          : err instanceof Error
+            ? err.message
+            : 'Invalid JSON backup bundle.',
+      );
+    } finally {
+      setBackupBusy(false);
     }
   }
 
@@ -595,6 +742,11 @@ export default function ShopSettingsPage() {
             key: 'byo_integrations' as const,
             label: 'BYO Integrations',
             Icon: KeyRound,
+          },
+          {
+            key: 'backups' as const,
+            label: `Backups (${backupSnapshots.length})`,
+            Icon: Archive,
           },
         ].map(({ key, label, Icon }) => (
           <Button
@@ -1309,6 +1461,262 @@ export default function ShopSettingsPage() {
               );
             })}
           </div>
+        </div>
+      )}
+
+      {/* TAB 6: VERIFIED SHOP BACKUPS & DRY-RUN RESTORE (V1.4) */}
+      {activeTab === 'backups' && (
+        <div className="flex flex-col gap-4" data-testid="z21-backups">
+          {backupRbacBlocked ? (
+            <Card density="compact" padding="md">
+              <div className="flex items-start gap-2 text-xs sm:text-sm font-semibold text-[var(--monitor-fg)]">
+                <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
+                <span>
+                  Owner or Manager role required to create, verify, or restore encrypted-free shop backup bundles.
+                </span>
+              </div>
+            </Card>
+          ) : (
+            <>
+              <Card density="compact" padding="md">
+                <CardHeader>
+                  <div>
+                    <CardTitle>
+                      Verified Shop Backup Snapshots (SHA-256)
+                    </CardTitle>
+                    <p className="text-xs text-[var(--text-secondary)] mt-0.5">
+                      Creates portable JSON snapshots excluding user password hashes and BYO integration secrets.
+                    </p>
+                  </div>
+                  <Badge variant="pass" size="sm">
+                    Zero Vendor Lock-In
+                  </Badge>
+                </CardHeader>
+
+                <form
+                  onSubmit={(e) => void handleCreateBackupSnapshot(e)}
+                  className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end mt-3"
+                >
+                  <div className="sm:col-span-8">
+                    <Input
+                      label="Snapshot Label (optional)"
+                      value={backupLabel}
+                      onChange={(e) => setBackupLabel(e.target.value)}
+                      placeholder="Pre-month-end snapshot"
+                      data-testid="backup-label-input"
+                    />
+                  </div>
+                  <div className="sm:col-span-4">
+                    <Button
+                      type="submit"
+                      variant="primary"
+                      size="md"
+                      fullWidth
+                      loading={backupBusy}
+                      leftIcon={<Archive className="h-4 w-4" aria-hidden="true" />}
+                      data-testid="create-backup-snapshot-btn"
+                    >
+                      Create Backup Snapshot
+                    </Button>
+                  </div>
+                </form>
+              </Card>
+
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+                <Card density="compact" padding="md" className="lg:col-span-7 flex flex-col gap-2.5">
+                  <CardHeader className="mb-0">
+                    <CardTitle>
+                      Snapshot History ({backupSnapshots.length})
+                    </CardTitle>
+                  </CardHeader>
+
+                  {backupSnapshots.length === 0 ? (
+                    <div className="py-6 text-center text-xs text-[var(--text-muted)]">
+                      No backup snapshots recorded yet. Create your first snapshot above.
+                    </div>
+                  ) : (
+                    <div className="flex flex-col gap-2">
+                      {backupSnapshots.map((snap) => {
+                        const verifyRes = verifyResults[snap.id];
+                        return (
+                          <div
+                            key={snap.id}
+                            data-testid={`backup-snapshot-${snap.id}`}
+                            className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 flex flex-col gap-2"
+                          >
+                            <div className="flex flex-wrap items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <div className="text-xs font-bold text-[var(--text-primary)]">
+                                  {snap.label}
+                                </div>
+                                <div className="text-[11px] text-[var(--text-muted)] flex flex-wrap gap-x-3 gap-y-0.5 mt-0.5 tabular-nums">
+                                  <span>
+                                    {new Date(snap.created_at).toLocaleString()}
+                                  </span>
+                                  <span>Schema v{snap.schema_version}</span>
+                                  <span>
+                                    {(snap.byte_size / 1024).toFixed(1)} KB
+                                  </span>
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                {verifyRes ? (
+                                  <Badge
+                                    variant={verifyRes.valid ? 'pass' : 'urgent'}
+                                    size="sm"
+                                    data-testid={`backup-verify-badge-${snap.id}`}
+                                  >
+                                    {verifyRes.valid
+                                      ? 'SHA-256 Verified'
+                                      : 'Checksum Mismatch'}
+                                  </Badge>
+                                ) : (
+                                  <Badge variant="outline" size="sm">
+                                    {snap.format}
+                                  </Badge>
+                                )}
+                              </div>
+                            </div>
+
+                            <div className="text-[11px] mono-code text-[var(--text-muted)] truncate">
+                              SHA-256: {snap.sha256_checksum}
+                            </div>
+
+                            <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-[var(--border-subtle)]">
+                              <div className="flex flex-wrap gap-2 text-[11px] text-[var(--text-secondary)] tabular-nums">
+                                {Object.entries(snap.record_counts_jsonb ?? {})
+                                  .slice(0, 4)
+                                  .map(([k, v]) => (
+                                    <span key={k}>
+                                      {k.replace(/_/g, ' ')}: <strong>{v}</strong>
+                                    </span>
+                                  ))}
+                              </div>
+
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <Button
+                                  type="button"
+                                  variant="secondary"
+                                  size="compact"
+                                  loading={backupBusy}
+                                  onClick={() => void handleVerifyBackup(snap.id)}
+                                  data-testid={`verify-backup-${snap.id}`}
+                                >
+                                  Verify
+                                </Button>
+                                <Button
+                                  type="button"
+                                  variant="secondary"
+                                  size="compact"
+                                  onClick={() => void handleDownloadBackup(snap)}
+                                  leftIcon={
+                                    <Download
+                                      className="h-3.5 w-3.5"
+                                      aria-hidden="true"
+                                    />
+                                  }
+                                  data-testid={`download-backup-${snap.id}`}
+                                >
+                                  Download JSON
+                                </Button>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </Card>
+
+                <Card density="compact" padding="md" className="lg:col-span-5 flex flex-col gap-3">
+                  <CardHeader className="mb-0">
+                    <CardTitle>Dry-Run Restore Verification</CardTitle>
+                  </CardHeader>
+
+                  <p className="text-xs text-[var(--text-secondary)]">
+                    Validate an exported backup bundle before importing. Zero database rows are mutated during Dry-Run Restore Check.
+                  </p>
+
+                  <input
+                    type="file"
+                    accept=".json,application/json"
+                    data-testid="restore-file-input"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (!file) return;
+                      void file.text().then((txt) => setRestoreJsonText(txt));
+                    }}
+                    className="text-xs text-[var(--text-secondary)] file:mr-3 file:py-1.5 file:px-3 file:rounded-md file:border file:border-[var(--border-strong)] file:bg-[var(--bg-surface-alt)] file:text-xs file:font-semibold file:text-[var(--text-primary)]"
+                  />
+
+                  <textarea
+                    rows={5}
+                    value={restoreJsonText}
+                    onChange={(e) => setRestoreJsonText(e.target.value)}
+                    placeholder="Paste backup JSON bundle here or click Dry-Run Restore Check to inspect the latest snapshot..."
+                    data-testid="restore-json-textarea"
+                    className="w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2.5 py-2 text-xs mono-code text-[var(--text-primary)]"
+                  />
+
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="md"
+                    loading={backupBusy}
+                    onClick={() => void handleDryRunRestoreCheck()}
+                    data-testid="dry-run-restore-btn"
+                  >
+                    Dry-Run Restore Check
+                  </Button>
+
+                  {restoreSummary && (
+                    <div
+                      data-testid="restore-preview-summary"
+                      className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] p-3 text-xs flex flex-col gap-1.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-[var(--text-primary)]">
+                          Dry-Run Restore Preview
+                        </span>
+                        <Badge
+                          variant={restoreSummary.valid ? 'pass' : 'urgent'}
+                          size="sm"
+                        >
+                          {restoreSummary.valid ? 'Valid Bundle' : 'Invalid'}
+                        </Badge>
+                      </div>
+                      <div className="mono-code text-[11px] text-[var(--text-muted)] truncate">
+                        SHA-256: {restoreSummary.sha256_checksum}
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5 tabular-nums pt-1 border-t border-[var(--border-subtle)]">
+                        <span>
+                          Customers: <strong>{restoreSummary.counts.customers}</strong>
+                        </span>
+                        <span>
+                          Vehicles: <strong>{restoreSummary.counts.vehicles}</strong>
+                        </span>
+                        <span>
+                          Canned Jobs: <strong>{restoreSummary.counts.canned_jobs}</strong>
+                        </span>
+                        <span>
+                          Vendors: <strong>{restoreSummary.counts.vendors}</strong>
+                        </span>
+                        <span>
+                          Catalog Items:{' '}
+                          <strong>{restoreSummary.counts.vendor_catalog_items}</strong>
+                        </span>
+                      </div>
+                      {restoreSummary.warnings.length > 0 && (
+                        <div className="text-[11px] text-[var(--monitor-fg)]">
+                          {restoreSummary.warnings.join(' · ')}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </Card>
+              </div>
+            </>
+          )}
         </div>
       )}
     </div>

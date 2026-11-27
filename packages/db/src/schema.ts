@@ -2,6 +2,7 @@ import {
   bigint,
   boolean,
   customType,
+  date,
   integer,
   jsonb,
   numeric,
@@ -58,6 +59,8 @@ export const shops = pgTable('shops', {
   nextInvoiceNumber: integer('next_invoice_number').notNull().default(1001),
   roNumberOffset: integer('ro_number_offset').notNull().default(1001),
   invoiceNumberOffset: integer('invoice_number_offset').notNull().default(1001),
+  publicSlug: text('public_slug'),
+  onlineBookingEnabled: boolean('online_booking_enabled').notNull().default(true),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
@@ -880,6 +883,8 @@ export const appointments = pgTable('appointments', {
   estimatedHours: numeric('estimated_hours', { precision: 8, scale: 2 }).notNull().default('1.00'),
   isWaiter: boolean('is_waiter').notNull().default(false),
   status: text('status').notNull().default('BOOKED'),
+  source: text('source').notNull().default('COUNTER'),
+  requestRef: text('request_ref'),
   concernSummary: text('concern_summary'),
   notes: text('notes'),
   version: integer('version').notNull().default(1),
@@ -947,4 +952,51 @@ export const shopIntegrations = pgTable('shop_integrations', {
   lastTestedAt: timestamp('last_tested_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+// ============================================================================
+// 13. Retention Follow-Ups & Verified Shop Backup Snapshots (V1.4)
+// ============================================================================
+
+export const retentionFollowups = pgTable('retention_followups', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id),
+  customerId: uuid('customer_id')
+    .notNull()
+    .references(() => customers.id),
+  vehicleId: uuid('vehicle_id')
+    .notNull()
+    .references(() => vehicles.id),
+  sourceRoId: uuid('source_ro_id').references(() => repairOrders.id),
+  sourceJobId: uuid('source_job_id').references(() => jobs.id),
+  kind: text('kind').notNull(),
+  title: text('title').notNull(),
+  reasonSummary: text('reason_summary'),
+  dueDate: date('due_date').notNull(),
+  estimatedCents: bigint('estimated_cents', { mode: 'bigint' }).notNull().default(0n),
+  status: text('status').notNull().default('OPEN'),
+  snoozedUntil: date('snoozed_until'),
+  sentAt: timestamp('sent_at', { withTimezone: true }),
+  sentChannel: text('sent_channel'),
+  bookedAppointmentId: uuid('booked_appointment_id').references(() => appointments.id),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const shopBackupSnapshots = pgTable('shop_backup_snapshots', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id),
+  createdByUserId: uuid('created_by_user_id').references(() => users.id),
+  label: text('label').notNull(),
+  format: text('format').notNull().default('JSON_BUNDLE'),
+  schemaVersion: text('schema_version').notNull(),
+  recordCountsJsonb: jsonb('record_counts_jsonb').notNull().default({}),
+  sha256Checksum: text('sha256_checksum').notNull(),
+  byteSize: bigint('byte_size', { mode: 'bigint' }).notNull(),
+  storagePath: text('storage_path').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });

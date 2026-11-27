@@ -305,6 +305,33 @@ Stage 2 builders (`contracts-finance-builder`, `db-rls-builder`, `api-domain-bui
   - `@qa-security-verifier` (#92) verified `pnpm build` (9/9, 14/14 Next.js routes) and `pnpm --filter @openmechanic/e2e test:e2e` (4/4 files, 13/13 tests incl. `stage5-v13.spec.ts` 4/4, 0 `axe-core` `color-contrast` violations, 0 horizontal overflow across `1440px`/`720px`/`344px` in `daylight` & `underlift`).
   - **1:1 Screenshot Visual Audit:** Directly inspected all 9 V1.3 captures (`Z15-INTEGRATIONS`, `full-integrations-{daylight,underlift}`, `Z16-VENDOR-CATALOG`, `full-catalog-{daylight,underlift}`, `Z17-STICKERS`, `full-stickers-{daylight,underlift}`) — masked secret previews (`AC01****4567`, `sk_t****0000`), unified catalog matrix pricing, and `2"x1"` thermal sticker rendering are clean and high-contrast in both themes.
 
+---
+
+## Part IX: V1.4 Revenue, Retention & Shop-Floor Ops (v0.4.0) Ship Audit
+
+### Final Verdict: `[V1.4 SHIP: APPROVED]` — All 12 Guardrails, Migration `0005` RLS/`om_portal`, Retention BigInt Scanner, Verified Backups, RBAC & 12 V1.4 Visual QA Captures Pass
+
+**Verified Implementation, Security & Integrity Evidence:**
+- **Database Migration, RLS & `om_portal` RPC (`packages/db/migrations/0005_retention_booking_and_backups.sql`):**
+  - `shops` adds `public_slug` (`UNIQUE`) and `online_booking_enabled`; `appointments` adds `'REQUESTED'` status, `source`, and `request_ref`.
+  - Both `retention_followups` and `shop_backup_snapshots` enforce `ENABLE` + `FORCE ROW LEVEL SECURITY` with symmetric `USING`/`WITH CHECK` policies on `om_app`, `REVOKE ALL` from `om_portal`, `BIGINT` money/byte checks (`>= 0`), and dedup/due-date indexes.
+  - `public.resolve_public_booking_shop(TEXT)` is defined `STABLE SECURITY DEFINER SET search_path = pg_catalog, public`, returning only public non-PII shop profile/warranty columns where `online_booking_enabled = true`, with `REVOKE ALL FROM PUBLIC; GRANT EXECUTE TO om_portal, om_app;`.
+- **Retention Scanner & Outreach (`apps/worker/src/jobs/retention-scanner.ts`, `apps/api/src/routes/retention.ts`):**
+  - Declined/deferred jobs and due maintenance ROs are aggregated using `BigInt` integer cents and idempotently upserted (`ON CONFLICT ... DO NOTHING`), with zero-config `sms:` share URIs, outbound message creation, `BOOKED` appointment conversion (`source='FOLLOWUP'`), and `audit_logs`.
+- **Public Online Booking & Schedule Confirmation (`apps/api/src/routes/{booking,schedule-comms}.ts`):**
+  - `GET /v1/public/book/:slug` resolves via `ctx.portalPool` -> `public.resolve_public_booking_shop($1)` and computes non-PII slot availability inside `runTenantTx`.
+  - `POST /v1/public/book/:slug/requests` writes `REQUESTED` `ONLINE_BOOKING` appointments inside `runTenantTx`, appends `audit_logs`, and publishes `schedule.request_created`. `POST /v1/appointments/:id/confirm` enforces `expected_version` `409` optimistic locking.
+- **Live Tech Efficiency (`apps/api/src/routes/reports.ts`):**
+  - `GET /v1/reports/tech-efficiency` computes `efficiency_bps` and `efficiency_pct` via integer/`BigInt` `mulDivHalfUp` and `hoursToHundredths`, paired with the statutory CA Labor Code § 226.2 payroll separation disclaimer.
+- **Verified Backups & Restore (`apps/api/src/routes/backups.ts`):**
+  - All `/v1/shop/backups*` routes enforce `requireRoles(session, ['OWNER', 'MANAGER'])`, exclude `users.password_hash` and `shop_integrations.encrypted_config_jsonb`, validate UUID + `path.resolve` containment (`resolveSafeBackupPath`), verify SHA-256 checksums via `timingSafeEqual` (`verifySha256Hex`), and re-scope restored rows (`canned_jobs`, `vendors`, `vendor_catalog_items`, `customers`, `vehicles`) strictly to `session.shopId` without touching immutable tables (`audit_logs`, `invoices`, `payments`, `authorization_events`).
+- **Push Protection & Directly Executed Suites:**
+  - Secret-literal regex scan (`AC...`, `sk_live_/sk_test_...`, `whsec_...`) returned `NO_SECRET_LITERALS`.
+  - `pnpm typecheck`: 9/9 workspace packages pass.
+  - Directly executed suites after final V1.4 edits: `@openmechanic/worker` 6/6, `@openmechanic/api` 18/18 (`api.test.ts` 4/4, `stage3.test.ts` 3/3, `v12.test.ts` 4/4, `v13.test.ts` 3/3, `v14.test.ts` 4/4), `@openmechanic/rls-tests` 15/15 (PG 17; EXPLAIN ANALYZE 0.039 ms Dispatch Board / 0.033 ms 50-line RO, 0 Seq Scan).
+  - `@qa-security-verifier` (#101) verified `pnpm build` (9/9, 14/14 routes), `@openmechanic/contracts` 9/9, `@openmechanic/finance` 17/17, `@openmechanic/db` 5/5, `@openmechanic/adapters` 8/8, and `pnpm --filter @openmechanic/e2e test:e2e` (5/5 files, 17/17 tests incl. `stage6-v14.spec.ts` 4/4, 0 `axe-core` `color-contrast` violations, 0 horizontal overflow across `1440px`/`720px`/`344px` in `daylight` & `underlift`).
+  - **1:1 Screenshot Visual Audit:** Directly inspected all 12 V1.4 captures (`Z18-FOLLOWUPS`, `full-followups-{daylight,underlift}`, `Z19-PUBLIC-BOOKING`, `full-booking-{daylight,underlift}`, `Z20-TECH-EFFICIENCY`, `full-reports-v14-{daylight,underlift}`, `Z21-BACKUPS`, `full-backups-{daylight,underlift}`). Minor non-blocking UI polish noted: `"3 open opportunityies"` copy typo in `Z18-FOLLOWUPS` (`Follow-up` KPI subtext) and raw ISO timestamp in follow-up due badge. All views pass contrast, layout, and functional audit.
+
 
 
 

@@ -16,7 +16,9 @@ import { createPools, type AppContext } from './db.js';
 import { ShopEventBus } from './events.js';
 import { createMediaStore, type MediaStore } from './media-store.js';
 import { registerAuthRoutes } from './routes/auth.js';
+import { registerBackupRoutes } from './routes/backups.js';
 import { registerBayTimecardRoutes } from './routes/bay-timecard.js';
+import { registerPublicBookingRoutes } from './routes/booking.js';
 import { registerCatalogRoutes } from './routes/catalog.js';
 import { registerCrmRoutes } from './routes/crm.js';
 import { registerDviMediaRoutes } from './routes/dvi-media.js';
@@ -30,6 +32,7 @@ import { registerPortalRoutes } from './routes/portal.js';
 import { registerPrintRoutes } from './routes/print.js';
 import { registerRepairOrderRoutes } from './routes/repair-orders.js';
 import { registerReportsRoutes } from './routes/reports.js';
+import { registerRetentionRoutes } from './routes/retention.js';
 import { registerScheduleCommsRoutes } from './routes/schedule-comms.js';
 import { registerSettingsRoutes } from './routes/settings.js';
 import { registerWebhookRoutes } from './routes/webhooks.js';
@@ -242,6 +245,9 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<{
   registerIntegrationRoutes(app, ctx);
   registerWebhookRoutes(app, ctx);
   registerCatalogRoutes(app, ctx);
+  registerRetentionRoutes(app, ctx);
+  registerPublicBookingRoutes(app, ctx);
+  registerBackupRoutes(app, ctx);
 
   app.addHook('onClose', async () => {
     await events.close();

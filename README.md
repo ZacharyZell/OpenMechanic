@@ -2,18 +2,18 @@
 
 An all-in-one, self-hostable and cloud-ready open-source **Shop Management System (SMS)**, **Bay Digital Vehicle Inspection (DVI) PWA**, **Customer Approval & Payment Portal**, and **Parts Procurement & Core-Return Ledger** for independent automotive repair shops.
 
-> **Release V1.3 (`v0.3.0`)** — Includes native **Windows 10/11** & **macOS** desktop installers, **Genuine Motors (Novato, CA)** interactive demo seed, **BYO Encrypted Integrations** (Twilio, Stripe, PartsTech/Worldpac/Nexpart/CARFAX), **Vendor Catalog CSV Import & Unified Matrix Search**, **VIN Barcode Scanner** (USB keyboard-wedge + camera `BarcodeDetector`), and **2" × 1" Thermal Oil-Change Stickers**.
+> **Release V1.4 (`v0.4.0`) — Revenue, Retention & Shop-Floor Ops** — Builds on V1.3 (`v0.3.0`) Windows 10/11 & macOS desktop installers, Genuine Motors demo, BYO encrypted integrations, vendor catalog CSV import, VIN barcode scanning, and 2" × 1" thermal stickers with **Service Retention & Declined-Work Follow-Ups** (`/counter/followups`), **Public Online Service Booking** (`/book/:slug` + `/counter/schedule` request queue), **Live Bay Timeclock & Tech Efficiency** (`/counter/reports` + Bay DVI live timer), and **SHA-256 Verified Shop Backups & Dry-Run Restore** (`/counter/settings` Backups tab).
 
 ---
 
 ## Live Demo: Genuine Motors (Novato, CA)
 
-Running any local or Docker setup initializes a realistic, multi-role demo environment for **Genuine Motors** (`68 Hamilton Dr, Suite H, Novato, CA 94949` · California BAR `ARD-00294812` / EPA `CAL000492811`) alongside an isolated second tenant (**Hudson Valley Motors**, `NY_82`) to verify `FORCE ROW LEVEL SECURITY` isolation:
+Running any local or Docker setup initializes a realistic, multi-role demo environment for **Genuine Motors** (`68 Hamilton Dr, Suite H, Novato, CA 94949` · California BAR `ARD-00294812` / EPA `CAL000492811` · public booking link `/book/genuine-motors`) alongside an isolated second tenant (**Hudson Valley Motors**, `NY_82`) to verify `FORCE ROW LEVEL SECURITY` isolation:
 
 - **100+ Realistic Repair Orders** spanning `INTAKE`, `INSPECTION`, `AWAITING_AUTH`, `WAITING_PARTS`, `IN_BAY`, `QC_ROAD_TEST`, `READY_PICKUP`, `INVOICED`, and `CLOSED` workflow lanes (including a 50-line-item stress-tested RO).
-- **27-Point Safety & Electrical DVI** with bay tablet offline-first IndexedDB media outbox, technician timecards, and voice-friendly checklist controls.
-- **Zero-Config Customer Magic-Link Portal** (`/approve/:token`) with line-item approve/decline toggles, digital signature capture, and statutory CA BAR revision snapshots.
-- **Appointments, Customer Comms, Financial Reports & Legacy CSV Importer** with deterministic `bigint` integer-cent math, parts matrix pricing, and QuickBooks/Xero clearing batches.
+- **27-Point Safety & Electrical DVI** with bay tablet offline-first IndexedDB media outbox, live technician timeclock & flagged-vs-clocked efficiency pill, and voice-friendly checklist controls.
+- **Zero-Config Customer Magic-Link Portal & Public Booking** (`/approve/:token` for line-item approve/decline & digital signature; `/book/genuine-motors` for 7-day slot requests synced to `/counter/schedule`).
+- **Retention Follow-Ups, Financial Reports & Verified Backups** (`/counter/followups` declined-job & due-service pipeline with `sms:` / Twilio outreach, `/counter/reports` live tech efficiency & GP% analytics in `bigint` cents, and `/counter/settings` SHA-256 backup snapshots & dry-run restore).
 
 **Demo Credentials (`ENABLE_DEMO_LOGIN=true`):**
 - **Service Advisor (Counter):** `advisor@shopa.local` / `demo1234`
@@ -53,7 +53,7 @@ Prerequisites for native builds: **Node.js >= 22**, **pnpm >= 10** (`pnpm@12.23.
 | --- | --- | --- |
 | **Windows 10/11** | `powershell -ExecutionPolicy Bypass -File scripts\install-windows-app.ps1` | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#2-windows-1011-native-app--scheduled-task) · [`uninstall-windows-app.ps1`](scripts/uninstall-windows-app.ps1) |
 | **macOS** | `pnpm install:mac-app` (creates `/Applications/OpenMechanic.app` + LaunchAgent) | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#3-macos-native-app--launchagent) · [`uninstall-mac-app.sh`](scripts/uninstall-mac-app.sh) |
-| **iOS / Android + Tailscale** | Install PWA over LAN Caddy HTTPS or `tailscale serve` | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#4-ios-ipados--android-pwa--tailscale-setup) |
+| **iOS / Android + Tailscale** | Install PWA over LAN Caddy HTTPS or `tailscale serve` | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#4-ios-ipados-android-pwa-public-booking--tailscale-setup) |
 | **Docker Compose** | `cp deploy/.env.example deploy/.env && docker compose -f deploy/compose.yaml up -d` | [`deploy/compose.yaml`](deploy/compose.yaml) · [`deploy/.env.example`](deploy/.env.example) |
 
 ### Manual Local Development

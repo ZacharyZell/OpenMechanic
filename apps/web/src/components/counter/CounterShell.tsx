@@ -12,6 +12,7 @@ import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import {
   BarChart3,
+  BellRing,
   CalendarClock,
   ChevronDown,
   Command,
@@ -188,8 +189,10 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
 
   const activeSurface = pathname.startsWith('/counter/parts')
     ? 'parts'
-    : pathname.startsWith('/counter/schedule')
+    : pathname.startsWith('/counter/followups')
       ? 'schedule'
+      : pathname.startsWith('/counter/schedule')
+        ? 'schedule'
       : pathname.startsWith('/counter/customers')
         ? 'customers'
         : pathname.startsWith('/counter/reports')
@@ -244,6 +247,13 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
       shortcut: shortcuts.dispatchLabel,
       active: pathname.startsWith('/counter/schedule'),
       Icon: CalendarClock,
+    },
+    {
+      href: '/counter/followups',
+      label: 'Follow-ups',
+      shortcut: null,
+      active: pathname.startsWith('/counter/followups'),
+      Icon: BellRing,
     },
     {
       href: '/counter/customers',

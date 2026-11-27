@@ -24,6 +24,10 @@ import {
   syncNhtsaRecallsAndTsbs,
   syncNhtsaTsbs,
 } from './jobs/nhtsa-tsb-sync.js';
+import {
+  scanShopRetentionFollowups,
+  type RetentionScanResult,
+} from './jobs/retention-scanner.js';
 
 export {
   DEFAULT_COA_MAPPING,
@@ -39,10 +43,12 @@ export {
   indexShopFsmDocument,
   parseNhtsaTsbStream,
   runDailyAccountingBatchJob,
+  scanShopRetentionFollowups,
   searchShopFsmSnippets,
   syncNhtsaRecallsAndTsbs,
   syncNhtsaTsbs,
   tokenizeFsmText,
+  type RetentionScanResult,
 };
 
 export interface WorkerRuntimeConfig {

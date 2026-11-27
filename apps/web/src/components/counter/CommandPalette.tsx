@@ -4,6 +4,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   BarChart3,
+  BellRing,
   CalendarClock,
   Command,
   FileDown,
@@ -222,6 +223,17 @@ export function CommandPalette({
         onSelect: () => {
           onClose();
           onNavigate('/counter/schedule');
+        },
+      },
+      {
+        id: 'nav-followups',
+        group: 'Navigation',
+        title: 'Retention & Declined-Work Follow-Ups',
+        subtitle: 'Declined jobs, overdue oil service, SMS outreach & booking',
+        icon: <BellRing className="h-4 w-4 text-[var(--accent-primary)]" />,
+        onSelect: () => {
+          onClose();
+          onNavigate('/counter/followups');
         },
       },
       {

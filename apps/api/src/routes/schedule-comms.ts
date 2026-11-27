@@ -5,12 +5,23 @@ import { appendAuditLog, ApiError, requireAuth } from '../auth.js';
 import { runTenantTx, type AppContext } from '../db.js';
 
 const AppointmentStatusSchema = z.enum([
+  'REQUESTED',
   'BOOKED',
   'CONFIRMED',
   'CHECKED_IN',
   'NO_SHOW',
   'CANCELLED',
 ]);
+
+const ConfirmAppointmentBodySchema = z.object({
+  bay_label: z.string().trim().nullable().optional(),
+  tech_user_id: z.string().uuid().nullable().optional(),
+  advisor_user_id: z.string().uuid().nullable().optional(),
+  scheduled_start: z.string().datetime({ offset: true }).optional(),
+  scheduled_end: z.string().datetime({ offset: true }).optional(),
+  notes: z.string().trim().nullable().optional(),
+  expected_version: z.number().int().positive().optional(),
+});
 
 const CreateAppointmentBodySchema = z.object({
   customer_id: z.string().uuid(),
@@ -269,6 +280,78 @@ export function registerScheduleCommsRoutes(app: FastifyInstance, ctx: AppContex
       return {
         ...updatedRes.rows[0]!,
         estimated_hours: Number(updatedRes.rows[0]!.estimated_hours),
+      };
+    });
+
+    ctx.events.publish(session.shopId, 'appointment.updated', { appointmentId: id });
+    return reply.send({ appointment: appt });
+  });
+
+  app.post('/v1/appointments/:id/confirm', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+    const { id } = request.params as { id: string };
+    const body = ConfirmAppointmentBodySchema.parse(request.body ?? {});
+
+    const appt = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const existingRes = await client.query('SELECT * FROM appointments WHERE id = $1 FOR UPDATE', [
+        id,
+      ]);
+      const existing = existingRes.rows[0];
+      if (!existing) {
+        throw new ApiError(404, 'APPOINTMENT_NOT_FOUND', 'Appointment not found');
+      }
+      if (body.expected_version !== undefined && existing.version !== body.expected_version) {
+        throw new ApiError(409, 'VERSION_CONFLICT', 'Appointment version mismatch', {
+          current_version: existing.version,
+        });
+      }
+      if (existing.status === 'CANCELLED') {
+        throw new ApiError(422, 'APPOINTMENT_CANCELLED', 'Cannot confirm a cancelled appointment');
+      }
+
+      const updRes = await client.query(
+        `UPDATE appointments
+         SET status = 'CONFIRMED',
+             bay_label = COALESCE($1, bay_label, 'Bay 1'),
+             tech_user_id = COALESCE($2, tech_user_id),
+             advisor_user_id = COALESCE($3, advisor_user_id, $4),
+             scheduled_start = COALESCE($5::timestamptz, scheduled_start),
+             scheduled_end = COALESCE($6::timestamptz, scheduled_end),
+             notes = COALESCE($7, notes),
+             version = version + 1,
+             updated_at = now()
+         WHERE id = $8
+         RETURNING *`,
+        [
+          body.bay_label ?? null,
+          body.tech_user_id ?? null,
+          body.advisor_user_id ?? null,
+          session.userId,
+          body.scheduled_start ?? null,
+          body.scheduled_end ?? null,
+          body.notes ?? null,
+          id,
+        ],
+      );
+
+      await appendAuditLog(client, {
+        shopId: session.shopId,
+        actorUserId: session.userId,
+        actorRole: session.roleCode,
+        entityType: 'appointment',
+        entityId: id,
+        action: 'CONFIRM_APPOINTMENT',
+        before: { status: existing.status, bay_label: existing.bay_label },
+        after: {
+          status: updRes.rows[0]!.status,
+          bay_label: updRes.rows[0]!.bay_label,
+        },
+        ipAddress: request.ip,
+      });
+
+      return {
+        ...updRes.rows[0]!,
+        estimated_hours: Number(updRes.rows[0]!.estimated_hours),
       };
     });
 

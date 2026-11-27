@@ -850,11 +850,14 @@ export interface VehicleHistoryResponse {
 }
 
 export type AppointmentStatus =
+  | 'REQUESTED'
   | 'BOOKED'
   | 'CONFIRMED'
   | 'CHECKED_IN'
   | 'NO_SHOW'
   | 'CANCELLED';
+
+export type AppointmentSource = 'COUNTER' | 'ONLINE_BOOKING' | 'FOLLOWUP';
 
 export interface AppointmentRecord {
   id: string;
@@ -870,6 +873,8 @@ export interface AppointmentRecord {
   estimated_hours: number;
   is_waiter: boolean;
   status: AppointmentStatus;
+  source?: AppointmentSource;
+  request_ref?: string | null;
   concern_summary: string | null;
   notes: string | null;
   version: number;
@@ -878,6 +883,171 @@ export interface AppointmentRecord {
   vehicle_label?: string;
   advisor_name?: string | null;
   tech_name?: string | null;
+}
+
+// ---------------------------------------------------------------------------
+// V1.4 Retention, Public Online Booking, Live Tech Efficiency & Backups DTOs
+// ---------------------------------------------------------------------------
+
+export type RetentionFollowupKind =
+  | 'DECLINED_JOB'
+  | 'OIL_SERVICE_DUE'
+  | 'ANNUAL_INSPECTION'
+  | 'POST_VISIT_CHECKIN';
+
+export type RetentionFollowupStatus =
+  | 'OPEN'
+  | 'SENT'
+  | 'BOOKED'
+  | 'DISMISSED'
+  | 'SNOOZED';
+
+export interface RetentionFollowupRecord {
+  id: string;
+  shop_id: string;
+  customer_id: string;
+  vehicle_id: string;
+  source_ro_id: string | null;
+  source_job_id: string | null;
+  kind: RetentionFollowupKind;
+  title: string;
+  reason_summary: string | null;
+  due_date: string;
+  estimated_cents: number;
+  status: RetentionFollowupStatus;
+  snoozed_until: string | null;
+  sent_at: string | null;
+  sent_channel: string | null;
+  booked_appointment_id: string | null;
+  created_at: string;
+  updated_at: string;
+  customer_name?: string;
+  customer_phone?: string | null;
+  vehicle_label?: string;
+  vin?: string | null;
+  source_ro_number?: number | null;
+  sms_share_uri?: string | null;
+}
+
+export interface RetentionFollowupListResponse {
+  followups: RetentionFollowupRecord[];
+  summary: {
+    total_open_cents: number;
+    open_count: number;
+    sent_count: number;
+    booked_count: number;
+    by_kind: Record<string, { count: number; estimated_cents: number }>;
+  };
+}
+
+export interface PublicBookingSlot {
+  start_iso: string;
+  end_iso: string;
+  label: string;
+  day_label: string;
+  available_bays: number;
+}
+
+export interface PublicBookingShopResponse {
+  shop: {
+    name: string;
+    phone: string;
+    address: string;
+    timezone: string;
+    state_code: string;
+    warranty_terms_text: string | null;
+    public_slug: string;
+  };
+  slots: PublicBookingSlot[];
+}
+
+export interface PublicBookingRequestInput {
+  first_name: string;
+  last_name: string;
+  phone_e164: string;
+  email?: string | null;
+  year?: number | null;
+  make: string;
+  model: string;
+  vin?: string | null;
+  license_plate?: string | null;
+  scheduled_start: string;
+  scheduled_end?: string;
+  is_waiter?: boolean;
+  concern_summary: string;
+  notes?: string | null;
+}
+
+export interface PublicBookingRequestResponse {
+  appointment: AppointmentRecord;
+  request_ref: string;
+  status: 'REQUESTED';
+  shop_name: string;
+  shop_phone: string;
+}
+
+export interface TechEfficiencyRow {
+  tech_user_id: string;
+  tech_name: string;
+  active_timer: {
+    entry_id: string;
+    ro_id: string | null;
+    ro_number: number | null;
+    job_id: string | null;
+    job_title: string | null;
+    bay_label: string | null;
+    started_at: string;
+    elapsed_seconds: number;
+  } | null;
+  clocked_minutes: number;
+  non_productive_minutes: number;
+  flagged_hours: number;
+  billed_hours: number;
+  efficiency_bps: number;
+  efficiency_pct: number;
+}
+
+export interface TechEfficiencyReportResponse {
+  from: string;
+  to: string;
+  generated_at: string;
+  technicians: TechEfficiencyRow[];
+  payroll_disclaimer: string;
+}
+
+export interface ShopBackupSnapshotRecord {
+  id: string;
+  shop_id: string;
+  created_by_user_id: string | null;
+  label: string;
+  format: 'JSON_BUNDLE';
+  schema_version: string;
+  record_counts_jsonb: Record<string, number>;
+  sha256_checksum: string;
+  byte_size: number;
+  created_at: string;
+}
+
+export interface BackupVerifyResponse {
+  valid: boolean;
+  snapshot_id: string;
+  expected_sha256: string;
+  actual_sha256: string;
+  record_counts: Record<string, number>;
+}
+
+export interface BackupRestoreSummary {
+  dry_run: boolean;
+  valid: boolean;
+  sha256_checksum: string;
+  counts: {
+    canned_jobs: number;
+    vendors: number;
+    vendor_catalog_items: number;
+    customers: number;
+    vehicles: number;
+  };
+  warnings: string[];
 }
 
 export type MessageDirection = 'INBOUND' | 'OUTBOUND';
@@ -1525,6 +1695,15 @@ export const reportsApi = {
     return buildApiUrl(`/v1/reports/payroll.csv${suffix}`);
   },
   getArAging: () => apiFetch<ArAgingReportResponse>('/v1/reports/ar-aging'),
+  getTechEfficiency: (params?: { from?: string; to?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.from) qs.set('from', params.from);
+    if (params?.to) qs.set('to', params.to);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return apiFetch<TechEfficiencyReportResponse>(
+      `/v1/reports/tech-efficiency${suffix}`,
+    );
+  },
 };
 
 export const crmApi = {
@@ -1636,6 +1815,24 @@ export const scheduleApi = {
       `/v1/appointments/${encodeURIComponent(id)}/check-in`,
       { method: 'POST', body: input ?? {} },
     ),
+  confirm: (
+    id: string,
+    input?: {
+      bay_label?: string | null;
+      tech_user_id?: string | null;
+      advisor_user_id?: string | null;
+      scheduled_start?: string;
+      scheduled_end?: string;
+    },
+  ) =>
+    apiFetch<{ appointment: AppointmentRecord }>(
+      `/v1/appointments/${encodeURIComponent(id)}/confirm`,
+      { method: 'POST', body: input ?? {} },
+    ),
+};
+
+export const appointmentsApi = {
+  ...scheduleApi,
 };
 
 export const commsApi = {
@@ -1740,6 +1937,109 @@ export const stickersApi = {
   },
 };
 
+export const retentionApi = {
+  listFollowups: (params?: {
+    status?: RetentionFollowupStatus;
+    kind?: RetentionFollowupKind;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.status) qs.set('status', params.status);
+    if (params?.kind) qs.set('kind', params.kind);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return apiFetch<RetentionFollowupListResponse>(
+      `/v1/retention/followups${suffix}`,
+    );
+  },
+  scan: () =>
+    apiFetch<{
+      created_count: number;
+      total_open_count: number;
+      followups: RetentionFollowupRecord[];
+    }>('/v1/retention/scan', { method: 'POST', body: {} }),
+  send: (
+    id: string,
+    input?: {
+      channel?: 'SMS' | 'EMAIL' | 'CALL_NOTE';
+      message_body?: string;
+    },
+  ) =>
+    apiFetch<{
+      followup: RetentionFollowupRecord;
+      message: CustomerMessageRecord;
+      sms_share_uri: string;
+    }>(`/v1/retention/followups/${encodeURIComponent(id)}/send`, {
+      method: 'POST',
+      body: input ?? {},
+    }),
+  updateStatus: (
+    id: string,
+    input: {
+      status: 'SNOOZED' | 'DISMISSED' | 'OPEN';
+      snoozed_until?: string | null;
+    },
+  ) =>
+    apiFetch<{ followup: RetentionFollowupRecord }>(
+      `/v1/retention/followups/${encodeURIComponent(id)}`,
+      { method: 'PATCH', body: input },
+    ),
+  book: (
+    id: string,
+    input?: {
+      scheduled_start?: string;
+      scheduled_end?: string;
+      bay_label?: string | null;
+      is_waiter?: boolean;
+      estimated_hours?: number;
+    },
+  ) =>
+    apiFetch<{
+      followup: RetentionFollowupRecord;
+      appointment: AppointmentRecord;
+    }>(`/v1/retention/followups/${encodeURIComponent(id)}/book`, {
+      method: 'POST',
+      body: input ?? {},
+    }),
+};
+
+export const bookingApi = {
+  getPublicShop: (slug: string) =>
+    apiFetch<PublicBookingShopResponse>(
+      `/v1/public/book/${encodeURIComponent(slug)}`,
+    ),
+  submitRequest: (slug: string, input: PublicBookingRequestInput) =>
+    apiFetch<PublicBookingRequestResponse>(
+      `/v1/public/book/${encodeURIComponent(slug)}/requests`,
+      { method: 'POST', body: input },
+    ),
+};
+
+export const backupsApi = {
+  list: () =>
+    apiFetch<{ snapshots: ShopBackupSnapshotRecord[] }>('/v1/shop/backups'),
+  create: (input?: { label?: string }) =>
+    apiFetch<{ snapshot: ShopBackupSnapshotRecord }>('/v1/shop/backups', {
+      method: 'POST',
+      body: input ?? {},
+    }),
+  getDownloadUrl: (id: string) =>
+    buildApiUrl(`/v1/shop/backups/${encodeURIComponent(id)}/download`),
+  verify: (id: string) =>
+    apiFetch<BackupVerifyResponse>(
+      `/v1/shop/backups/${encodeURIComponent(id)}/verify`,
+      { method: 'POST', body: {} },
+    ),
+  restorePreview: (bundle: Record<string, unknown>) =>
+    apiFetch<BackupRestoreSummary>('/v1/shop/backups/restore-preview', {
+      method: 'POST',
+      body: { bundle },
+    }),
+  restore: (bundle: Record<string, unknown>) =>
+    apiFetch<BackupRestoreSummary>('/v1/shop/backups/restore', {
+      method: 'POST',
+      body: { bundle },
+    }),
+};
+
 export const apiClient = {
   auth: authApi,
   intake: intakeApi,
@@ -1759,8 +2059,12 @@ export const apiClient = {
   reports: reportsApi,
   crm: crmApi,
   schedule: scheduleApi,
+  appointments: appointmentsApi,
   comms: commsApi,
   integrations: integrationsApi,
   catalog: catalogApi,
   stickers: stickersApi,
+  retention: retentionApi,
+  booking: bookingApi,
+  backups: backupsApi,
 };

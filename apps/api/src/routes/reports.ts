@@ -352,6 +352,100 @@ export function registerReportsRoutes(app: FastifyInstance, ctx: AppContext): vo
     return reply.send(report);
   });
 
+  app.get('/v1/reports/tech-efficiency', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+    const { fromIso, toIso } = parseDateRange(request.query as { from?: string; to?: string });
+
+    const out = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const payroll = await computePayrollReport(client, session.shopId, fromIso, toIso);
+
+      const activeRes = await client.query<{
+        entry_id: string;
+        tech_user_id: string;
+        ro_id: string | null;
+        ro_number: number | null;
+        job_id: string | null;
+        job_title: string | null;
+        bay_label: string | null;
+        started_at: string;
+      }>(
+        `SELECT t.id AS entry_id, t.tech_user_id, t.ro_id, ro.ro_number, t.job_id,
+                j.title AS job_title, ro.bay_label, t.started_at
+         FROM tech_time_entries t
+         LEFT JOIN repair_orders ro ON ro.id = t.ro_id
+         LEFT JOIN jobs j ON j.id = t.job_id
+         WHERE t.ended_at IS NULL AND t.entry_kind = 'JOB_WORK'
+         ORDER BY t.started_at DESC`,
+      );
+
+      const activeByTech = new Map<
+        string,
+        {
+          entry_id: string;
+          ro_id: string | null;
+          ro_number: number | null;
+          job_id: string | null;
+          job_title: string | null;
+          bay_label: string | null;
+          started_at: string;
+          elapsed_seconds: number;
+        }
+      >();
+
+      const nowMs = Date.now();
+      for (const row of activeRes.rows) {
+        if (!activeByTech.has(row.tech_user_id)) {
+          const startedMs = Date.parse(row.started_at);
+          activeByTech.set(row.tech_user_id, {
+            entry_id: row.entry_id,
+            ro_id: row.ro_id,
+            ro_number: row.ro_number,
+            job_id: row.job_id,
+            job_title: row.job_title,
+            bay_label: row.bay_label,
+            started_at: row.started_at,
+            elapsed_seconds: Math.max(0, Math.floor((nowMs - startedMs) / 1000)),
+          });
+        }
+      }
+
+      const technicians = payroll.technicians.map((t) => {
+        const flaggedHundredths = hoursToHundredths(t.flagged_hours.toFixed(2));
+        const active = activeByTech.get(t.tech_user_id) ?? null;
+        const activeMinutes = active ? Math.max(1, Math.floor(active.elapsed_seconds / 60)) : 0;
+        const totalClockedMinutes = t.clocked_minutes + activeMinutes;
+        const efficiencyBpsBig =
+          totalClockedMinutes > 0
+            ? mulDivHalfUp(flaggedHundredths * 60n, 100n, BigInt(totalClockedMinutes))
+            : 0n;
+        const efficiencyBps = Number(efficiencyBpsBig);
+
+        return {
+          tech_user_id: t.tech_user_id,
+          tech_name: t.tech_name,
+          active_timer: active,
+          clocked_minutes: totalClockedMinutes,
+          non_productive_minutes: t.non_productive_minutes,
+          flagged_hours: t.flagged_hours,
+          billed_hours: t.billed_hours,
+          efficiency_bps: efficiencyBps,
+          efficiency_pct: Number(efficiencyBpsBig) / 100,
+        };
+      });
+
+      return {
+        from: fromIso,
+        to: toIso,
+        generated_at: new Date().toISOString(),
+        technicians,
+        payroll_disclaimer: PAYROLL_DISCLAIMER,
+        payrollDisclaimer: PAYROLL_DISCLAIMER,
+      };
+    });
+
+    return reply.send(out);
+  });
+
   app.get('/v1/reports/payroll.csv', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
     const { fromIso, toIso } = parseDateRange(request.query as { from?: string; to?: string });

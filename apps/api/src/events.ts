@@ -18,7 +18,8 @@ export type DomainEventType =
   | 'invoice.payment_recorded'
   | 'invoice.voided'
   | 'comms.message_created'
-  | 'appointment.updated';
+  | 'appointment.updated'
+  | 'schedule.request_created';
 
 export interface DomainEvent {
   id: string;

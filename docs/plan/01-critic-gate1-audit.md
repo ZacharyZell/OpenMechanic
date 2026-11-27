@@ -262,6 +262,25 @@ Stage 2 builders (`contracts-finance-builder`, `db-rls-builder`, `api-domain-bui
 - `pnpm --filter @openmechanic/e2e test:e2e`: 2/2 Playwright + `axe-core` files (6/6 tests) pass (`stage3-visual-qa.spec.ts` + `stage3-v11.spec.ts`), 0 horizontal overflow, 0 WCAG `color-contrast` violations across `daylight` and `underlift` themes (`1440px`, `720px`, `390px`, `344px`).
 - **1:1 Screenshot Visual Audit:** Directly inspected all 6 full Daylight/Under-Lift views and all 3 new Stage 3 cropped close-ups (`Z9-SETTINGS`, `Z10-PRINT-BAR`, `Z11-IMPORTER`) — zero header collisions, Genuine Motors BAR/EPA/16 CCR 3356 disclosures clean, zero internal cost/GP% leakage on print/portal views, CSV dry-run/commit/archive search verified, and `ADAPTER_SHARED_SECRET` / `PARTNER_CREDENTIALS_REQUIRED` / anti-scraping guards verified.
 
+---
+
+## Part VII: V1.2 Owner Command Center Ship Audit
+
+### Final Verdict: `[V1.2 SHIP: APPROVED]` — All 12 Guardrails, Schema/RLS Isolation, API Math & 9 V1.2 Visual QA Captures Pass
+
+**Verified Implementation & Security Evidence:**
+- **Database Migration & RLS (`packages/db/migrations/0003_appointments_and_messages.sql`):** `appointments` and `customer_messages` enforce `ENABLE` + `FORCE ROW LEVEL SECURITY` with symmetric `USING`/`WITH CHECK` policies for `om_app`, `REVOKE ALL FROM om_portal`, and `REVOKE DELETE ON customer_messages FROM om_app`.
+- **Financial, Payroll & State-Machine Rigor (`apps/api/src/routes/{reports,crm,schedule-comms}.ts`):**
+  - `reports.ts` uses `BigInt`, `mulDivHalfUp`, `calculatePartsGpBps`, `hoursToHundredths`, and `qtyToMicro` with zero IEEE-754 monetary drift, explicit CA Labor Code § 226.2 payroll separation notice (JSON & CSV), and Net-30 Fleet A/R aging buckets.
+  - `crm.ts` & `schedule-comms.ts` execute inside `runTenantTx` with `expected_version` `409` optimistic locking, immutable `audit_logs`, idempotent check-in, and zero-config `sms:` URI support.
+- **Verified Suites & Visual QA:**
+  - `pnpm typecheck`: 9/9 workspace packages pass.
+  - `pnpm build`: 9/9 workspace packages pass (`@openmechanic/web` Next.js 15.5.29 build: 14/14 routes).
+  - `pnpm test` (11/11 Turbo tasks pass): `@openmechanic/contracts` 9/9, `@openmechanic/finance` 17/17, `@openmechanic/db` 5/5, `@openmechanic/rls-tests` 15/15 (PG 17.12), `@openmechanic/api` 11/11 (PG 17.12 incl. `tests/v12.test.ts` 4/4), `@openmechanic/worker` 5/5, `@openmechanic/adapters` 8/8.
+  - `pnpm --filter @openmechanic/e2e test:e2e`: 3/3 Playwright + `axe-core` suites (9/9 tests) pass (`stage4-v12.spec.ts` 3/3, `stage3-v11.spec.ts` 4/4, `stage3-visual-qa.spec.ts` 2/2) with 0 horizontal overflow and 0 WCAG `color-contrast` violations across `1440px`, `720px`, and `344px` in `daylight` and `underlift` themes.
+  - **1:1 Screenshot Visual Audit:** Directly inspected all 6 full Daylight/Under-Lift views and all 3 V1.2 cropped close-ups (`Z12-REPORTS`, `Z13-CRM-FLEET`, `Z14-SCHEDULE-COMMS`) — `tabular-nums` alignment, CA § 226.2 notice, Fleet A/R utilization bar, declined job Re-Quote, bay capacity meters, and 2-way advisor comms inbox all render cleanly with zero collisions.
+
+
 
 
 

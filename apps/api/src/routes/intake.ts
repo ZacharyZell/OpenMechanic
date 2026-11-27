@@ -102,46 +102,6 @@ export function registerIntakeRoutes(
     });
   });
 
-  app.get('/v1/customers', async (request, reply) => {
-    const session = requireAuth(request, ctx.config);
-    const query = request.query as { q?: string };
-    const q = query.q?.trim();
-
-    const customers = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
-      if (q) {
-        const res = await client.query(
-          `SELECT id, shop_id, customer_type, first_name, last_name, company_name,
-                  phone_e164, email, sms_opt_in, tax_exempt, tax_exempt_cert_no,
-                  fee_exempt, fleet_credit_limit_cents, payment_terms_days, version
-           FROM customers
-           WHERE first_name ILIKE $1 OR last_name ILIKE $1 OR company_name ILIKE $1
-              OR phone_e164 ILIKE $1 OR email ILIKE $1
-           ORDER BY updated_at DESC
-           LIMIT 50`,
-          [`%${q}%`],
-        );
-        return res.rows;
-      }
-
-      const res = await client.query(
-        `SELECT id, shop_id, customer_type, first_name, last_name, company_name,
-                phone_e164, email, sms_opt_in, tax_exempt, tax_exempt_cert_no,
-                fee_exempt, fleet_credit_limit_cents, payment_terms_days, version
-         FROM customers
-         ORDER BY updated_at DESC
-         LIMIT 100`,
-      );
-      return res.rows;
-    });
-
-    return reply.send({
-      customers: customers.map((c) => ({
-        ...c,
-        fleet_credit_limit_cents: toSafeNumber(c.fleet_credit_limit_cents),
-      })),
-    });
-  });
-
   app.post('/v1/customers', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
     const body = CreateCustomerBodySchema.parse(request.body);

@@ -852,3 +852,54 @@ export const shopFsmDocuments = pgTable('shop_fsm_documents', {
   uploadedByUserId: uuid('uploaded_by_user_id').references(() => users.id),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
+
+// ============================================================================
+// 11. Scheduling & Advisor-Routed Customer Comms (V1.2)
+// ============================================================================
+
+export const appointments = pgTable('appointments', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id),
+  customerId: uuid('customer_id')
+    .notNull()
+    .references(() => customers.id),
+  vehicleId: uuid('vehicle_id')
+    .notNull()
+    .references(() => vehicles.id),
+  roId: uuid('ro_id').references(() => repairOrders.id),
+  advisorUserId: uuid('advisor_user_id').references(() => users.id),
+  techUserId: uuid('tech_user_id').references(() => users.id),
+  bayLabel: text('bay_label'),
+  scheduledStart: timestamp('scheduled_start', { withTimezone: true }).notNull(),
+  scheduledEnd: timestamp('scheduled_end', { withTimezone: true }).notNull(),
+  estimatedHours: numeric('estimated_hours', { precision: 8, scale: 2 }).notNull().default('1.00'),
+  isWaiter: boolean('is_waiter').notNull().default(false),
+  status: text('status').notNull().default('BOOKED'),
+  concernSummary: text('concern_summary'),
+  notes: text('notes'),
+  version: integer('version').notNull().default(1),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const customerMessages = pgTable('customer_messages', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id),
+  roId: uuid('ro_id').references(() => repairOrders.id),
+  customerId: uuid('customer_id')
+    .notNull()
+    .references(() => customers.id),
+  advisorUserId: uuid('advisor_user_id').references(() => users.id),
+  direction: text('direction').notNull(),
+  channel: text('channel').notNull().default('SMS'),
+  body: text('body').notNull(),
+  fromContact: text('from_contact'),
+  toContact: text('to_contact'),
+  providerMessageSid: text('provider_message_sid'),
+  readAt: timestamp('read_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});

@@ -650,6 +650,186 @@ export interface PrintPayloadDTO {
 }
 
 // ---------------------------------------------------------------------------
+// V1.2 Owner Command Center DTOs (Reports, CRM/Fleet, Schedule & Comms)
+// ---------------------------------------------------------------------------
+
+export interface KpiReportResponse {
+  from: string;
+  to: string;
+  ro_count: number;
+  closed_invoice_count: number;
+  aro_cents: number;
+  parts_retail_cents: number;
+  parts_cost_cents: number;
+  parts_gp_bps: number;
+  labor_revenue_cents: number;
+  labor_hours: number;
+  effective_labor_rate_cents: number;
+  total_revenue_cents: number;
+  total_cost_cents: number;
+  total_gp_bps: number;
+  dvi_sent_count: number;
+  dvi_authorized_count: number;
+  dvi_conversion_bps: number;
+  open_wip_count: number;
+  open_wip_cents: number;
+  pending_vendor_core_cents: number;
+  pending_customer_core_cents: number;
+  sales_tax_collected_cents: number;
+}
+
+export interface TechPayrollSummaryRow {
+  tech_user_id: string;
+  tech_name: string;
+  billed_hours: number;
+  flagged_hours: number;
+  clocked_minutes: number;
+  non_productive_minutes: number;
+  efficiency_pct: number;
+  flat_rate_cents: number | null;
+  hourly_base_rate_cents: number | null;
+}
+
+export interface PayrollReportResponse {
+  from: string;
+  to: string;
+  technicians: TechPayrollSummaryRow[];
+  payrollDisclaimer: string;
+}
+
+export interface ArAgingRow {
+  customer_id: string;
+  customer_name: string;
+  customer_type: 'RETAIL' | 'FLEET';
+  payment_terms_days: number;
+  fleet_credit_limit_cents: number | null;
+  current_cents: number;
+  days_1_30_cents: number;
+  days_31_60_cents: number;
+  days_61_90_cents: number;
+  days_90_plus_cents: number;
+  total_ar_cents: number;
+  open_invoice_count: number;
+}
+
+export interface ArAgingReportResponse {
+  as_of: string;
+  total_ar_cents: number;
+  rows: ArAgingRow[];
+}
+
+export interface CrmCustomerListItem extends Customer {
+  display_name: string;
+  vehicle_count?: number;
+  open_ar_cents?: number;
+  vehicles?: Array<{
+    id: string;
+    year: number | null;
+    make: string | null;
+    model: string | null;
+    vin: string | null;
+    license_plate: string | null;
+  }>;
+}
+
+export interface CrmTimelineResponse {
+  customer: Customer & { display_name: string };
+  vehicles: Vehicle[];
+  repair_orders: Array<{
+    id: string;
+    ro_number: number;
+    lane_status: RoLaneStatus;
+    vehicle_id: string;
+    vehicle_label: string;
+    customer_concern: string | null;
+    grand_total_cents: number;
+    created_at: string;
+  }>;
+  declined_jobs: Array<{
+    id: string;
+    ro_id: string;
+    ro_number: number;
+    vehicle_id: string;
+    vehicle_label: string;
+    title: string;
+    customer_description: string | null;
+    approval_status: 'DECLINED' | 'DEFERRED';
+    estimated_total_cents: number;
+    line_items: LineItem[];
+  }>;
+  open_invoices: Invoice[];
+  legacy_archive: LegacyRoArchiveItem[];
+}
+
+export interface VehicleHistoryResponse {
+  vehicle: Vehicle;
+  customer: Customer & { display_name: string };
+  repair_orders: Array<{
+    id: string;
+    ro_number: number;
+    lane_status: RoLaneStatus;
+    odometer_in: number | null;
+    customer_concern: string | null;
+    grand_total_cents: number;
+    created_at: string;
+  }>;
+}
+
+export type AppointmentStatus =
+  | 'BOOKED'
+  | 'CONFIRMED'
+  | 'CHECKED_IN'
+  | 'NO_SHOW'
+  | 'CANCELLED';
+
+export interface AppointmentRecord {
+  id: string;
+  shop_id: string;
+  customer_id: string;
+  vehicle_id: string;
+  ro_id: string | null;
+  advisor_user_id: string | null;
+  tech_user_id: string | null;
+  bay_label: string | null;
+  scheduled_start: string;
+  scheduled_end: string;
+  estimated_hours: number;
+  is_waiter: boolean;
+  status: AppointmentStatus;
+  concern_summary: string | null;
+  notes: string | null;
+  version: number;
+  customer_name?: string;
+  customer_phone?: string | null;
+  vehicle_label?: string;
+  advisor_name?: string | null;
+  tech_name?: string | null;
+}
+
+export type MessageDirection = 'INBOUND' | 'OUTBOUND';
+export type MessageChannel = 'SMS' | 'CALL_NOTE' | 'EMAIL' | 'PORTAL';
+
+export interface CustomerMessageRecord {
+  id: string;
+  shop_id: string;
+  ro_id: string | null;
+  ro_number?: number | null;
+  customer_id: string;
+  customer_name?: string;
+  customer_phone?: string | null;
+  advisor_user_id: string | null;
+  advisor_name?: string | null;
+  direction: MessageDirection;
+  channel: MessageChannel;
+  body: string;
+  from_contact: string | null;
+  to_contact: string | null;
+  provider_message_sid: string | null;
+  read_at: string | null;
+  created_at: string;
+}
+
+// ---------------------------------------------------------------------------
 // Typed API Helpers
 // ---------------------------------------------------------------------------
 
@@ -1235,6 +1415,180 @@ export const printApi = {
     ),
 };
 
+export const reportsApi = {
+  getKpi: (params?: { from?: string; to?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.from) qs.set('from', params.from);
+    if (params?.to) qs.set('to', params.to);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return apiFetch<KpiReportResponse>(`/v1/reports/kpi${suffix}`);
+  },
+  getPayroll: (params?: { from?: string; to?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.from) qs.set('from', params.from);
+    if (params?.to) qs.set('to', params.to);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return apiFetch<PayrollReportResponse>(`/v1/reports/payroll${suffix}`);
+  },
+  getPayrollCsvUrl: (params?: { from?: string; to?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.from) qs.set('from', params.from);
+    if (params?.to) qs.set('to', params.to);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return buildApiUrl(`/v1/reports/payroll.csv${suffix}`);
+  },
+  getArAging: () => apiFetch<ArAgingReportResponse>('/v1/reports/ar-aging'),
+};
+
+export const crmApi = {
+  listCustomers: (params?: { q?: string; type?: 'RETAIL' | 'FLEET' }) => {
+    const qs = new URLSearchParams();
+    if (params?.q) qs.set('q', params.q);
+    if (params?.type) qs.set('type', params.type);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return apiFetch<{ customers: CrmCustomerListItem[] }>(
+      `/v1/customers${suffix}`,
+    );
+  },
+  getCustomerTimeline: (customerId: string) =>
+    apiFetch<CrmTimelineResponse>(
+      `/v1/customers/${encodeURIComponent(customerId)}/timeline`,
+    ),
+  getVehicleHistory: (vehicleId: string) =>
+    apiFetch<VehicleHistoryResponse>(
+      `/v1/vehicles/${encodeURIComponent(vehicleId)}/history`,
+    ),
+  updateVehicle: (
+    vehicleId: string,
+    patch: {
+      override_labor_rate_cents?: number | null;
+      odometer_last?: number | null;
+      license_plate?: string | null;
+      plate_state?: string | null;
+      notes?: string | null;
+      expected_version?: number;
+    },
+  ) =>
+    apiFetch<{ vehicle: Vehicle }>(
+      `/v1/vehicles/${encodeURIComponent(vehicleId)}`,
+      { method: 'PATCH', body: patch },
+    ),
+  requoteDeclined: (
+    roId: string,
+    input: { job_id: string; target_ro_id?: string | null },
+  ) =>
+    apiFetch<{ ro: RepairOrder; job: Job; created_new_ro?: boolean }>(
+      `/v1/repair-orders/${encodeURIComponent(roId)}/requote-declined`,
+      { method: 'POST', body: input },
+    ),
+};
+
+export const scheduleApi = {
+  listAppointments: (params?: {
+    from?: string;
+    to?: string;
+    status?: AppointmentStatus;
+    bay_label?: string;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.from) qs.set('from', params.from);
+    if (params?.to) qs.set('to', params.to);
+    if (params?.status) qs.set('status', params.status);
+    if (params?.bay_label) qs.set('bay_label', params.bay_label);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return apiFetch<{ appointments: AppointmentRecord[] }>(
+      `/v1/appointments${suffix}`,
+    );
+  },
+  createAppointment: (input: {
+    customer_id: string;
+    vehicle_id: string;
+    advisor_user_id?: string | null;
+    tech_user_id?: string | null;
+    bay_label?: string | null;
+    scheduled_start: string;
+    scheduled_end: string;
+    estimated_hours?: number;
+    is_waiter?: boolean;
+    concern_summary?: string | null;
+    notes?: string | null;
+  }) =>
+    apiFetch<{ appointment: AppointmentRecord }>('/v1/appointments', {
+      method: 'POST',
+      body: input,
+    }),
+  updateAppointment: (
+    id: string,
+    patch: Partial<{
+      bay_label: string | null;
+      tech_user_id: string | null;
+      advisor_user_id: string | null;
+      scheduled_start: string;
+      scheduled_end: string;
+      estimated_hours: number;
+      is_waiter: boolean;
+      status: AppointmentStatus;
+      concern_summary: string | null;
+      notes: string | null;
+      expected_version: number;
+    }>,
+  ) =>
+    apiFetch<{ appointment: AppointmentRecord }>(
+      `/v1/appointments/${encodeURIComponent(id)}`,
+      { method: 'PATCH', body: patch },
+    ),
+  checkInAppointment: (
+    id: string,
+    input?: {
+      bay_label?: string | null;
+      key_tag?: string | null;
+      odometer_in?: number | null;
+    },
+  ) =>
+    apiFetch<{ appointment: AppointmentRecord; repair_order: RepairOrder }>(
+      `/v1/appointments/${encodeURIComponent(id)}/check-in`,
+      { method: 'POST', body: input ?? {} },
+    ),
+};
+
+export const commsApi = {
+  listMessages: (params?: {
+    ro_id?: string;
+    customer_id?: string;
+    advisor_id?: string;
+    unread_only?: boolean;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.ro_id) qs.set('ro_id', params.ro_id);
+    if (params?.customer_id) qs.set('customer_id', params.customer_id);
+    if (params?.advisor_id) qs.set('advisor_id', params.advisor_id);
+    if (params?.unread_only) qs.set('unread_only', 'true');
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return apiFetch<{ messages: CustomerMessageRecord[] }>(
+      `/v1/messages${suffix}`,
+    );
+  },
+  sendMessage: (input: {
+    ro_id?: string | null;
+    customer_id: string;
+    advisor_user_id?: string | null;
+    direction?: MessageDirection;
+    channel?: MessageChannel;
+    body: string;
+    from_contact?: string | null;
+    to_contact?: string | null;
+  }) =>
+    apiFetch<{ message: CustomerMessageRecord; smsShareUri?: string }>(
+      '/v1/messages',
+      { method: 'POST', body: input },
+    ),
+  markRead: (id: string) =>
+    apiFetch<{ message: CustomerMessageRecord }>(
+      `/v1/messages/${encodeURIComponent(id)}/read`,
+      { method: 'PATCH', body: {} },
+    ),
+};
+
 export const apiClient = {
   auth: authApi,
   intake: intakeApi,
@@ -1251,4 +1605,8 @@ export const apiClient = {
   import: importApi,
   manuals: manualsApi,
   print: printApi,
+  reports: reportsApi,
+  crm: crmApi,
+  schedule: scheduleApi,
+  comms: commsApi,
 };

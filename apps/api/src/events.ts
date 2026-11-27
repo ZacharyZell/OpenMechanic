@@ -16,7 +16,9 @@ export type DomainEventType =
   | 'tech.job_completed'
   | 'invoice.finalized'
   | 'invoice.payment_recorded'
-  | 'invoice.voided';
+  | 'invoice.voided'
+  | 'comms.message_created'
+  | 'appointment.updated';
 
 export interface DomainEvent {
   id: string;

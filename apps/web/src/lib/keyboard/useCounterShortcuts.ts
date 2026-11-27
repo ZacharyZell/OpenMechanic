@@ -13,7 +13,9 @@ export interface CounterShortcutOptions {
   onTogglePalette?: () => void;
   /** Called when F9 is pressed (New Intake). */
   onNewIntake?: () => void;
-  /** Called when F10 is pressed (Dispatch Board). */
+  /** Called when F10 is pressed (Schedule / Appointments). */
+  onSchedule?: () => void;
+  /** Called when D is pressed (Dispatch Board). */
   onDispatchBoard?: () => void;
   /** Called when `/` is pressed outside editable inputs (e.g., Canned Job picker). */
   onSlashTrigger?: () => void;
@@ -57,6 +59,7 @@ export function useCounterShortcuts(
   const {
     onTogglePalette,
     onNewIntake,
+    onSchedule,
     onDispatchBoard,
     onSlashTrigger,
     onNavigateParts,
@@ -89,9 +92,10 @@ export function useCounterShortcuts(
       }
 
       if (event.key === 'F10' && !event.metaKey && !event.ctrlKey && !event.altKey) {
-        if (onDispatchBoard) {
+        const targetFn = onSchedule ?? onDispatchBoard;
+        if (targetFn) {
           event.preventDefault();
-          onDispatchBoard();
+          targetFn();
         }
         return;
       }
@@ -131,6 +135,7 @@ export function useCounterShortcuts(
     enabled,
     onTogglePalette,
     onNewIntake,
+    onSchedule,
     onDispatchBoard,
     onSlashTrigger,
     onNavigateParts,

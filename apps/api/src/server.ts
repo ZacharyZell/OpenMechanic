@@ -17,6 +17,7 @@ import { ShopEventBus } from './events.js';
 import { createMediaStore, type MediaStore } from './media-store.js';
 import { registerAuthRoutes } from './routes/auth.js';
 import { registerBayTimecardRoutes } from './routes/bay-timecard.js';
+import { registerCrmRoutes } from './routes/crm.js';
 import { registerDviMediaRoutes } from './routes/dvi-media.js';
 import { registerImportRoutes } from './routes/import.js';
 import { registerIntakeRoutes } from './routes/intake.js';
@@ -26,6 +27,8 @@ import { registerPartsRoutes } from './routes/parts.js';
 import { registerPortalRoutes } from './routes/portal.js';
 import { registerPrintRoutes } from './routes/print.js';
 import { registerRepairOrderRoutes } from './routes/repair-orders.js';
+import { registerReportsRoutes } from './routes/reports.js';
+import { registerScheduleCommsRoutes } from './routes/schedule-comms.js';
 import { registerSettingsRoutes } from './routes/settings.js';
 
 export interface BuildAppOptions {
@@ -230,6 +233,9 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<{
   registerImportRoutes(app, ctx);
   registerManualsRoutes(app, ctx);
   registerPrintRoutes(app, ctx);
+  registerReportsRoutes(app, ctx);
+  registerCrmRoutes(app, ctx);
+  registerScheduleCommsRoutes(app, ctx);
 
   app.addHook('onClose', async () => {
     await events.close();

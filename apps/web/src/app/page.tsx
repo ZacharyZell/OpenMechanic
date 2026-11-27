@@ -5,6 +5,8 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
   ArrowRight,
+  BarChart3,
+  CalendarClock,
   ClipboardList,
   Laptop,
   LogIn,
@@ -12,6 +14,7 @@ import {
   ShieldCheck,
   Smartphone,
   Tablet,
+  Users,
   Wrench,
 } from 'lucide-react';
 import {
@@ -406,6 +409,69 @@ export default function HomePage() {
                 <Link href="/counter/parts">
                   <Button variant="secondary" size="touch" fullWidth>
                     Open Parts Hub
+                  </Button>
+                </Link>
+              </Card>
+
+              <Card density="portal" padding="md" className="flex flex-col justify-between gap-3">
+                <div className="flex flex-col gap-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 font-bold text-base text-[var(--text-primary)]">
+                      <CalendarClock className="h-4 w-4 text-[var(--accent-primary)]" />
+                      Schedule &amp; Comms
+                    </span>
+                    <Badge variant="accent">Bay Capacity</Badge>
+                  </div>
+                  <p className="text-xs sm:text-sm text-[var(--text-secondary)]">
+                    Bay appointment scheduler, 1-click check-in to RO, and
+                    advisor-routed 2-way SMS inbox.
+                  </p>
+                </div>
+                <Link href="/counter/schedule">
+                  <Button variant="secondary" size="touch" fullWidth>
+                    Open Schedule &amp; Inbox
+                  </Button>
+                </Link>
+              </Card>
+
+              <Card density="portal" padding="md" className="flex flex-col justify-between gap-3">
+                <div className="flex flex-col gap-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 font-bold text-base text-[var(--text-primary)]">
+                      <Users className="h-4 w-4 text-[var(--accent-primary)]" />
+                      CRM &amp; Fleet History
+                    </span>
+                    <Badge variant="neutral">Re-Quote</Badge>
+                  </div>
+                  <p className="text-xs sm:text-sm text-[var(--text-secondary)]">
+                    Search customers &amp; fleets, set vehicle labor overrides,
+                    and 1-click re-quote declined work.
+                  </p>
+                </div>
+                <Link href="/counter/customers">
+                  <Button variant="secondary" size="touch" fullWidth>
+                    Open CRM &amp; Fleet
+                  </Button>
+                </Link>
+              </Card>
+
+              <Card density="portal" padding="md" className="flex flex-col justify-between gap-3">
+                <div className="flex flex-col gap-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 font-bold text-base text-[var(--text-primary)]">
+                      <BarChart3 className="h-4 w-4 text-[var(--accent-primary)]" />
+                      Owner Reports
+                    </span>
+                    <Badge variant="pass">KPIs &amp; AR</Badge>
+                  </div>
+                  <p className="text-xs sm:text-sm text-[var(--text-secondary)]">
+                    ARO, GP%, tech flat-rate vs. clocked payroll CSV, sales tax,
+                    and Fleet Net-30 A/R aging.
+                  </p>
+                </div>
+                <Link href="/counter/reports">
+                  <Button variant="secondary" size="touch" fullWidth>
+                    Open Owner Reports
                   </Button>
                 </Link>
               </Card>

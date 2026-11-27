@@ -3,6 +3,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
+  BarChart3,
+  CalendarClock,
   Command,
   FileDown,
   FilePlus2,
@@ -16,6 +18,7 @@ import {
   Sparkles,
   SunMoon,
   Upload,
+  Users,
   Wrench,
   X,
 } from 'lucide-react';
@@ -190,11 +193,45 @@ export function CommandPalette({
         group: 'Navigation',
         title: 'Dispatch & Bay Board',
         subtitle: 'Kanban lanes, waiters & bay assignments',
-        shortcut: dispatchLabel,
+        shortcut: 'D',
         icon: <LayoutGrid className="h-4 w-4 text-[var(--accent-primary)]" />,
         onSelect: () => {
           onClose();
           onNavigate('/counter');
+        },
+      },
+      {
+        id: 'nav-schedule',
+        group: 'Navigation',
+        title: 'Schedule & 2-Way Comms Inbox',
+        subtitle: 'Bay capacity, appointments, check-in & advisor SMS',
+        shortcut: dispatchLabel,
+        icon: <CalendarClock className="h-4 w-4 text-[var(--accent-primary)]" />,
+        onSelect: () => {
+          onClose();
+          onNavigate('/counter/schedule');
+        },
+      },
+      {
+        id: 'nav-customers',
+        group: 'Navigation',
+        title: 'CRM & Fleet Timeline',
+        subtitle: 'Customers, vehicle labor overrides & declined re-quotes',
+        icon: <Users className="h-4 w-4 text-[var(--accent-primary)]" />,
+        onSelect: () => {
+          onClose();
+          onNavigate('/counter/customers');
+        },
+      },
+      {
+        id: 'nav-reports',
+        group: 'Navigation',
+        title: 'Owner Reports, Payroll & A/R Aging',
+        subtitle: 'ARO, GP%, CA § 226.2 payroll & Fleet Net-30 A/R',
+        icon: <BarChart3 className="h-4 w-4 text-[var(--accent-primary)]" />,
+        onSelect: () => {
+          onClose();
+          onNavigate('/counter/reports');
         },
       },
       {

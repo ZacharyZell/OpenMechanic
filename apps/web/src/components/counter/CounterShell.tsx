@@ -11,6 +11,8 @@ import React, {
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import {
+  BarChart3,
+  CalendarClock,
   ChevronDown,
   Command,
   FileDown,
@@ -20,6 +22,7 @@ import {
   Search,
   Settings,
   Upload,
+  Users,
 } from 'lucide-react';
 import { AppTopBar, Badge } from '@/components/ui';
 import {
@@ -119,6 +122,11 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
     router.push('/counter/intake');
   }, [router]);
 
+  const handleSchedule = useCallback(() => {
+    setExportsOpen(false);
+    router.push('/counter/schedule');
+  }, [router]);
+
   const handleDispatchBoard = useCallback(() => {
     setExportsOpen(false);
     router.push('/counter');
@@ -132,6 +140,7 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
   const shortcuts = useCounterShortcuts({
     onTogglePalette: handleTogglePalette,
     onNewIntake: handleNewIntake,
+    onSchedule: handleSchedule,
     onDispatchBoard: handleDispatchBoard,
     onNavigateParts: handleNavigateParts,
     onSlashTrigger: slashHandler ?? undefined,
@@ -179,11 +188,17 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
 
   const activeSurface = pathname.startsWith('/counter/parts')
     ? 'parts'
-    : pathname.startsWith('/counter/import')
-      ? 'import'
-      : pathname.startsWith('/counter/settings')
-        ? 'settings'
-        : 'counter';
+    : pathname.startsWith('/counter/schedule')
+      ? 'schedule'
+      : pathname.startsWith('/counter/customers')
+        ? 'customers'
+        : pathname.startsWith('/counter/reports')
+          ? 'reports'
+          : pathname.startsWith('/counter/import')
+            ? 'import'
+            : pathname.startsWith('/counter/settings')
+              ? 'settings'
+              : 'counter';
 
   const contextValue = useMemo<CounterShellContextValue>(
     () => ({
@@ -212,7 +227,7 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
     {
       href: '/counter',
       label: 'Dispatch',
-      shortcut: shortcuts.dispatchLabel,
+      shortcut: null,
       active: pathname === '/counter',
       Icon: LayoutGrid,
     },
@@ -224,11 +239,32 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
       Icon: FilePlus2,
     },
     {
+      href: '/counter/schedule',
+      label: 'Schedule',
+      shortcut: shortcuts.dispatchLabel,
+      active: pathname.startsWith('/counter/schedule'),
+      Icon: CalendarClock,
+    },
+    {
+      href: '/counter/customers',
+      label: 'CRM',
+      shortcut: null,
+      active: pathname.startsWith('/counter/customers'),
+      Icon: Users,
+    },
+    {
       href: '/counter/parts',
       label: 'Parts Hub',
       shortcut: null,
       active: pathname.startsWith('/counter/parts'),
       Icon: Package,
+    },
+    {
+      href: '/counter/reports',
+      label: 'Reports',
+      shortcut: null,
+      active: pathname.startsWith('/counter/reports'),
+      Icon: BarChart3,
     },
     {
       href: '/counter/import',
@@ -408,7 +444,7 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
                 <strong className="mono-code text-[var(--text-secondary)]">
                   [{shortcuts.dispatchLabel}]
                 </strong>{' '}
-                Dispatch
+                Schedule
               </span>
               <span>
                 <strong className="mono-code text-[var(--text-secondary)]">[/]</strong>{' '}

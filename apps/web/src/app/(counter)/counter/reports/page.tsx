@@ -1,0 +1,565 @@
+'use client';
+
+import React, { useCallback, useEffect, useState } from 'react';
+import Link from 'next/link';
+import {
+  AlertTriangle,
+  BarChart3,
+  Building2,
+  Clock,
+  FileDown,
+  RefreshCw,
+  ShieldAlert,
+  TrendingUp,
+} from 'lucide-react';
+import {
+  Badge,
+  Button,
+  Card,
+  CardHeader,
+  CardTitle,
+} from '@/components/ui';
+import {
+  ApiError,
+  formatCents,
+  reportsApi,
+  type ArAgingReportResponse,
+  type ArAgingRow,
+  type KpiReportResponse,
+  type PayrollReportResponse,
+} from '@/lib/api-client';
+
+interface NormalizedKpi {
+  invoicedCount: number;
+  invoicedTotalCents: number;
+  aroCents: number;
+  partsRetailCents: number;
+  partsCostCents: number;
+  partsGpPercent: number;
+  laborRevenueCents: number;
+  laborHours: number;
+  effectiveLaborRateCents: number;
+  totalRevenueCents: number;
+  totalGpPercent: number;
+  dviSentCount: number;
+  dviAuthorizedCount: number;
+  dviConversionPercent: number;
+  openWipCount: number;
+  openWipCents: number;
+  pendingVendorCoresCents: number;
+  pendingCustomerCoresCents: number;
+  salesTaxCollectedCents: number;
+}
+
+function normalizeKpi(raw: KpiReportResponse & Record<string, unknown>): NormalizedKpi {
+  const partsGpBps = Number(raw.parts_gp_bps ?? 0);
+  const totalGpBps = Number(raw.total_gp_bps ?? 0);
+  const dviConvBps = Number(raw.dvi_conversion_bps ?? 0);
+  return {
+    invoicedCount: Number(raw.invoiced_count ?? raw.closed_invoice_count ?? 0),
+    invoicedTotalCents: Number(raw.invoiced_total_cents ?? raw.total_revenue_cents ?? 0),
+    aroCents: Number(raw.aro_cents ?? 0),
+    partsRetailCents: Number(raw.parts_retail_cents ?? 0),
+    partsCostCents: Number(raw.parts_cost_cents ?? 0),
+    partsGpPercent: Number(raw.parts_gp_percent ?? partsGpBps / 100),
+    laborRevenueCents: Number(raw.labor_revenue_cents ?? 0),
+    laborHours: Number(raw.labor_billed_hours ?? raw.labor_hours ?? 0),
+    effectiveLaborRateCents: Number(raw.effective_labor_rate_cents ?? 0),
+    totalRevenueCents: Number(raw.total_revenue_cents ?? 0),
+    totalGpPercent: Number(raw.total_gp_percent ?? totalGpBps / 100),
+    dviSentCount: Number(raw.dvi_sent_count ?? 0),
+    dviAuthorizedCount: Number(raw.dvi_authorized_count ?? 0),
+    dviConversionPercent: Number(raw.dvi_conversion_percent ?? dviConvBps / 100),
+    openWipCount: Number(raw.open_wip_count ?? 0),
+    openWipCents: Number(raw.open_wip_cents ?? 0),
+    pendingVendorCoresCents: Number(
+      raw.pending_vendor_cores_cents ?? raw.pending_vendor_core_cents ?? 0,
+    ),
+    pendingCustomerCoresCents: Number(
+      raw.pending_customer_cores_cents ?? raw.pending_customer_core_cents ?? 0,
+    ),
+    salesTaxCollectedCents: Number(raw.sales_tax_collected_cents ?? 0),
+  };
+}
+
+interface NormalizedTechPayrollRow {
+  tech_user_id: string;
+  full_name: string;
+  role_code?: string;
+  billed_hours: number;
+  flagged_hours: number;
+  clocked_minutes: number;
+  non_productive_minutes: number;
+  efficiency_pct: number;
+}
+
+interface NormalizedArAccount {
+  customer_id: string;
+  customer_name: string;
+  customer_type: 'RETAIL' | 'FLEET';
+  payment_terms_days: number;
+  fleet_credit_limit_cents: number | null;
+  current_cents: number;
+  days_1_30_cents: number;
+  days_31_60_cents: number;
+  days_61_90_cents: number;
+  days_90_plus_cents: number;
+  total_ar_cents: number;
+  credit_utilization_pct: number;
+  invoice_count: number;
+}
+
+export default function ReportsPage() {
+  const [rangeDays, setRangeDays] = useState<30 | 90 | 365>(90);
+  const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const [kpi, setKpi] = useState<NormalizedKpi | null>(null);
+  const [payrollRows, setPayrollRows] = useState<NormalizedTechPayrollRow[]>([]);
+  const [payrollDisclaimer, setPayrollDisclaimer] = useState('');
+  const [totalArCents, setTotalArCents] = useState(0);
+  const [arAccounts, setArAccounts] = useState<NormalizedArAccount[]>([]);
+
+  const loadReports = useCallback(async () => {
+    setLoading(true);
+    setErrorMsg(null);
+    const to = new Date().toISOString();
+    const from = new Date(Date.now() - rangeDays * 86400_000).toISOString();
+
+    try {
+      const [kpiRes, payRes, arRes] = await Promise.all([
+        reportsApi.getKpi({ from, to }) as Promise<KpiReportResponse & Record<string, unknown>>,
+        reportsApi.getPayroll({ from, to }) as Promise<PayrollReportResponse & Record<string, unknown>>,
+        reportsApi.getArAging() as Promise<ArAgingReportResponse & Record<string, unknown>>,
+      ]);
+
+      setKpi(normalizeKpi(kpiRes));
+
+      const rawTechs = Array.isArray(payRes.technicians) ? payRes.technicians : [];
+      setPayrollRows(
+        rawTechs.map((t) => {
+          const r = t as unknown as Record<string, unknown>;
+          return {
+            tech_user_id: String(r.tech_user_id ?? ''),
+            full_name: String(r.full_name ?? r.tech_name ?? 'Technician'),
+            role_code: r.role_code ? String(r.role_code) : undefined,
+            billed_hours: Number(r.billed_hours ?? 0),
+            flagged_hours: Number(r.flagged_hours ?? 0),
+            clocked_minutes: Number(r.clocked_minutes ?? 0),
+            non_productive_minutes: Number(r.non_productive_minutes ?? 0),
+            efficiency_pct: Number(r.efficiency_pct ?? 0),
+          };
+        }),
+      );
+      setPayrollDisclaimer(
+        String(payRes.payroll_disclaimer ?? payRes.payrollDisclaimer ?? ''),
+      );
+
+      setTotalArCents(Number(arRes.total_ar_cents ?? 0));
+      const rawAccounts = (Array.isArray(arRes.accounts)
+        ? arRes.accounts
+        : Array.isArray(arRes.rows)
+          ? arRes.rows
+          : []) as Array<ArAgingRow & Record<string, unknown>>;
+
+      setArAccounts(
+        rawAccounts.map((acc) => {
+          const limit =
+            acc.fleet_credit_limit_cents !== null &&
+            acc.fleet_credit_limit_cents !== undefined
+              ? Number(acc.fleet_credit_limit_cents)
+              : null;
+          const total = Number(acc.total_ar_cents ?? 0);
+          const computedUtil =
+            acc.credit_utilization_pct !== undefined
+              ? Number(acc.credit_utilization_pct)
+              : limit && limit > 0
+                ? Math.round((total / limit) * 1000) / 10
+                : 0;
+          const invList = Array.isArray(acc.invoices) ? acc.invoices : [];
+          return {
+            customer_id: String(acc.customer_id ?? ''),
+            customer_name: String(acc.customer_name ?? 'Account'),
+            customer_type: (acc.customer_type as 'RETAIL' | 'FLEET') ?? 'RETAIL',
+            payment_terms_days: Number(acc.payment_terms_days ?? 0),
+            fleet_credit_limit_cents: limit,
+            current_cents: Number(acc.current_cents ?? 0),
+            days_1_30_cents: Number(acc.days_1_30_cents ?? 0),
+            days_31_60_cents: Number(acc.days_31_60_cents ?? 0),
+            days_61_90_cents: Number(acc.days_61_90_cents ?? 0),
+            days_90_plus_cents: Number(acc.days_90_plus_cents ?? 0),
+            total_ar_cents: total,
+            credit_utilization_pct: computedUtil,
+            invoice_count: Number(acc.open_invoice_count ?? invList.length),
+          };
+        }),
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof ApiError
+          ? err.message
+          : 'Unable to load owner reports. Sign in first.',
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, [rangeDays]);
+
+  useEffect(() => {
+    void loadReports();
+  }, [loadReports]);
+
+  async function handleExportPayrollCsv() {
+    const to = new Date().toISOString();
+    const from = new Date(Date.now() - rangeDays * 86400_000).toISOString();
+    const url = reportsApi.getPayrollCsvUrl({ from, to });
+    try {
+      const res = await fetch(url, { credentials: 'include' });
+      if (!res.ok) return;
+      const blob = await res.blob();
+      const objUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = objUrl;
+      a.download = 'openmechanic-tech-payroll.csv';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(objUrl);
+    } catch {
+      window.open(url, '_blank', 'noopener,noreferrer');
+    }
+  }
+
+  return (
+    <div data-testid="z12-reports" className="flex flex-col gap-4 min-w-0">
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-lg sm:text-xl font-bold text-[var(--text-primary)] flex items-center gap-2">
+            <BarChart3 className="h-5 w-5 text-[var(--accent-primary)]" aria-hidden="true" />
+            <span>Owner Command Center · KPIs, Payroll &amp; Fleet A/R Aging</span>
+          </h1>
+          <p className="text-xs text-[var(--text-secondary)]">
+            Deterministic BigInt integer-cent reporting across repair orders, DVI conversion, flat-rate productivity, and Net-30 fleet receivables.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {([30, 90, 365] as const).map((days) => (
+            <Button
+              key={days}
+              type="button"
+              variant={rangeDays === days ? 'primary' : 'secondary'}
+              size="compact"
+              onClick={() => setRangeDays(days)}
+            >
+              Last {days}d
+            </Button>
+          ))}
+          <Button
+            type="button"
+            variant="secondary"
+            size="compact"
+            loading={loading}
+            onClick={() => void loadReports()}
+            leftIcon={<RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />}
+          >
+            Refresh
+          </Button>
+        </div>
+      </div>
+
+      {errorMsg && (
+        <div
+          role="alert"
+          className="rounded-lg border-2 border-[var(--urgent-solid)] bg-[var(--urgent-bg)] text-[var(--urgent-fg)] px-3.5 py-2 text-xs sm:text-sm font-semibold"
+        >
+          {errorMsg}
+        </div>
+      )}
+
+      {/* Executive KPI Cards */}
+      {kpi && (
+        <section
+          aria-label="Shop Executive KPIs"
+          className="grid grid-cols-2 md:grid-cols-4 gap-3"
+        >
+          <Card density="compact" padding="md">
+            <div className="text-[11px] font-semibold uppercase text-[var(--text-muted)]">
+              Avg Repair Order (ARO)
+            </div>
+            <div
+              data-testid="kpi-aro"
+              className="tabular-nums text-xl sm:text-2xl font-bold text-[var(--text-primary)] mt-1"
+            >
+              {formatCents(kpi.aroCents)}
+            </div>
+            <div className="text-[11px] text-[var(--text-secondary)] mt-1 tabular-nums">
+              {kpi.invoicedCount} finalized invoice{kpi.invoicedCount === 1 ? '' : 's'}
+            </div>
+          </Card>
+
+          <Card density="compact" padding="md">
+            <div className="text-[11px] font-semibold uppercase text-[var(--text-muted)]">
+              Total GP% &amp; Revenue
+            </div>
+            <div
+              data-testid="kpi-total-gp"
+              className="tabular-nums text-xl sm:text-2xl font-bold text-[var(--text-primary)] mt-1 flex items-center gap-2"
+            >
+              <span>{kpi.totalGpPercent.toFixed(1)}%</span>
+              <Badge variant={kpi.totalGpPercent >= 50 ? 'pass' : 'monitor'} size="sm">
+                <TrendingUp className="h-3 w-3" aria-hidden="true" />
+                GP
+              </Badge>
+            </div>
+            <div className="text-[11px] text-[var(--text-secondary)] mt-1 tabular-nums">
+              Rev {formatCents(kpi.totalRevenueCents)} · Parts GP {kpi.partsGpPercent.toFixed(1)}%
+            </div>
+          </Card>
+
+          <Card density="compact" padding="md">
+            <div className="text-[11px] font-semibold uppercase text-[var(--text-muted)]">
+              Eff. Labor Rate &amp; DVI Conv.
+            </div>
+            <div className="tabular-nums text-xl sm:text-2xl font-bold text-[var(--text-primary)] mt-1">
+              {formatCents(kpi.effectiveLaborRateCents)}/hr
+            </div>
+            <div className="text-[11px] text-[var(--text-secondary)] mt-1 tabular-nums">
+              {kpi.laborHours.toFixed(1)}h billed · DVI Conv {kpi.dviConversionPercent.toFixed(1)}% ({kpi.dviAuthorizedCount}/{kpi.dviSentCount})
+            </div>
+          </Card>
+
+          <Card density="compact" padding="md">
+            <div className="text-[11px] font-semibold uppercase text-[var(--text-muted)]">
+              Open WIP · Cores · Tax
+            </div>
+            <div className="tabular-nums text-xl sm:text-2xl font-bold text-[var(--text-primary)] mt-1">
+              {formatCents(kpi.openWipCents)}
+            </div>
+            <div className="text-[11px] text-[var(--text-secondary)] mt-1 tabular-nums">
+              {kpi.openWipCount} Open WIP · Vendor Cores {formatCents(kpi.pendingVendorCoresCents)} · Tax {formatCents(kpi.salesTaxCollectedCents)}
+            </div>
+          </Card>
+        </section>
+      )}
+
+      {/* Tech Flat-Rate vs Clocked Payroll Table */}
+      <Card density="compact" padding="md" className="flex flex-col gap-3">
+        <CardHeader className="mb-0">
+          <div className="flex items-center gap-2">
+            <Clock className="h-4 w-4 text-[var(--accent-primary)]" aria-hidden="true" />
+            <CardTitle>Technician Productivity &amp; Timecard Export</CardTitle>
+          </div>
+          <Button
+            type="button"
+            variant="primary"
+            size="compact"
+            onClick={() => void handleExportPayrollCsv()}
+            leftIcon={<FileDown className="h-3.5 w-3.5" aria-hidden="true" />}
+            data-testid="export-payroll-csv-btn"
+          >
+            Export Payroll CSV
+          </Button>
+        </CardHeader>
+
+        {payrollDisclaimer && (
+          <div
+            data-testid="payroll-226-disclaimer"
+            className="rounded-md border border-[var(--monitor-solid)] bg-[var(--monitor-bg)] text-[var(--monitor-fg)] px-3 py-2 text-xs font-medium flex items-start gap-2"
+          >
+            <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
+            <span>{payrollDisclaimer}</span>
+          </div>
+        )}
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface-alt)] text-[var(--text-secondary)]">
+                <th className="py-2 px-3">Technician</th>
+                <th className="py-2 px-3 text-right">Billed Hrs</th>
+                <th className="py-2 px-3 text-right">Flagged Hrs</th>
+                <th className="py-2 px-3 text-right">Clocked Mins</th>
+                <th className="py-2 px-3 text-right">Non-Prod Mins</th>
+                <th className="py-2 px-3 text-right">Efficiency %</th>
+              </tr>
+            </thead>
+            <tbody>
+              {payrollRows.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="py-5 text-center text-[var(--text-muted)]">
+                    No technician punches or billed labor in this window.
+                  </td>
+                </tr>
+              ) : (
+                payrollRows.map((row) => (
+                  <tr
+                    key={row.tech_user_id}
+                    className="border-b border-[var(--border-subtle)] h-[38px]"
+                  >
+                    <td className="py-1.5 px-3 font-bold text-[var(--text-primary)]">
+                      {row.full_name}
+                    </td>
+                    <td className="py-1.5 px-3 text-right tabular-nums">
+                      {row.billed_hours.toFixed(2)}h
+                    </td>
+                    <td className="py-1.5 px-3 text-right tabular-nums font-semibold">
+                      {row.flagged_hours.toFixed(2)}h
+                    </td>
+                    <td className="py-1.5 px-3 text-right tabular-nums">
+                      {row.clocked_minutes}m
+                    </td>
+                    <td className="py-1.5 px-3 text-right tabular-nums text-[var(--text-secondary)]">
+                      {row.non_productive_minutes}m
+                    </td>
+                    <td className="py-1.5 px-3 text-right tabular-nums">
+                      <Badge
+                        variant={
+                          row.efficiency_pct >= 100
+                            ? 'pass'
+                            : row.efficiency_pct > 0
+                              ? 'monitor'
+                              : 'neutral'
+                        }
+                        size="sm"
+                      >
+                        {row.efficiency_pct.toFixed(1)}%
+                      </Badge>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </Card>
+
+      {/* Fleet Net-30 & Customer A/R Aging Table */}
+      <Card density="compact" padding="md" className="flex flex-col gap-3">
+        <CardHeader className="mb-0">
+          <div className="flex items-center gap-2">
+            <Building2 className="h-4 w-4 text-[var(--accent-primary)]" aria-hidden="true" />
+            <CardTitle>Fleet Net-30 &amp; Open A/R Aging</CardTitle>
+          </div>
+          <Badge variant={totalArCents > 0 ? 'monitor' : 'pass'} size="md">
+            <span className="tabular-nums">
+              Total Open A/R: {formatCents(totalArCents)}
+            </span>
+          </Badge>
+        </CardHeader>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface-alt)] text-[var(--text-secondary)]">
+                <th className="py-2 px-3">Account</th>
+                <th className="py-2 px-3">Terms</th>
+                <th className="py-2 px-3 text-right">Current</th>
+                <th className="py-2 px-3 text-right">1–30d</th>
+                <th className="py-2 px-3 text-right">31–60d</th>
+                <th className="py-2 px-3 text-right">61–90d</th>
+                <th className="py-2 px-3 text-right">90+d</th>
+                <th className="py-2 px-3 text-right">Total A/R</th>
+                <th className="py-2 px-3 min-w-[150px]">Credit Limit Utilization</th>
+              </tr>
+            </thead>
+            <tbody>
+              {arAccounts.length === 0 ? (
+                <tr>
+                  <td colSpan={9} className="py-5 text-center text-[var(--text-muted)]">
+                    Zero open A/R balances — all finalized invoices are paid in full.
+                  </td>
+                </tr>
+              ) : (
+                arAccounts.map((acc) => {
+                  const pctClamped = Math.min(100, Math.max(0, acc.credit_utilization_pct));
+                  const highUtil = pctClamped >= 80;
+                  return (
+                    <tr
+                      key={acc.customer_id}
+                      data-testid={`ar-row-${acc.customer_id}`}
+                      className="border-b border-[var(--border-subtle)] h-[42px]"
+                    >
+                      <td className="py-1.5 px-3">
+                        <Link
+                          href="/counter/customers"
+                          className="font-bold text-[var(--accent-primary)] hover:underline"
+                        >
+                          {acc.customer_name}
+                        </Link>
+                        <div className="flex items-center gap-1.5 mt-0.5">
+                          <Badge
+                            variant={acc.customer_type === 'FLEET' ? 'accent' : 'neutral'}
+                            size="sm"
+                          >
+                            {acc.customer_type}
+                          </Badge>
+                          <span className="text-[11px] text-[var(--text-muted)] tabular-nums">
+                            {acc.invoice_count} open inv
+                          </span>
+                        </div>
+                      </td>
+                      <td className="py-1.5 px-3 tabular-nums">
+                        {acc.payment_terms_days > 0
+                          ? `Net ${acc.payment_terms_days}`
+                          : 'Due on Receipt'}
+                      </td>
+                      <td className="py-1.5 px-3 text-right tabular-nums">
+                        {formatCents(acc.current_cents)}
+                      </td>
+                      <td className="py-1.5 px-3 text-right tabular-nums">
+                        {formatCents(acc.days_1_30_cents)}
+                      </td>
+                      <td className="py-1.5 px-3 text-right tabular-nums">
+                        {formatCents(acc.days_31_60_cents)}
+                      </td>
+                      <td className="py-1.5 px-3 text-right tabular-nums">
+                        {formatCents(acc.days_61_90_cents)}
+                      </td>
+                      <td className="py-1.5 px-3 text-right tabular-nums">
+                        {formatCents(acc.days_90_plus_cents)}
+                      </td>
+                      <td className="py-1.5 px-3 text-right tabular-nums font-bold">
+                        {formatCents(acc.total_ar_cents)}
+                      </td>
+                      <td className="py-1.5 px-3">
+                        {acc.fleet_credit_limit_cents && acc.fleet_credit_limit_cents > 0 ? (
+                          <div className="flex flex-col gap-1">
+                            <div className="flex justify-between text-[11px] tabular-nums">
+                              <span className="font-semibold">
+                                {acc.credit_utilization_pct.toFixed(1)}%
+                              </span>
+                              <span className="text-[var(--text-muted)]">
+                                Limit {formatCents(acc.fleet_credit_limit_cents)}
+                              </span>
+                            </div>
+                            <div className="h-2 rounded-full bg-[var(--bg-surface-alt)] overflow-hidden border border-[var(--border-subtle)]">
+                              <div
+                                className={
+                                  highUtil
+                                    ? 'h-full bg-[var(--urgent-solid)]'
+                                    : 'h-full bg-[var(--accent-solid)]'
+                                }
+                                style={{ width: `${pctClamped}%` }}
+                              />
+                            </div>
+                          </div>
+                        ) : (
+                          <span className="text-[11px] text-[var(--text-muted)] flex items-center gap-1">
+                            <AlertTriangle className="h-3 w-3" aria-hidden="true" />
+                            No credit limit set
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      </Card>
+    </div>
+  );
+}

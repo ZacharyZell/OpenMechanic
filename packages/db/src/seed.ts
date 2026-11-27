@@ -782,6 +782,282 @@ export async function seedGenuineMotorsDemoExtras(pool: Pool, seed: SeedResult):
       );
     }
 
+    // -------------------------------------------------------------------------
+    // V1.2 Demo Extras: Net-30 Fleet Account + Truck + Open Fleet A/R Invoice
+    // -------------------------------------------------------------------------
+    const fleetCustomerId = (
+      await client.query<{ id: string }>(
+        `INSERT INTO customers (
+           shop_id, customer_type, first_name, last_name, company_name, phone_e164, email,
+           sms_opt_in, fleet_credit_limit_cents, payment_terms_days,
+           default_labor_matrix_id, default_parts_matrix_id
+         ) VALUES (
+           $1, 'FLEET', 'Travis', 'Holden', 'North Bay Fleet & Contracting', '+14155550250',
+           'ap@northbayfleet.example', true, 1500000, 30, $2, $3
+         ) RETURNING id`,
+        [seed.shopAId, laborMatrixA, partsMatrixA],
+      )
+    ).rows[0]!.id;
+
+    const fleetVehicleId = (
+      await client.query<{ id: string }>(
+        `INSERT INTO vehicles (
+           shop_id, customer_id, vin, vin_check_digit_valid, license_plate, plate_state,
+           year, make, model, trim, engine, odometer_last, odometer_unit, override_labor_rate_cents,
+           notes
+         ) VALUES (
+           $1, $2, '1GC4YNEY9NF128490', true, '8NBF250', 'CA',
+           2022, 'Chevrolet', 'Silverado 2500HD', 'WT 4WD Crew Cab', '6.6L Duramax V8 Turbo Diesel',
+           48620, 'MI', 16500, 'North Bay Fleet contract rate ($165/hr); Net-30 PO required.'
+         ) RETURNING id`,
+        [seed.shopAId, fleetCustomerId],
+      )
+    ).rows[0]!.id;
+
+    const fleetRoId = (
+      await client.query<{ id: string }>(
+        `INSERT INTO repair_orders (
+           shop_id, ro_number, customer_id, vehicle_id, advisor_user_id, lead_tech_user_id,
+           bay_label, fleet_po_number, lane_status, odometer_in, odometer_out,
+           customer_concern, promised_ceiling_cents, locked_financial_version
+         ) VALUES (
+           $1, 1101, $2, $3, $4, $5,
+           'Bay 4', 'NBF-PO-2026-041', 'INVOICED', 48620, 48622,
+           '6.6L Duramax diesel fuel filter service & heavy-duty front brake overhaul',
+           100215, 1
+         ) RETURNING id`,
+        [seed.shopAId, fleetCustomerId, fleetVehicleId, seed.advisorAId, seed.techAId],
+      )
+    ).rows[0]!.id;
+
+    const fleetJobId = (
+      await client.query<{ id: string }>(
+        `INSERT INTO jobs (
+           shop_id, ro_id, title, customer_description, tech_user_id,
+           approval_status, work_status, sort_order
+         ) VALUES (
+           $1, $2, 'Duramax Fuel Filter & HD Front Brake Service',
+           'OEM diesel fuel filter replacement and heavy-duty front brake pad & rotor overhaul.',
+           $3, 'AUTHORIZED', 'COMPLETED', 1
+         ) RETURNING id`,
+        [seed.shopAId, fleetRoId, seed.techAId],
+      )
+    ).rows[0]!.id;
+
+    await client.query(
+      `INSERT INTO line_items (
+         shop_id, ro_id, job_id, line_type, part_condition, description, sku, brand,
+         qty, billed_hours, flagged_hours, unit_cost_cents, unit_price_cents,
+         line_subtotal_cents, is_taxable, tax_category, labor_rate_cents,
+         tech_user_id, is_locked_by_auth, sort_order
+       ) VALUES
+       ($1, $2, $3, 'PART', 'OEM', 'ACDelco Diesel Fuel Filter & Water Separator', 'ACD-TP1015', 'ACDelco',
+        '1.0000', '0.00', '0.00', 4200, 8900, 8900, true, 'PARTS', 0, $4, true, 1),
+       ($1, $2, $3, 'PART', 'OEM', 'ACDelco Gold HD Front Brake Pad & Rotor Kit', 'ACD-HD-2500', 'ACDelco Gold',
+        '1.0000', '0.00', '0.00', 18500, 34500, 34500, true, 'PARTS', 0, $4, true, 2),
+       ($1, $2, $3, 'REPAIR_LABOR', 'NONE', '6.6L Duramax Fuel Filter & HD Front Brake Overhaul', NULL, NULL,
+        '1.0000', '3.20', '3.20', 0, 16500, 52800, false, 'LABOR', 16500, $4, true, 3)`,
+      [seed.shopAId, fleetRoId, fleetJobId, seed.techAId],
+    );
+
+    const fleetSnapshot = {
+      ro_number: 1101,
+      invoice_number: 1001,
+      fleet_po_number: 'NBF-PO-2026-041',
+      customer_type: 'FLEET',
+      company_name: 'North Bay Fleet & Contracting',
+      parts_subtotal_cents: 43400,
+      labor_subtotal_cents: 52800,
+      tax_cents: 4015,
+      grand_total_cents: 100215,
+    };
+    const fleetSnapHash = createHash('sha256').update(JSON.stringify(fleetSnapshot)).digest('hex');
+
+    const fleetRevId = (
+      await client.query<{ id: string }>(
+        `INSERT INTO ro_revisions (
+           shop_id, ro_id, revision_number, revision_type, status, snapshot_jsonb, snapshot_sha256,
+           authorized_ceiling_cents, parts_subtotal_cents, labor_subtotal_cents,
+           tax_cents, grand_total_cents, created_by_user_id
+         ) VALUES (
+           $1, $2, 1, 'INITIAL_ESTIMATE', 'AUTHORIZED', $3::jsonb, $4,
+           100215, 43400, 52800, 4015, 100215, $5
+         ) RETURNING id`,
+        [seed.shopAId, fleetRoId, JSON.stringify(fleetSnapshot), fleetSnapHash, seed.advisorAId],
+      )
+    ).rows[0]!.id;
+
+    await client.query(
+      `UPDATE jobs SET authorized_revision_id = $1 WHERE id = $2`,
+      [fleetRevId, fleetJobId],
+    );
+
+    await client.query(
+      `INSERT INTO authorization_events (
+         shop_id, ro_id, ro_revision_id, channel, authorizer_name, authorizer_contact,
+         old_parts_return_ack, delta_cents, authorized_total_cents, recorded_by_user_id
+       ) VALUES (
+         $1, $2, $3, 'FLEET_PO', 'Travis Holden', '+14155550250',
+         true, 0, 100215, $4
+       )`,
+      [seed.shopAId, fleetRoId, fleetRevId, seed.advisorAId],
+    );
+
+    const fleetInvoiceId = (
+      await client.query<{ id: string }>(
+        `INSERT INTO invoices (
+           shop_id, ro_id, invoice_number, authorized_revision_id, snapshot_jsonb,
+           parts_subtotal_cents, labor_subtotal_cents, sublet_subtotal_cents,
+           fees_subtotal_cents, cores_subtotal_cents, discount_cents, tax_cents,
+           grand_total_cents, amount_paid_cents, balance_due_cents, ar_due_date,
+           status, finalized_at, finalized_by_user_id
+         ) VALUES (
+           $1, $2, 1001, $3, $4::jsonb,
+           43400, 52800, 0, 0, 0, 0, 4015,
+           100215, 0, 100215, now() + interval '18 days',
+           'OPEN', now() - interval '12 days', $5
+         ) RETURNING id`,
+        [seed.shopAId, fleetRoId, fleetRevId, JSON.stringify(fleetSnapshot), seed.advisorAId],
+      )
+    ).rows[0]!.id;
+
+    await client.query(
+      `UPDATE repair_orders
+       SET active_authorized_revision_id = $1, finalized_invoice_id = $2
+       WHERE id = $3`,
+      [fleetRevId, fleetInvoiceId, fleetRoId],
+    );
+
+    await client.query(
+      `UPDATE shops
+       SET next_invoice_number = GREATEST(next_invoice_number, 1002)
+       WHERE id = $1`,
+      [seed.shopAId],
+    );
+
+    // -------------------------------------------------------------------------
+    // V1.2 Demo Extras: 1 DECLINED job on RO #1002 for Declined-Work Re-Quote
+    // -------------------------------------------------------------------------
+    const ro1002Id = seed.shopARoIds[1];
+    if (ro1002Id) {
+      const declinedJobId = (
+        await client.query<{ id: string }>(
+          `INSERT INTO jobs (
+             shop_id, ro_id, title, customer_description, tech_user_id,
+             approval_status, work_status, sort_order
+           ) VALUES (
+             $1, $2, 'Rear Differential & Transfer Case Fluid Service',
+             '80k-mile maintenance: drain & refill synthetic 75W-90 axle lubricant and Auto-Trac II transfer case fluid.',
+             $3, 'DECLINED', 'NOT_STARTED', 2
+           ) RETURNING id`,
+          [seed.shopAId, ro1002Id, seed.techAId],
+        )
+      ).rows[0]!.id;
+
+      await client.query(
+        `INSERT INTO line_items (
+           shop_id, ro_id, job_id, line_type, part_condition, description, sku, brand,
+           qty, billed_hours, flagged_hours, unit_cost_cents, unit_price_cents,
+           line_subtotal_cents, is_taxable, tax_category, labor_rate_cents,
+           tech_user_id, sort_order
+         ) VALUES
+         ($1, $2, $3, 'PART', 'OEM', 'ACDelco 75W-90 Synthetic Axle & Auto-Trac II Fluid Kit', 'ACD-75W90-KT', 'ACDelco',
+          '3.0000', '0.00', '0.00', 1650, 3400, 10200, true, 'PARTS', 0, $4, 5),
+         ($1, $2, $3, 'REPAIR_LABOR', 'NONE', 'Rear Differential & Transfer Case Drain/Refill Labor', NULL, NULL,
+          '1.0000', '1.20', '1.20', 0, 18500, 22200, false, 'LABOR', 18500, $4, 6)`,
+        [seed.shopAId, ro1002Id, declinedJobId, seed.techAId],
+      );
+    }
+
+    // -------------------------------------------------------------------------
+    // V1.2 Demo Extras: 4 Appointments across Bays 1–4 (today & tomorrow PST)
+    // -------------------------------------------------------------------------
+    const keller = pairs[0]!;
+    const bennett = pairs[1]!;
+    const moretti = pairs[2]!;
+
+    await client.query(
+      `INSERT INTO appointments (
+         shop_id, customer_id, vehicle_id, ro_id, advisor_user_id, tech_user_id,
+         bay_label, scheduled_start, scheduled_end, estimated_hours, is_waiter,
+         status, concern_summary, notes
+       ) VALUES
+       ($1, $2, $3, $4, $5, $6, 'Bay 1',
+        (date_trunc('day', now() AT TIME ZONE 'America/Los_Angeles') + interval '9 hours') AT TIME ZONE 'America/Los_Angeles',
+        (date_trunc('day', now() AT TIME ZONE 'America/Los_Angeles') + interval '10 hours 30 minutes') AT TIME ZONE 'America/Los_Angeles',
+        '1.50', true, 'CONFIRMED',
+        'Intermittent P0300 misfire & parasitic battery draw — GM electrical diag',
+        'Customer waiting in lobby; bring GM MDI2 scan tool.'),
+       ($1, $7, $8, NULL, $5, $6, 'Bay 2',
+        (date_trunc('day', now() AT TIME ZONE 'America/Los_Angeles') + interval '11 hours') AT TIME ZONE 'America/Los_Angeles',
+        (date_trunc('day', now() AT TIME ZONE 'America/Los_Angeles') + interval '13 hours') AT TIME ZONE 'America/Los_Angeles',
+        '2.00', false, 'BOOKED',
+        'Front brake pulsation descending Hwy 101 + 45k service',
+        'Early drop-off requested; call with rotor runout measurements.'),
+       ($1, $9, $10, NULL, $5, $6, 'Bay 3',
+        (date_trunc('day', now() AT TIME ZONE 'America/Los_Angeles') + interval '1 day 8 hours 30 minutes') AT TIME ZONE 'America/Los_Angeles',
+        (date_trunc('day', now() AT TIME ZONE 'America/Los_Angeles') + interval '1 day 11 hours') AT TIME ZONE 'America/Los_Angeles',
+        '2.50', false, 'CONFIRMED',
+        'Classic V8 timing/ignition tune-up, carb idle mixture & cooling check',
+        '1969 Camaro SS 396 — use fender covers and verify dwell/timing light.'),
+       ($1, $11, $12, NULL, $5, $6, 'Bay 4',
+        (date_trunc('day', now() AT TIME ZONE 'America/Los_Angeles') + interval '1 day 13 hours 30 minutes') AT TIME ZONE 'America/Los_Angeles',
+        (date_trunc('day', now() AT TIME ZONE 'America/Los_Angeles') + interval '1 day 15 hours') AT TIME ZONE 'America/Los_Angeles',
+        '1.50', true, 'BOOKED',
+        'Duramax 50k DEF system inspection & hydraulic brake fluid flush',
+        'North Bay Fleet Net-30 PO #NBF-PO-2026-049.')`,
+      [
+        seed.shopAId,
+        keller.customerId,
+        keller.vehicleId,
+        ro1002Id ?? null,
+        seed.advisorAId,
+        seed.techAId,
+        bennett.customerId,
+        bennett.vehicleId,
+        moretti.customerId,
+        moretti.vehicleId,
+        fleetCustomerId,
+        fleetVehicleId,
+      ],
+    );
+
+    // -------------------------------------------------------------------------
+    // V1.2 Demo Extras: 3 Advisor-Routed Customer Message Threads on Active ROs
+    // -------------------------------------------------------------------------
+    const ro1003Id = seed.shopARoIds[2];
+    await client.query(
+      `INSERT INTO customer_messages (
+         shop_id, ro_id, customer_id, advisor_user_id, direction, channel,
+         body, from_contact, to_contact, read_at, created_at
+       ) VALUES
+       ($1, $2, $3, $4, 'OUTBOUND', 'SMS',
+        'Hi Elena, Genuine Motors here — Casey finished the 27-pt DVI on your Accord. Sending your brake photo report now.',
+        '+14153820368', '+14155550199', now() - interval '2 hours', now() - interval '2 hours'),
+       ($1, $2, $3, $4, 'INBOUND', 'SMS',
+        'Thanks Alex! Are the ACDelco ceramic pads in stock today, and can I pick up by 4:30 PM?',
+        '+14155550199', '+14153820368', NULL, now() - interval '45 minutes'),
+       ($1, $5, $6, $4, 'INBOUND', 'CALL_NOTE',
+        'Customer called at 10:15 AM: Yukon Denali cranks slowly after sitting overnight; approve parasitic draw test, decline diff/transfer case fluid for now.',
+        '+14155550142', '+14153820368', now() - interval '90 minutes', now() - interval '90 minutes'),
+       ($1, $5, $6, $4, 'OUTBOUND', 'SMS',
+        'Got it David — we noted the differential fluid service as declined for now and Casey is running the GM parasitic draw pinout test.',
+        '+14153820368', '+14155550142', now() - interval '60 minutes', now() - interval '60 minutes'),
+       ($1, $7, $8, $4, 'INBOUND', 'SMS',
+        'Hi Genuine Motors, checking on my 4Runner 45k service — any update on the front rotor measurements?',
+        '+14155550163', '+14153820368', NULL, now() - interval '20 minutes')`,
+      [
+        seed.shopAId,
+        seed.fiftyLineRoId,
+        seed.customerAId,
+        seed.advisorAId,
+        ro1002Id ?? null,
+        keller.customerId,
+        ro1003Id ?? null,
+        bennett.customerId,
+      ],
+    );
+
     await client.query('COMMIT');
   } catch (err) {
     try {

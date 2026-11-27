@@ -3,6 +3,8 @@
 import React, { useState } from 'react';
 import Link from 'next/link';
 import {
+  BarChart3,
+  CalendarClock,
   ClipboardList,
   LogIn,
   LogOut,
@@ -10,6 +12,7 @@ import {
   Package,
   Settings,
   Upload,
+  Users,
   Wrench,
   X,
 } from 'lucide-react';
@@ -22,7 +25,16 @@ export interface AppTopBarUser {
 }
 
 export interface AppTopBarProps {
-  activeSurface?: 'home' | 'counter' | 'bay' | 'parts' | 'import' | 'settings';
+  activeSurface?:
+    | 'home'
+    | 'counter'
+    | 'schedule'
+    | 'customers'
+    | 'parts'
+    | 'reports'
+    | 'bay'
+    | 'import'
+    | 'settings';
   user?: AppTopBarUser | null;
   onLogout?: () => void | Promise<void>;
   rightSlot?: React.ReactNode;
@@ -38,16 +50,34 @@ const NAV_ITEMS = [
     Icon: ClipboardList,
   },
   {
-    key: 'bay' as const,
-    label: 'Bay',
-    href: '/bay',
-    Icon: Wrench,
+    key: 'schedule' as const,
+    label: 'Schedule',
+    href: '/counter/schedule',
+    Icon: CalendarClock,
+  },
+  {
+    key: 'customers' as const,
+    label: 'CRM',
+    href: '/counter/customers',
+    Icon: Users,
   },
   {
     key: 'parts' as const,
     label: 'Parts',
     href: '/counter/parts',
     Icon: Package,
+  },
+  {
+    key: 'reports' as const,
+    label: 'Reports',
+    href: '/counter/reports',
+    Icon: BarChart3,
+  },
+  {
+    key: 'bay' as const,
+    label: 'Bay',
+    href: '/bay',
+    Icon: Wrench,
   },
   {
     key: 'import' as const,
@@ -65,8 +95,8 @@ const NAV_ITEMS = [
 
 /**
  * Cross-platform responsive application top bar.
- * Switches cleanly between Counter, Bay, Parts, Import, Settings, and Login/Logout
- * without header collision or horizontal overflow at 344px or 720px.
+ * Switches cleanly across Counter, Schedule, CRM, Parts, Reports, Bay, Import,
+ * Settings, and Login/Logout without header collision or horizontal overflow at 344px, 720px, and 1024px.
  */
 export function AppTopBar({
   activeSurface,
@@ -77,8 +107,8 @@ export function AppTopBar({
   className = '',
 }: AppTopBarProps) {
   const [menuOpen, setMenuOpen] = useState(false);
-  const desktopInlineClass = 'hidden lg:flex';
-  const mobileDrawerClass = 'lg:hidden';
+  const desktopInlineClass = 'hidden xl:flex';
+  const mobileDrawerClass = 'xl:hidden';
 
   return (
     <header
@@ -92,7 +122,7 @@ export function AppTopBar({
     >
       <div className="max-w-7xl mx-auto px-3 sm:px-5 py-2 flex items-center justify-between gap-2 min-w-0">
         {/* Brand + Shop Context */}
-        <div className="flex items-center gap-2 min-w-0 flex-1 lg:flex-initial">
+        <div className="flex items-center gap-2 min-w-0 flex-1 xl:flex-initial">
           <Link
             href="/"
             className="inline-flex items-center gap-2 font-bold text-sm sm:text-base text-[var(--text-primary)] hover:opacity-90 min-h-[40px] min-w-0 max-w-full"
@@ -103,16 +133,16 @@ export function AppTopBar({
             <span className="truncate">OpenMechanic</span>
           </Link>
           {user?.shopName && (
-            <span className="hidden xl:inline-block text-xs font-medium text-[var(--text-muted)] truncate max-w-[180px] border-l border-[var(--border-subtle)] pl-2">
+            <span className="hidden 2xl:inline-block text-xs font-medium text-[var(--text-muted)] truncate max-w-[160px] border-l border-[var(--border-subtle)] pl-2">
               {user.shopName}
             </span>
           )}
         </div>
 
-        {/* Desktop / Wide-Tablet Primary Surface Switcher */}
+        {/* Desktop Primary Surface Switcher (1280px+ prevents collision at 1024px & 720px) */}
         <nav
           aria-label="Primary surfaces"
-          className={`${desktopInlineClass} items-center gap-1.5 shrink-0`}
+          className={`${desktopInlineClass} items-center gap-1 shrink-0`}
         >
           {NAV_ITEMS.map(({ key, label, href, Icon }) => {
             const active = activeSurface === key;
@@ -122,16 +152,16 @@ export function AppTopBar({
                 href={href}
                 aria-current={active ? 'page' : undefined}
                 className={[
-                  'inline-flex items-center gap-1.5 rounded-lg font-semibold transition-colors whitespace-nowrap',
+                  'inline-flex items-center gap-1 rounded-lg font-semibold transition-colors whitespace-nowrap',
                   touchMode
-                    ? 'min-h-[48px] px-3.5 text-sm'
-                    : 'min-h-[36px] px-3 text-xs sm:text-sm',
+                    ? 'min-h-[48px] px-2.5 text-xs'
+                    : 'min-h-[34px] px-2 text-xs',
                   active
                     ? 'bg-[var(--accent-solid)] text-[var(--accent-solid-fg)]'
                     : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface-alt)] hover:text-[var(--text-primary)]',
                 ].join(' ')}
               >
-                <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 <span>{label}</span>
               </Link>
             );
@@ -147,7 +177,7 @@ export function AppTopBar({
           />
           {user ? (
             <div className={`${desktopInlineClass} items-center gap-2`}>
-              <span className="hidden xl:inline-block text-xs font-medium text-[var(--text-secondary)] truncate max-w-[140px]">
+              <span className="hidden 2xl:inline-block text-xs font-medium text-[var(--text-secondary)] truncate max-w-[130px]">
                 {user.fullName}
               </span>
               {onLogout && (
@@ -159,7 +189,7 @@ export function AppTopBar({
                     'bg-[var(--bg-canvas)] text-[var(--text-primary)] hover:bg-[var(--bg-surface-alt)] cursor-pointer whitespace-nowrap',
                     touchMode
                       ? 'min-h-[48px] px-3 text-sm'
-                      : 'min-h-[36px] px-2.5 text-xs',
+                      : 'min-h-[34px] px-2.5 text-xs',
                   ].join(' ')}
                 >
                   <LogOut className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -176,7 +206,7 @@ export function AppTopBar({
                 'bg-[var(--bg-canvas)] text-[var(--text-primary)] hover:bg-[var(--bg-surface-alt)] whitespace-nowrap',
                 touchMode
                   ? 'min-h-[48px] px-3 text-sm'
-                  : 'min-h-[36px] px-2.5 text-xs',
+                  : 'min-h-[34px] px-2.5 text-xs',
               ].join(' ')}
             >
               <LogIn className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -184,7 +214,7 @@ export function AppTopBar({
             </Link>
           )}
 
-          {/* Responsive Drawer Menu Toggle (prevents collision at 344px–720px) */}
+          {/* Responsive Drawer Menu Toggle (prevents collision at 344px–1024px) */}
           <button
             type="button"
             onClick={() => setMenuOpen((prev) => !prev)}
@@ -205,14 +235,14 @@ export function AppTopBar({
         </div>
       </div>
 
-      {/* Narrow / Tablet Drawer (0 horizontal overflow at 320px–720px) */}
+      {/* Tablet / Mobile 2-Column Drawer (0 horizontal overflow at 344px, 720px, 1024px) */}
       {menuOpen && (
         <div
           className={`${mobileDrawerClass} border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2.5 flex flex-col gap-2`}
         >
           <nav
             aria-label="Mobile surfaces"
-            className="grid grid-cols-2 sm:grid-cols-3 gap-2"
+            className="grid grid-cols-2 sm:grid-cols-4 gap-2"
           >
             {NAV_ITEMS.map(({ key, label, href, Icon }) => {
               const active = activeSurface === key;

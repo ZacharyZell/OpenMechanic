@@ -56,6 +56,8 @@ export default function DispatchBoardPage() {
     'connecting',
   );
   const [movingRoId, setMovingRoId] = useState<string | null>(null);
+  const [draggedCardId, setDraggedCardId] = useState<string | null>(null);
+  const [dragOverLane, setDragOverLane] = useState<RoLaneStatus | null>(null);
 
   const loadDispatch = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
@@ -292,6 +294,38 @@ export default function DispatchBoardPage() {
         </div>
       </div>
 
+      {/* Z34: Plain-English Quick Actions Bar */}
+      <div
+        data-testid="z34-quick-actions"
+        className="grid grid-cols-2 lg:grid-cols-4 gap-2"
+      >
+        <Link
+          href="/counter/intake"
+          className="min-h-[40px] px-3 py-2 rounded-lg border-2 border-[var(--accent-solid)] bg-[var(--accent-solid)] text-[var(--accent-solid-fg)] text-xs font-bold inline-flex items-center justify-center gap-1.5 hover:opacity-95"
+        >
+          <Plus className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span>+ Check In a Car</span>
+        </Link>
+        <Link
+          href="/counter/schedule"
+          className="min-h-[40px] px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)] text-xs font-bold inline-flex items-center justify-center gap-1.5 hover:bg-[var(--bg-surface-alt)]"
+        >
+          <span>Book Appointment</span>
+        </Link>
+        <Link
+          href="/counter/customers"
+          className="min-h-[40px] px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)] text-xs font-bold inline-flex items-center justify-center gap-1.5 hover:bg-[var(--bg-surface-alt)]"
+        >
+          <span>Look Up Customer</span>
+        </Link>
+        <Link
+          href="/counter/settings?tab=bay_qr"
+          className="min-h-[40px] px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)] text-xs font-bold inline-flex items-center justify-center gap-1.5 hover:bg-[var(--bg-surface-alt)]"
+        >
+          <span>Bay Tablet QR Code</span>
+        </Link>
+      </div>
+
       {/* Filter Strip */}
       <Card density="compact" padding="sm" className="flex flex-col gap-2.5">
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2.5 items-center">
@@ -508,7 +542,32 @@ export default function DispatchBoardPage() {
                 key={lane}
                 aria-label={meta.label}
                 data-testid={`dispatch-lane-${lane}`}
-                className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] flex flex-col min-w-0"
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = 'move';
+                  if (dragOverLane !== lane) setDragOverLane(lane);
+                }}
+                onDragLeave={() => {
+                  if (dragOverLane === lane) setDragOverLane(null);
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setDragOverLane(null);
+                  const droppedId =
+                    e.dataTransfer.getData('text/plain') || draggedCardId;
+                  setDraggedCardId(null);
+                  if (!droppedId) return;
+                  const targetCard = cards.find((c) => c.id === droppedId);
+                  if (targetCard && targetCard.lane_status !== lane) {
+                    void handleMoveLane(targetCard, lane);
+                  }
+                }}
+                className={[
+                  'rounded-lg border bg-[var(--bg-surface)] flex flex-col min-w-0 transition-colors',
+                  dragOverLane === lane
+                    ? 'border-2 border-[var(--accent-solid)] bg-[var(--bg-surface-alt)]'
+                    : 'border-[var(--border-subtle)]',
+                ].join(' ')}
               >
                 <div className="px-3 py-2 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2 bg-[var(--bg-surface-alt)] rounded-t-lg">
                   <div className="flex items-center gap-1.5 min-w-0">
@@ -529,12 +588,27 @@ export default function DispatchBoardPage() {
                   ) : (
                     laneCards.map((card) => {
                       const isMoving = movingRoId === card.id;
+                      const isDragging = draggedCardId === card.id;
                       return (
                         <article
                           key={card.id}
-                          data-testid={`ro-card-${card.ro_number}`}
-                          className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5 flex flex-col gap-1.5 hover:border-[var(--accent-primary)] transition-colors"
+                          draggable={!isMoving}
+                          onDragStart={(e) => {
+                            setDraggedCardId(card.id);
+                            e.dataTransfer.setData('text/plain', card.id);
+                            e.dataTransfer.effectAllowed = 'move';
+                          }}
+                          onDragEnd={() => {
+                            setDraggedCardId(null);
+                            setDragOverLane(null);
+                          }}
+                          data-testid={`dispatch-card-${card.id}`}
+                          className={[
+                            'rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5 flex flex-col gap-1.5 hover:border-[var(--accent-primary)] transition-colors cursor-grab active:cursor-grabbing',
+                            isDragging ? 'opacity-60 border-[var(--accent-solid)]' : '',
+                          ].join(' ')}
                         >
+                          <div data-testid={`ro-card-${card.ro_number}`} className="flex flex-col gap-1.5">
                           {/* Point 1: RO # + Key Tag + Waiter */}
                           <div className="flex items-center justify-between gap-1.5 flex-wrap">
                             <Link
@@ -631,6 +705,7 @@ export default function DispatchBoardPage() {
                             >
                               <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
                             </button>
+                          </div>
                           </div>
                         </article>
                       );

@@ -640,4 +640,154 @@ export function registerReportsRoutes(app: FastifyInstance, ctx: AppContext): vo
 
     return reply.send(aging);
   });
+
+  app.get('/v1/reports/trends', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+    const { fromIso, toIso } = parseDateRange(request.query as { from?: string; to?: string });
+
+    const trends = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const fromMs = Date.parse(fromIso);
+      const toMs = Date.parse(toIso);
+      const spanDays = Math.max(1, Math.ceil((toMs - fromMs) / 86400_000));
+      const useDaily = spanDays <= 21;
+
+      const linesRes = await client.query<{
+        ro_id: string;
+        ro_created_at: string;
+        line_type: string;
+        qty: string;
+        unit_cost_cents: string;
+        line_subtotal_cents: string;
+      }>(
+        `SELECT ro.id AS ro_id, ro.created_at AS ro_created_at,
+                li.line_type, li.qty, li.unit_cost_cents, li.line_subtotal_cents
+         FROM repair_orders ro
+         LEFT JOIN line_items li ON li.ro_id = ro.id
+         LEFT JOIN jobs j ON j.id = li.job_id
+         WHERE ro.lane_status <> 'VOIDED'
+           AND (j.id IS NULL OR j.approval_status <> 'DECLINED')
+           AND ro.created_at >= $1::timestamptz
+           AND ro.created_at <= $2::timestamptz
+         ORDER BY ro.created_at ASC`,
+        [fromIso, toIso],
+      );
+
+      interface BucketAcc {
+        key: string;
+        label: string;
+        period_start: string;
+        roIds: Set<string>;
+        revenueCents: bigint;
+        costCents: bigint;
+        partsCents: bigint;
+        laborCents: bigint;
+      }
+
+      const bucketMap = new Map<string, BucketAcc>();
+      let mixPartsCents = 0n;
+      let mixLaborCents = 0n;
+      let mixFeesSubletCents = 0n;
+
+      function getBucketKeyAndLabel(dateIso: string): { key: string; label: string; periodStart: string } {
+        const d = new Date(dateIso);
+        if (useDaily) {
+          const dayKey = d.toISOString().slice(0, 10);
+          const label = d.toLocaleDateString('en-US', {
+            month: 'short',
+            day: 'numeric',
+            timeZone: 'UTC',
+          });
+          return { key: dayKey, label, periodStart: `${dayKey}T00:00:00.000Z` };
+        }
+        // Weekly bucket starting Monday UTC
+        const day = d.getUTCDay();
+        const diffToMon = (day + 6) % 7;
+        const mon = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() - diffToMon));
+        const key = mon.toISOString().slice(0, 10);
+        const label = mon.toLocaleDateString('en-US', {
+          month: 'short',
+          day: 'numeric',
+          timeZone: 'UTC',
+        });
+        return { key, label, periodStart: `${key}T00:00:00.000Z` };
+      }
+
+      for (const row of linesRes.rows) {
+        const { key, label, periodStart } = getBucketKeyAndLabel(row.ro_created_at);
+        let bucket = bucketMap.get(key);
+        if (!bucket) {
+          bucket = {
+            key,
+            label,
+            period_start: periodStart,
+            roIds: new Set<string>(),
+            revenueCents: 0n,
+            costCents: 0n,
+            partsCents: 0n,
+            laborCents: 0n,
+          };
+          bucketMap.set(key, bucket);
+        }
+        bucket.roIds.add(row.ro_id);
+
+        if (!row.line_type) continue;
+        const sub = toBigInt(row.line_subtotal_cents);
+        const qtyMicro = qtyToMicro(row.qty);
+        const unitCost = toBigInt(row.unit_cost_cents);
+        const lineCost = mulDivHalfUp(qtyMicro, unitCost, 10_000n);
+
+        if (row.line_type === 'PART') {
+          bucket.partsCents += sub;
+          bucket.revenueCents += sub;
+          bucket.costCents += lineCost;
+          mixPartsCents += sub;
+        } else if (row.line_type === 'REPAIR_LABOR' || row.line_type === 'DIAGNOSTIC_LABOR') {
+          bucket.laborCents += sub;
+          bucket.revenueCents += sub;
+          bucket.costCents += lineCost;
+          mixLaborCents += sub;
+        } else if (row.line_type === 'DISCOUNT') {
+          const disc = sub < 0n ? -sub : sub;
+          bucket.revenueCents -= disc;
+        } else if (row.line_type !== 'CORE_DEPOSIT') {
+          bucket.revenueCents += sub;
+          bucket.costCents += lineCost;
+          mixFeesSubletCents += sub;
+        }
+      }
+
+      const buckets = Array.from(bucketMap.values())
+        .sort((a, b) => a.key.localeCompare(b.key))
+        .map((b) => {
+          const gpBps =
+            b.revenueCents > 0n
+              ? mulDivHalfUp(b.revenueCents - b.costCents, BPS_SCALE, b.revenueCents)
+              : 0n;
+          return {
+            label: b.label,
+            period_start: b.period_start,
+            revenue_cents: Number(b.revenueCents),
+            parts_cents: Number(b.partsCents),
+            labor_cents: Number(b.laborCents),
+            ro_count: b.roIds.size,
+            gp_bps: Number(gpBps),
+            gp_pct: Number(gpBps) / 100,
+          };
+        });
+
+      return {
+        from: fromIso,
+        to: toIso,
+        granularity: useDaily ? ('DAY' as const) : ('WEEK' as const),
+        buckets,
+        mix: {
+          parts_cents: Number(mixPartsCents),
+          labor_cents: Number(mixLaborCents),
+          fees_sublet_cents: Number(mixFeesSubletCents),
+        },
+      };
+    });
+
+    return reply.send(trends);
+  });
 }

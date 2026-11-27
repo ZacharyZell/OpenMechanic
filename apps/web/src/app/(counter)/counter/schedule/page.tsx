@@ -65,6 +65,9 @@ export default function ScheduleAndCommsPage() {
   const [publicSlug, setPublicSlug] = useState('genuine-motors');
   const [bayCapacity, setBayCapacity] = useState<BayCapacityStat[]>([]);
   const [statusFilter, setStatusFilter] = useState<AppointmentStatus | 'ALL'>('ALL');
+  const [viewMode, setViewMode] = useState<'list' | 'timeline'>('list');
+  const [draggedApptId, setDraggedApptId] = useState<string | null>(null);
+  const [timelineDropSlot, setTimelineDropSlot] = useState<string | null>(null);
 
   const [messages, setMessages] = useState<CustomerMessageRecord[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
@@ -269,6 +272,46 @@ export default function ScheduleAndCommsPage() {
     }
   }
 
+  async function handleTimelineDrop(
+    apptId: string,
+    targetBay: string,
+    targetHour: number,
+  ) {
+    const appt = appointments.find((a) => a.id === apptId);
+    if (!appt) return;
+    setBusy(true);
+    setErrorMsg(null);
+    setFeedback(null);
+    try {
+      const startDate = new Date(appt.scheduled_start);
+      const safeStart = Number.isNaN(startDate.getTime()) ? new Date() : startDate;
+      safeStart.setHours(targetHour, 0, 0, 0);
+      const durationMs = Math.max(0.5, appt.estimated_hours || 1) * 3600_000;
+      const safeEnd = new Date(safeStart.getTime() + durationMs);
+
+      await scheduleApi.updateAppointment(appt.id, {
+        bay_label: targetBay,
+        scheduled_start: safeStart.toISOString(),
+        scheduled_end: safeEnd.toISOString(),
+        expected_version: appt.version,
+      });
+      setFeedback({
+        message: `Moved ${appt.customer_name ?? 'Appointment'} to ${targetBay} at ${
+          targetHour > 12 ? `${targetHour - 12} PM` : targetHour === 12 ? '12 PM' : `${targetHour} AM`
+        }.`,
+      });
+      await loadScheduleAndComms();
+    } catch (err) {
+      setErrorMsg(
+        err instanceof ApiError
+          ? err.message
+          : 'Failed to reassign bay timeline slot.',
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleCheckIn(appt: AppointmentRecord) {
     setBusy(true);
     setErrorMsg(null);
@@ -332,6 +375,36 @@ export default function ScheduleAndCommsPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] p-0.5">
+            <button
+              type="button"
+              onClick={() => setViewMode('timeline')}
+              aria-pressed={viewMode === 'timeline'}
+              data-testid="schedule-view-timeline"
+              className={[
+                'min-h-[30px] px-2.5 rounded-md text-xs font-bold cursor-pointer',
+                viewMode === 'timeline'
+                  ? 'bg-[var(--accent-solid)] text-[var(--accent-solid-fg)]'
+                  : 'text-[var(--text-primary)] hover:bg-[var(--bg-surface-alt)]',
+              ].join(' ')}
+            >
+              Bay Timeline
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('list')}
+              aria-pressed={viewMode === 'list'}
+              data-testid="schedule-view-list"
+              className={[
+                'min-h-[30px] px-2.5 rounded-md text-xs font-bold cursor-pointer',
+                viewMode === 'list'
+                  ? 'bg-[var(--accent-solid)] text-[var(--accent-solid-fg)]'
+                  : 'text-[var(--text-primary)] hover:bg-[var(--bg-surface-alt)]',
+              ].join(' ')}
+            >
+              List
+            </button>
+          </div>
           <Button
             type="button"
             variant="secondary"
@@ -563,7 +636,132 @@ export default function ScheduleAndCommsPage() {
             </div>
           </CardHeader>
 
-          {appointments.length === 0 ? (
+          {viewMode === 'timeline' ? (
+            <div
+              data-testid="z29-schedule-timeline"
+              className="overflow-x-auto border border-[var(--border-subtle)] rounded-lg"
+            >
+              {(() => {
+                const bays = ['Bay 1', 'Bay 2', 'Bay 3', 'Bay 4'];
+                const hours = [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18];
+                const formatHour = (hr: number) =>
+                  hr > 12 ? `${hr - 12} PM` : hr === 12 ? '12 PM' : `${hr} AM`;
+
+                return (
+                  <table className="w-full min-w-[680px] text-xs border-collapse">
+                    <thead>
+                      <tr className="bg-[var(--bg-surface-alt)] border-b border-[var(--border-strong)]">
+                        <th className="py-2 px-2.5 text-left font-bold text-[var(--text-secondary)] w-24">
+                          Bay
+                        </th>
+                        {hours.map((hr) => (
+                          <th
+                            key={hr}
+                            className="py-2 px-1.5 text-center font-bold text-[var(--text-secondary)] tabular-nums border-l border-[var(--border-subtle)]"
+                          >
+                            {formatHour(hr)}
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {bays.map((bay) => (
+                        <tr
+                          key={bay}
+                          className="border-b border-[var(--border-subtle)] last:border-b-0"
+                        >
+                          <td className="py-2 px-2.5 font-bold text-[var(--text-primary)] bg-[var(--bg-surface-alt)]">
+                            {bay}
+                          </td>
+                          {hours.map((hr) => {
+                            const slotKey = `${bay}:${hr}`;
+                            const slotAppts = appointments.filter((appt) => {
+                              const targetBay = appt.bay_label || 'Bay 1';
+                              const startHour = new Date(
+                                appt.scheduled_start,
+                              ).getHours();
+                              const clampedHour = Math.min(
+                                18,
+                                Math.max(8, startHour),
+                              );
+                              return targetBay === bay && clampedHour === hr;
+                            });
+                            const isHover = timelineDropSlot === slotKey;
+
+                            return (
+                              <td
+                                key={slotKey}
+                                data-testid={`timeline-slot-${bay.replace(/\s+/g, '')}-${hr}`}
+                                onDragOver={(e) => {
+                                  e.preventDefault();
+                                  e.dataTransfer.dropEffect = 'move';
+                                  if (timelineDropSlot !== slotKey) {
+                                    setTimelineDropSlot(slotKey);
+                                  }
+                                }}
+                                onDragLeave={() => {
+                                  if (timelineDropSlot === slotKey) {
+                                    setTimelineDropSlot(null);
+                                  }
+                                }}
+                                onDrop={(e) => {
+                                  e.preventDefault();
+                                  setTimelineDropSlot(null);
+                                  const droppedId =
+                                    e.dataTransfer.getData('text/plain') ||
+                                    draggedApptId;
+                                  setDraggedApptId(null);
+                                  if (droppedId) {
+                                    void handleTimelineDrop(droppedId, bay, hr);
+                                  }
+                                }}
+                                className={[
+                                  'align-top p-1 min-h-[56px] h-[56px] border-l border-[var(--border-subtle)] transition-colors',
+                                  isHover
+                                    ? 'bg-[var(--bg-surface-alt)] ring-2 ring-inset ring-[var(--accent-solid)]'
+                                    : 'bg-[var(--bg-canvas)]',
+                                ].join(' ')}
+                              >
+                                <div className="flex flex-col gap-1">
+                                  {slotAppts.map((appt) => (
+                                    <div
+                                      key={appt.id}
+                                      draggable
+                                      onDragStart={(e) => {
+                                        setDraggedApptId(appt.id);
+                                        e.dataTransfer.setData(
+                                          'text/plain',
+                                          appt.id,
+                                        );
+                                        e.dataTransfer.effectAllowed = 'move';
+                                      }}
+                                      onDragEnd={() => {
+                                        setDraggedApptId(null);
+                                        setTimelineDropSlot(null);
+                                      }}
+                                      data-testid={`timeline-appt-${appt.id}`}
+                                      className="rounded border border-[var(--accent-solid)] bg-[var(--bg-surface)] px-1.5 py-1 text-[10px] leading-tight cursor-grab active:cursor-grabbing"
+                                    >
+                                      <div className="font-bold text-[var(--text-primary)] truncate">
+                                        {appt.customer_name ?? 'Customer'}
+                                      </div>
+                                      <div className="text-[var(--text-secondary)] truncate">
+                                        {appt.vehicle_label ?? appt.concern_summary ?? appt.status}
+                                      </div>
+                                    </div>
+                                  ))}
+                                </div>
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                );
+              })()}
+            </div>
+          ) : appointments.length === 0 ? (
             <div className="py-6 text-center text-xs text-[var(--text-muted)]">
               No appointments match this status filter.
             </div>

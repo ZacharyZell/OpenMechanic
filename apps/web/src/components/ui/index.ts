@@ -9,3 +9,4 @@ export * from './AppTopBar';
 export * from './VinBarcodeScannerModal';
 export * from './QrCodeSvg';
 export * from './VehicleHealthVisualCard';
+export * from './ReportCharts';

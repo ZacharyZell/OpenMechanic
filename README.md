@@ -2,7 +2,7 @@
 
 An all-in-one, self-hostable and cloud-ready open-source **Shop Management System (SMS)**, **Bay Digital Vehicle Inspection (DVI) PWA**, **Customer Approval & Payment Portal**, and **Parts Procurement & Core-Return Ledger** for independent automotive repair shops.
 
-> **Release V1.5 (`v0.5.0`) — Real-Shop Migration, Bay Diagnostics, Mobile QR & Zero-Setup Installers** — Adds 1-click **Competitor CSV Presets** (`Mitchell 1`, `Tekmetric`, `Shop-Ware`, `AutoLeap`, `Shopmonkey`, `RO Writer`) with VIN/phone deduplication (`/counter/import`), **DVI Tire/Brake/Battery Visual Health Matrix** & **OBD-II DTC Scan-Report Parser** (`[PBCU]xxxx` -> `[+ Add Diag Job]`) surfaced cleanly in Bay DVI & the Customer Portal, **Offline Mobile Bay & Booking QR Connect** (`/counter/settings`), plus pre-built **Docker GHCR Images** (`deploy/compose.ghcr.yaml`), **macOS `.dmg`** (`scripts/build-mac-dmg.sh`), and **Windows `.zip`** (`scripts/package-windows-bundle.sh`) release installers.
+> **Release V1.6 (`v0.6.0`) — Boomer-Proof UX & Flagship UI Polish** — Introduces a single 52px topbar & collapsible plain-English **Left Sidebar** with **Simple / Pro Mode** (`+ Check In Car`, Quick Actions strip, HTML5 Drag-and-Drop Dispatch lanes), **4-Step Guided Repair Order Stepper**, **Interactive Hourly Bay 1–4 Timeline**, **Owner Sales Over Time & Mix Charts**, **Top-Down Car Silhouette Tire/Brake/Battery Health Card** on the Customer Portal, and **Custom Shop Logo Branding** (`PNG`/`JPEG`/`WebP` with strict magic-byte & `nosniff` enforcement) across Sidebar, Portal, Booking, and BAR Print — building on V1.5 (`v0.5.0`) competitor CSV presets, OBD-II DTC parser, Mobile Bay QR, Docker GHCR, macOS `.dmg`, and Windows `.zip` installers.
 
 ---
 
@@ -10,10 +10,10 @@ An all-in-one, self-hostable and cloud-ready open-source **Shop Management Syste
 
 Running any local or Docker setup initializes a realistic, multi-role demo environment for **Genuine Motors** (`68 Hamilton Dr, Suite H, Novato, CA 94949` · California BAR `ARD-00294812` / EPA `CAL000492811` · public booking link `/book/genuine-motors`) alongside an isolated second tenant (**Hudson Valley Motors**, `NY_82`) to verify `FORCE ROW LEVEL SECURITY` isolation:
 
-- **100+ Realistic Repair Orders** spanning `INTAKE`, `INSPECTION`, `AWAITING_AUTH`, `WAITING_PARTS`, `IN_BAY`, `QC_ROAD_TEST`, `READY_PICKUP`, `INVOICED`, and `CLOSED` workflow lanes (including a 50-line-item stress-tested RO).
+- **100+ Realistic Repair Orders & 4-Step Guided Builder** spanning `INTAKE`, `INSPECTION`, `AWAITING_AUTH`, `WAITING_PARTS`, `IN_BAY`, `QC_ROAD_TEST`, `READY_PICKUP`, `INVOICED`, and `CLOSED` workflow lanes (drag-and-drop Kanban + 50-line-item RO builder with 1-click next-step banner).
 - **27-Point Safety & Electrical DVI + OBD-II DTCs** with tire tread/PSI/DOT, brake pad mm, and battery CCA health matrix, scan-report DTC parser (`P0420`, `P0171` -> 1-click diagnostic labor job), bay tablet offline-first IndexedDB media outbox, and live technician timeclock.
-- **Zero-Config Customer Magic-Link Portal & Public Booking** (`/approve/:token` with visual tire/brake/battery & DTC health card + line-item approve/decline & digital signature; `/book/genuine-motors` for 7-day slot requests synced to `/counter/schedule`).
-- **Competitor CSV Migration, Retention Follow-Ups, Reports & Verified Backups** (`/counter/import` auto-detecting Mitchell 1 / Tekmetric / Shop-Ware / AutoLeap / Shopmonkey / RO Writer, `/counter/followups` declined-job & due-service pipeline, `/counter/reports` live tech efficiency & GP% analytics in `bigint` cents, and `/counter/settings` Mobile Bay QR connect & SHA-256 backup snapshots).
+- **Zero-Config Customer Magic-Link Portal & Public Booking** (`/approve/:token` with Top-Down Car Silhouette health card + line-item approve/decline & digital signature; `/book/genuine-motors` for 7-day slot requests synced to the `/counter/schedule` Bay 1–4 hourly timeline).
+- **Competitor CSV Migration, Retention Follow-Ups, Reports & Custom Branding** (`/counter/import` auto-detecting Mitchell 1 / Tekmetric / Shop-Ware / AutoLeap / Shopmonkey / RO Writer, `/counter/followups`, `/counter/reports` revenue trend & mix charts in `bigint` cents, and `/counter/settings` for Shop Logo upload, Mobile Bay QR connect & SHA-256 backups).
 
 **Demo Credentials (`ENABLE_DEMO_LOGIN=true`):**
 - **Service Advisor (Counter):** `advisor@shopa.local` / `demo1234`
@@ -23,25 +23,25 @@ Running any local or Docker setup initializes a realistic, multi-role demo envir
 
 ## Screenshots
 
-### Service Counter Dispatch & Repair Orders (Daylight & Under-Lift Themes)
+### Service Counter Dispatch & 4-Step Guided Repair Order Builder
 
-| Daylight Light Theme | Under-Lift Dark Theme |
+| Daylight Light Theme (Simple Mode) | Under-Lift Dark Theme |
 | --- | --- |
 | ![Service Counter Daylight](docs/screenshots/full-counter-daylight.png) | ![Service Counter Under-Lift](docs/screenshots/full-counter-underlift.png) |
 
-### Bay DVI Tablet, Customer Portal, Schedule & Reports
-
-| Bay Digital Vehicle Inspection | Customer Approval Portal |
+| Guided Repair Order Builder | Bay Digital Vehicle Inspection |
 | --- | --- |
-| ![Bay DVI Daylight](docs/screenshots/full-bay-daylight.png) | ![Customer Portal Daylight](docs/screenshots/full-portal-daylight.png) |
+| ![Guided Repair Order Builder](docs/screenshots/full-ro-daylight.png) | ![Bay DVI Daylight](docs/screenshots/full-bay-daylight.png) |
 
-| Shop Schedule & Comms | Financial & GP% Reports |
+### Customer Portal (Car Silhouette Health Card), Hourly Bay Timeline & Owner Charts
+
+| Customer Approval Portal | Interactive Bay 1–4 Schedule |
 | --- | --- |
-| ![Shop Schedule Daylight](docs/screenshots/full-schedule-daylight.png) | ![Financial Reports Daylight](docs/screenshots/full-reports-daylight.png) |
+| ![Customer Portal Daylight](docs/screenshots/full-portal-daylight.png) | ![Shop Schedule Daylight](docs/screenshots/full-schedule-daylight.png) |
 
-### Statutory CA BAR Print Estimate / Invoice (Zero Cost/GP% Leakage)
-
-![CA BAR Print Estimate](docs/screenshots/Z10-PRINT-BAR.png)
+| Owner Sales Over Time & Mix Charts | Statutory CA BAR Print Estimate |
+| --- | --- |
+| ![Financial Reports Daylight](docs/screenshots/full-reports-daylight.png) | ![CA BAR Print Estimate](docs/screenshots/Z10-PRINT-BAR.png) |
 
 ---
 

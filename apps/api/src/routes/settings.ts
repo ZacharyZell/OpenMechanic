@@ -1,5 +1,8 @@
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { networkInterfaces } from 'node:os';
+import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
+import type { Pool } from 'pg';
 import { z } from 'zod';
 import {
   ComplianceProfileSchema,
@@ -9,9 +12,84 @@ import {
   StateRegLabelSchema,
   TaxCalculationModeSchema,
 } from '@openmechanic/contracts';
-import { appendAuditLog, ApiError, requireAuth } from '../auth.js';
+import { appendAuditLog, ApiError, requireAuth, requireRoles } from '../auth.js';
 import { runTenantTx, type AppContext } from '../db.js';
 import { toSafeNumber } from '../financial-service.js';
+
+const LOGO_UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const MAX_LOGO_BYTES = 2 * 1024 * 1024;
+
+export function buildShopLogoUrl(
+  shopId: string,
+  logoStorageKey: unknown,
+  logoUpdatedAt?: unknown,
+): string | null {
+  if (typeof logoStorageKey !== 'string' || !logoStorageKey.trim()) return null;
+  const ts = logoUpdatedAt ? new Date(String(logoUpdatedAt)).getTime() : Date.now();
+  const ver = Number.isFinite(ts) && ts > 0 ? ts : 1;
+  return `/v1/public/shops/${encodeURIComponent(shopId)}/logo?v=${ver}`;
+}
+
+export async function resolveShopLogoViaRpc(
+  pool: Pool,
+  shopId: string,
+): Promise<string | null> {
+  if (!LOGO_UUID_REGEX.test(shopId)) return null;
+  const res = await pool.query<{
+    logo_storage_key: string | null;
+    logo_updated_at: string | null;
+  }>('SELECT logo_storage_key, logo_updated_at FROM public.resolve_shop_logo($1)', [shopId]);
+  const row = res.rows[0];
+  if (!row) return null;
+  return buildShopLogoUrl(shopId, row.logo_storage_key, row.logo_updated_at);
+}
+
+function detectRasterLogoFormat(
+  buf: Buffer,
+): { mime: 'image/png' | 'image/jpeg' | 'image/webp'; ext: 'png' | 'jpg' | 'webp' } | null {
+  if (buf.length < 12) return null;
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    buf[0] === 0x89 &&
+    buf[1] === 0x50 &&
+    buf[2] === 0x4e &&
+    buf[3] === 0x47 &&
+    buf[4] === 0x0d &&
+    buf[5] === 0x0a &&
+    buf[6] === 0x1a &&
+    buf[7] === 0x0a
+  ) {
+    return { mime: 'image/png', ext: 'png' };
+  }
+  // JPEG: FF D8 FF
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return { mime: 'image/jpeg', ext: 'jpg' };
+  }
+  // WebP: RIFF....WEBP
+  if (
+    buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buf.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return { mime: 'image/webp', ext: 'webp' };
+  }
+  return null;
+}
+
+function resolveSafeShopLogoPath(
+  mediaStorageDir: string,
+  shopId: string,
+  storageKey: string,
+): string {
+  if (!LOGO_UUID_REGEX.test(shopId)) {
+    throw new ApiError(400, 'INVALID_SHOP_ID', 'Invalid shop identifier');
+  }
+  const baseDir = path.resolve(mediaStorageDir, 'logos', shopId);
+  const resolved = path.resolve(mediaStorageDir, 'logos', storageKey);
+  if (!resolved.startsWith(baseDir + path.sep)) {
+    throw new ApiError(400, 'INVALID_LOGO_PATH', 'Logo path failed containment check');
+  }
+  return resolved;
+}
 
 const UpdateSettingsBodySchema = z.object({
   shop: z
@@ -105,7 +183,8 @@ async function loadSettingsSnapshot(
     `SELECT id, organization_id, name, phone, address, state_code, compliance_profile,
             state_reg_label, state_reg_number, epa_number, warranty_terms_text,
             shop_supplies_disclosure_text, timezone, next_ro_number, next_invoice_number,
-            ro_number_offset, invoice_number_offset, created_at
+            ro_number_offset, invoice_number_offset, logo_storage_key, logo_mime_type,
+            logo_updated_at, created_at
      FROM shops WHERE id = $1`,
     [shopId],
   );
@@ -191,8 +270,19 @@ async function loadSettingsSnapshot(
     { id: 'partstech-nexpart-worldpac', name: 'PartsTech / WHI Nexpart / Worldpac', category: 'PARTS', mode: 'OUT_OF_PROCESS', configured: activeProviders.has('partstech') || activeProviders.has('worldpac') || activeProviders.has('nexpart') || Boolean(process.env['PARTSTECH_API_KEY'] || process.env['NEXPART_API_KEY'] || process.env['WORLDPAC_API_KEY']), description: 'Certified partner-gated punchout & OMS ordering' },
   ];
 
+  const shopRow = shopRes.rows[0] ?? null;
+
   return {
-    shop: shopRes.rows[0] ?? null,
+    shop: shopRow
+      ? {
+          ...shopRow,
+          logo_url: buildShopLogoUrl(
+            shopId,
+            shopRow.logo_storage_key,
+            shopRow.logo_updated_at,
+          ),
+        }
+      : null,
     tax_profile: taxRes.rows[0] ?? null,
     labor_matrix: labor
       ? { ...labor, base_rate_cents: toSafeNumber(labor.base_rate_cents) }
@@ -221,6 +311,201 @@ export function registerSettingsRoutes(app: FastifyInstance, ctx: AppContext): v
       return loadSettingsSnapshot(client, session.shopId);
     });
     return reply.send(snapshot);
+  });
+
+  app.post('/v1/shop/logo', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+    requireRoles(session, ['OWNER', 'MANAGER']);
+
+    let rawBuffer: Buffer | null = null;
+    if (request.isMultipart()) {
+      const part = await request.file({ limits: { fileSize: MAX_LOGO_BYTES + 1024 } });
+      if (!part) {
+        throw new ApiError(400, 'LOGO_REQUIRED', 'Multipart logo file is required');
+      }
+      rawBuffer = await part.toBuffer();
+    } else {
+      const body = (request.body ?? {}) as { data_url?: string; base64?: string };
+      const dataUrl = typeof body.data_url === 'string' ? body.data_url.trim() : '';
+      if (dataUrl) {
+        const match = /^data:([^;,]+);base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl);
+        if (!match) {
+          throw new ApiError(400, 'INVALID_LOGO_IMAGE', 'Invalid base64 image data URL');
+        }
+        const declaredMime = match[1]!.toLowerCase();
+        if (!['image/png', 'image/jpeg', 'image/jpg', 'image/webp'].includes(declaredMime)) {
+          throw new ApiError(
+            400,
+            'INVALID_LOGO_IMAGE',
+            'Only PNG, JPEG, and WebP raster images are permitted for shop logos',
+          );
+        }
+        rawBuffer = Buffer.from(match[2]!, 'base64');
+      } else if (typeof body.base64 === 'string' && body.base64.trim()) {
+        rawBuffer = Buffer.from(body.base64.trim(), 'base64');
+      }
+    }
+
+    if (!rawBuffer || rawBuffer.length === 0) {
+      throw new ApiError(400, 'LOGO_REQUIRED', 'Logo image payload is required');
+    }
+    if (rawBuffer.length > MAX_LOGO_BYTES) {
+      throw new ApiError(400, 'LOGO_TOO_LARGE', 'Shop logo must be 2 MB or smaller');
+    }
+
+    const detected = detectRasterLogoFormat(rawBuffer);
+    if (!detected) {
+      throw new ApiError(
+        400,
+        'INVALID_LOGO_IMAGE',
+        'Logo failed raster magic-byte validation (must be PNG, JPEG, or WebP)',
+      );
+    }
+
+    const storageKey = `${session.shopId}/logo.${detected.ext}`;
+    const targetPath = resolveSafeShopLogoPath(
+      ctx.config.mediaStorageDir,
+      session.shopId,
+      storageKey,
+    );
+
+    const updated = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      await mkdir(path.dirname(targetPath), { recursive: true });
+      for (const ext of ['png', 'jpg', 'webp'] as const) {
+        if (ext !== detected.ext) {
+          const oldPath = resolveSafeShopLogoPath(
+            ctx.config.mediaStorageDir,
+            session.shopId,
+            `${session.shopId}/logo.${ext}`,
+          );
+          await rm(oldPath, { force: true });
+        }
+      }
+
+      const tmpPath = `${targetPath}.tmp`;
+      await writeFile(tmpPath, rawBuffer);
+      await rename(tmpPath, targetPath);
+
+      const updRes = await client.query<{
+        logo_storage_key: string;
+        logo_mime_type: string;
+        logo_updated_at: string;
+      }>(
+        `UPDATE shops
+         SET logo_storage_key = $1,
+             logo_mime_type = $2,
+             logo_updated_at = now()
+         WHERE id = $3
+         RETURNING logo_storage_key, logo_mime_type, logo_updated_at`,
+        [storageKey, detected.mime, session.shopId],
+      );
+      const row = updRes.rows[0]!;
+
+      await appendAuditLog(client, {
+        shopId: session.shopId,
+        actorUserId: session.userId,
+        actorRole: session.roleCode,
+        entityType: 'shop',
+        entityId: session.shopId,
+        action: 'UPLOAD_SHOP_LOGO',
+        after: {
+          mime_type: detected.mime,
+          byte_size: rawBuffer.length,
+        },
+        ipAddress: request.ip,
+      });
+
+      return {
+        logo_url: buildShopLogoUrl(session.shopId, row.logo_storage_key, row.logo_updated_at)!,
+        mime_type: row.logo_mime_type,
+        byte_size: rawBuffer.length,
+      };
+    });
+
+    return reply.send(updated);
+  });
+
+  app.delete('/v1/shop/logo', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+    requireRoles(session, ['OWNER', 'MANAGER']);
+
+    await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const prevRes = await client.query<{ logo_storage_key: string | null }>(
+        'SELECT logo_storage_key FROM shops WHERE id = $1 FOR UPDATE',
+        [session.shopId],
+      );
+      const prevKey = prevRes.rows[0]?.logo_storage_key;
+
+      await client.query(
+        `UPDATE shops
+         SET logo_storage_key = NULL,
+             logo_mime_type = NULL,
+             logo_updated_at = NULL
+         WHERE id = $1`,
+        [session.shopId],
+      );
+
+      for (const ext of ['png', 'jpg', 'webp'] as const) {
+        const p = resolveSafeShopLogoPath(
+          ctx.config.mediaStorageDir,
+          session.shopId,
+          `${session.shopId}/logo.${ext}`,
+        );
+        await rm(p, { force: true });
+      }
+
+      await appendAuditLog(client, {
+        shopId: session.shopId,
+        actorUserId: session.userId,
+        actorRole: session.roleCode,
+        entityType: 'shop',
+        entityId: session.shopId,
+        action: 'DELETE_SHOP_LOGO',
+        before: { logo_storage_key: prevKey ?? null },
+        ipAddress: request.ip,
+      });
+    });
+
+    return reply.send({ ok: true });
+  });
+
+  app.get('/v1/public/shops/:shopId/logo', async (request, reply) => {
+    const { shopId } = request.params as { shopId: string };
+    if (!LOGO_UUID_REGEX.test(shopId)) {
+      throw new ApiError(400, 'INVALID_SHOP_ID', 'Invalid shop identifier');
+    }
+
+    const res = await ctx.portalPool.query<{
+      logo_storage_key: string;
+      logo_mime_type: string;
+    }>('SELECT logo_storage_key, logo_mime_type FROM public.resolve_shop_logo($1)', [shopId]);
+    const row = res.rows[0];
+    if (!row || !row.logo_storage_key || !row.logo_mime_type) {
+      throw new ApiError(404, 'LOGO_NOT_FOUND', 'Shop logo not found');
+    }
+
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(row.logo_mime_type)) {
+      throw new ApiError(404, 'LOGO_NOT_FOUND', 'Unsupported shop logo format');
+    }
+
+    const logoPath = resolveSafeShopLogoPath(
+      ctx.config.mediaStorageDir,
+      shopId,
+      row.logo_storage_key,
+    );
+
+    let bytes: Buffer;
+    try {
+      bytes = await readFile(logoPath);
+    } catch {
+      throw new ApiError(404, 'LOGO_NOT_FOUND', 'Shop logo file not found');
+    }
+
+    return reply
+      .header('Content-Type', row.logo_mime_type)
+      .header('X-Content-Type-Options', 'nosniff')
+      .header('Cache-Control', 'public, max-age=300')
+      .send(bytes);
   });
 
   app.get('/v1/shop/network-info', async (request, reply) => {

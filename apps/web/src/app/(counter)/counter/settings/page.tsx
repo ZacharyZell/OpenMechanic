@@ -8,6 +8,7 @@ import {
   Cpu,
   Download,
   ExternalLink,
+  Image as ImageIcon,
   KeyRound,
   Plus,
   QrCode,
@@ -18,6 +19,7 @@ import {
   Smartphone,
   Sparkles,
   Trash2,
+  Upload,
   Users,
   Wrench,
 } from 'lucide-react';
@@ -44,6 +46,7 @@ import {
   backupsApi,
   formatCents,
   integrationsApi,
+  resolveApiAssetUrl,
   settingsApi,
   type AdapterStatusSummary,
   type BackupRestoreSummary,
@@ -274,6 +277,28 @@ export default function ShopSettingsPage() {
   );
   const [selectedHostAddress, setSelectedHostAddress] = useState<string>('PRIMARY');
 
+  // Custom Shop Logo Branding (V1.6)
+  const [shopLogoUrl, setShopLogoUrl] = useState<string | null>(null);
+  const [logoBusy, setLogoBusy] = useState(false);
+
+  // Sync deep-link ?tab=... query param (e.g. from Dispatch Quick Actions -> Bay Tablet QR Code)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const tabParam = new URLSearchParams(window.location.search).get('tab');
+    const validTabs: SettingsTab[] = [
+      'profile',
+      'tax_matrices',
+      'canned_jobs',
+      'integrations',
+      'byo_integrations',
+      'backups',
+      'bay_qr',
+    ];
+    if (tabParam && validTabs.includes(tabParam as SettingsTab)) {
+      setActiveTab(tabParam as SettingsTab);
+    }
+  }, []);
+
   const hydrateFromSettings = useCallback((data: ExtendedSettingsResponse) => {
     if (data.shop) {
       setShopName(data.shop.name ?? '');
@@ -291,6 +316,7 @@ export default function ShopSettingsPage() {
       setInvOffset(
         String(data.shop.invoice_number_offset ?? data.shop.next_invoice_number ?? 1001),
       );
+      setShopLogoUrl(data.shop.logo_url ?? null);
     }
 
     if (data.tax_profile) {
@@ -567,6 +593,45 @@ export default function ShopSettingsPage() {
     }
   }
 
+  async function handleLogoUpload(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setLogoBusy(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      const res = await settingsApi.uploadLogo(file);
+      setShopLogoUrl(res.logo_url);
+      setSuccessMsg('Custom shop logo uploaded and synced across Counter, Bay, Portal & Print.');
+      window.dispatchEvent(new Event('om:shop-logo-updated'));
+    } catch (err) {
+      setErrorMsg(
+        err instanceof ApiError ? err.message : 'Failed to upload shop logo.',
+      );
+    } finally {
+      setLogoBusy(false);
+    }
+  }
+
+  async function handleLogoDelete() {
+    setLogoBusy(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      await settingsApi.deleteLogo();
+      setShopLogoUrl(null);
+      setSuccessMsg('Shop logo removed.');
+      window.dispatchEvent(new Event('om:shop-logo-updated'));
+    } catch (err) {
+      setErrorMsg(
+        err instanceof ApiError ? err.message : 'Failed to remove shop logo.',
+      );
+    } finally {
+      setLogoBusy(false);
+    }
+  }
+
   async function handleSaveProfile(e: React.FormEvent) {
     e.preventDefault();
     setSaving(true);
@@ -811,6 +876,74 @@ export default function ShopSettingsPage() {
       {/* TAB 1: SHOP PROFILE & BAR DISCLOSURES */}
       {activeTab === 'profile' && (
         <form onSubmit={(e) => void handleSaveProfile(e)} className="flex flex-col gap-4">
+          {/* V1.6 Shop Branding & Logo Uploader */}
+          <Card density="compact" padding="md" data-testid="z31-shop-branding">
+            <CardHeader>
+              <div>
+                <CardTitle className="flex items-center gap-2">
+                  <ImageIcon
+                    className="h-4 w-4 text-[var(--accent-primary)]"
+                    aria-hidden="true"
+                  />
+                  <span>Shop Branding &amp; Logo</span>
+                </CardTitle>
+                <p className="text-xs text-[var(--text-secondary)] mt-0.5">
+                  Upload a PNG, JPEG, or WebP logo (up to 2 MB). Appears in the Counter sidebar, Customer Approval Portal, Online Booking, and BAR Print Invoices.
+                </p>
+              </div>
+              <Badge variant={shopLogoUrl ? 'pass' : 'neutral'} size="sm">
+                {shopLogoUrl ? 'Custom Logo Active' : 'Default Icon'}
+              </Badge>
+            </CardHeader>
+
+            <div className="mt-3 flex flex-wrap items-center gap-4">
+              <div className="h-16 w-16 rounded-lg border border-[var(--border-strong)] bg-white flex items-center justify-center overflow-hidden shrink-0">
+                {resolveApiAssetUrl(shopLogoUrl) ? (
+                  <img
+                    src={resolveApiAssetUrl(shopLogoUrl)!}
+                    alt={`${shopName || 'Shop'} logo preview`}
+                    data-testid="shop-logo-preview"
+                    className="h-full w-full object-contain p-1"
+                  />
+                ) : (
+                  <Wrench
+                    className="h-7 w-7 text-slate-400"
+                    aria-hidden="true"
+                  />
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 min-w-0">
+                <label className="min-h-[36px] px-3 py-1.5 rounded-lg bg-[var(--accent-solid)] text-[var(--accent-solid-fg)] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer hover:opacity-95">
+                  <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{logoBusy ? 'Uploading...' : 'Upload Logo'}</span>
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    disabled={logoBusy}
+                    onChange={(e) => void handleLogoUpload(e)}
+                    data-testid="shop-logo-file-input"
+                    className="sr-only"
+                  />
+                </label>
+
+                {shopLogoUrl && (
+                  <Button
+                    type="button"
+                    variant="danger"
+                    size="compact"
+                    loading={logoBusy}
+                    onClick={() => void handleLogoDelete()}
+                    leftIcon={<Trash2 className="h-3.5 w-3.5" aria-hidden="true" />}
+                    data-testid="remove-shop-logo-btn"
+                  >
+                    Remove Logo
+                  </Button>
+                )}
+              </div>
+            </div>
+          </Card>
+
           <Card density="compact" padding="md">
             <CardHeader>
               <CardTitle>Shop Identity &amp; Statutory Registration</CardTitle>

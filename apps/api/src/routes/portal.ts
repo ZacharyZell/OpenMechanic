@@ -21,6 +21,7 @@ import {
   type DbLineItemRow,
 } from '../financial-service.js';
 import { loadDecryptedIntegrationCredentials } from './integrations.js';
+import { buildShopLogoUrl } from './settings.js';
 
 const PortalAuthorizeBodySchema = z.object({
   authorizer_name: z.string().trim().min(1),
@@ -175,6 +176,11 @@ export function registerPortalRoutes(app: FastifyInstance, ctx: AppContext): voi
           state_reg_label: shop.state_reg_label ?? 'State Reg #',
           phone: shop.phone ?? '',
           address: shop.address ?? '',
+          logo_url: buildShopLogoUrl(
+            shop.id as string,
+            shop.logo_storage_key,
+            shop.logo_updated_at,
+          ),
         },
         customer: custRes.rows[0] ?? {},
         vehicle: vehRes.rows[0] ?? {},

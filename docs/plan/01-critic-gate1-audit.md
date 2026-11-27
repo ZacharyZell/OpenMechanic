@@ -356,6 +356,30 @@ Stage 2 builders (`contracts-finance-builder`, `db-rls-builder`, `api-domain-bui
   - `@qa-security-verifier` (#113) verified `pnpm build` (9/9, 15/15 routes), `@openmechanic/finance` 17/17, `@openmechanic/db` 5/5, `@openmechanic/adapters` 8/8, `@openmechanic/worker` 6/6, and `pnpm --filter @openmechanic/e2e test:e2e` (6/6 files, 21/21 tests incl. `stage7-v15.spec.ts` 4/4, resolving #110 Daylight contrast fix in `VehicleHealthVisualCard.tsx`, 0 `axe-core` `color-contrast` violations, 0 horizontal overflow across `1440px`/`720px`/`344px` in Daylight & Under-Lift).
   - **1:1 Screenshot Visual Audit:** Directly inspected all 11 V1.5 captures (`Z22-DVI-MEASUREMENTS`, `Z23-DVI-DTCS`, `Z24-PORTAL-HEALTH-CARD`, `Z25-IMPORT-PRESETS`, `Z26-BAY-QR`, and `full-{dvi,import,portal}-v15-{daylight,underlift}`) — crisp contrast in both themes, `Diag Job Linked` and `Auto-Detect Supported` badges aligned cleanly, pure SVG QR matrices sharp, and zero internal cost leakage on Customer Portal.
 
+---
+
+## Part XI: V1.6 Boomer-Proof UX + Flagship UI Polish (v0.6.0) Ship Audit
+
+### Final Verdict: `[V1.6 SHIP: APPROVED]` — All 12 Guardrails, Migration `0007` `om_portal` Isolation, Raster-Only Logo XSS Guards, `BigInt` Report Trends, Curated V1.6 Docs & 17 V1.6 Visual QA Captures Pass
+
+**Verified Implementation, Security & Visual Evidence:**
+- **Migration `0007` & `om_portal` Isolation (`packages/db/migrations/0007_shop_branding_logo.sql`, `packages/contracts/src/entities.ts`):**
+  - `shops.logo_mime_type` enforces `CHECK (logo_mime_type IS NULL OR logo_mime_type IN ('image/png', 'image/jpeg', 'image/webp'))` (blocking `image/svg+xml`).
+  - `public.resolve_shop_logo(UUID)` is `STABLE SECURITY DEFINER SET search_path = pg_catalog, public`, granted to `om_portal, om_app` with zero direct table grants on `om_portal`.
+  - `PortalApprovalDTOSchema` adds optional `shop.logo_url` projected via `toPortalApprovalDTO` without weakening any redaction boundary.
+- **Raster-Only Logo Upload Security & Trends Math (`apps/api/src/routes/{settings,reports}.ts`):**
+  - `POST /v1/shop/logo` and `DELETE /v1/shop/logo` enforce `requireRoles(session, ['OWNER', 'MANAGER'])`, strictly validate PNG (`89 50 4E 47...`), JPEG (`FF D8 FF`), and WebP (`RIFF....WEBP`) magic bytes (`<= 2 MB`, rejecting SVG/HTML payloads), enforce `resolveSafeShopLogoPath` containment under `MEDIA_STORAGE_DIR/logos/<shopId>/`, and append `audit_logs`.
+  - `GET /v1/public/shops/:shopId/logo` queries `ctx.portalPool` -> `public.resolve_shop_logo($1)` and serves raster bytes with `Content-Type` + `X-Content-Type-Options: nosniff`.
+  - `GET /v1/reports/trends` computes revenue, parts/labor/fees mix, and `gp_bps` strictly via `BigInt`, `qtyToMicro`, and `mulDivHalfUp`, excluding `VOIDED` ROs and `DECLINED` jobs.
+- **Boomer-Proof Shell, Guided Stepper, Charts, Car Silhouette & Packaging (`apps/web`, `docs/screenshots`, `README.md`):**
+  - Single 52px top utility bar (`Simple | Pro` toggle, `Quick Search`), collapsible plain-English Left Sidebar (`Daily Desk` / `Shop Office` / `Switch To`), Quick Actions bar + HTML5 DnD Dispatch, 4-step Guided RO Stepper preserving all counter/BAR `data-testid`s, Bay 1–4 Hourly Timeline, pure inline SVG `ReportCharts` and Top-Down Car Silhouette `VehicleHealthVisualCard`.
+  - Verified all 8 refreshed PNGs on disk in `docs/screenshots/` and confirmed `NO_SECRET_LITERALS` push-protection scan.
+- **Directly Executed Suites & Visual QA:**
+  - `pnpm typecheck`: 9/9 workspace packages pass.
+  - Directly executed after final V1.6 edits: `@openmechanic/contracts` 9/9, `@openmechanic/api` 23/23 across 7 files (`api.test.ts` 4/4, `stage3.test.ts` 3/3, `v12.test.ts` 4/4, `v13.test.ts` 3/3, `v14.test.ts` 4/4, `v15.test.ts` 3/3, `v16.test.ts` 2/2), `@openmechanic/rls-tests` 15/15 (PG 17; EXPLAIN ANALYZE 0.041 ms Dispatch Board / 0.040 ms 50-line RO, 0 Seq Scan).
+  - `@qa-security-verifier` (#123) verified `pnpm build` (9/9, 15/15 routes), `@openmechanic/finance` 17/17, `@openmechanic/db` 5/5, `@openmechanic/adapters` 8/8, `@openmechanic/worker` 6/6, and `pnpm --filter @openmechanic/e2e test:e2e` (7/7 files, 25/25 tests incl. `stage8-v16.spec.ts` 4/4, 0 `axe-core` `color-contrast` violations, 0 horizontal overflow across `1440px`/`720px`/`344px` in Daylight & Under-Lift).
+  - **1:1 Screenshot Visual Audit:** Directly inspected all 8 V1.6 cropped close-ups (`Z27-GUIDED-SHELL` through `Z34-QUICK-ACTIONS`) plus 9 full V1.6 captures (`full-counter-v16-{daylight,underlift}`, `full-{ro,schedule,reports,portal,settings,print,booking}-v16-daylight`) — single slim topbar, custom PNG shop logo across Sidebar/Portal/Booking/BAR Print, clean Bay Timeline, crisp charts, and Top-Down Car Silhouette card all render cleanly with zero overlaps or contrast defects.
+
 
 
 

@@ -15,21 +15,29 @@ import {
   BellRing,
   CalendarClock,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   Command,
   FileDown,
   FilePlus2,
   LayoutGrid,
+  LogIn,
+  LogOut,
+  Menu,
   Package,
   Search,
   Settings,
   Upload,
   Users,
+  Wrench,
+  X,
 } from 'lucide-react';
-import { AppTopBar, Badge } from '@/components/ui';
+import { Badge, ThemeToggle } from '@/components/ui';
 import {
   authApi,
   dispatchApi,
   exportApi,
+  resolveApiAssetUrl,
   type AuthSessionResponse,
 } from '@/lib/api-client';
 import { useTheme } from '@/lib/theme';
@@ -43,9 +51,14 @@ import {
   type NormalizedDispatchCard,
 } from './ro-types';
 
+export type CounterUiMode = 'simple' | 'pro';
+
 interface CounterShellContextValue {
   session: AuthSessionResponse | null;
   authChecked: boolean;
+  uiMode: CounterUiMode;
+  setUiMode: (mode: CounterUiMode) => void;
+  refreshSession: () => Promise<void>;
   setRoCommandContext: (ctx: ScopedRoCommandContext | null) => void;
   setSlashHandler: (fn: (() => void) | null) => void;
   openPalette: () => void;
@@ -56,6 +69,9 @@ interface CounterShellContextValue {
 }
 
 const CounterShellContext = createContext<CounterShellContextValue | null>(null);
+
+const UI_MODE_STORAGE_KEY = 'om.counter.uiMode';
+const SIDEBAR_STORAGE_KEY = 'om.counter.sidebarCollapsed';
 
 export function useCounterShell(): CounterShellContextValue {
   const ctx = useContext(CounterShellContext);
@@ -72,6 +88,9 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
 
   const [session, setSession] = useState<AuthSessionResponse | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
+  const [uiMode, setUiModeState] = useState<CounterUiMode>('simple');
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [exportsOpen, setExportsOpen] = useState(false);
   const [recentRos, setRecentRos] = useState<NormalizedDispatchCard[]>([]);
@@ -83,23 +102,74 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
     setSlashHandlerState(() => fn);
   }, []);
 
+  // Load persisted Simple/Pro mode & collapsed sidebar state
   useEffect(() => {
-    let cancelled = false;
-    authApi
-      .me()
-      .then((res) => {
-        if (!cancelled) setSession(res);
-      })
-      .catch(() => {
-        if (!cancelled) setSession(null);
-      })
-      .finally(() => {
-        if (!cancelled) setAuthChecked(true);
-      });
-    return () => {
-      cancelled = true;
-    };
+    try {
+      const savedMode = window.localStorage.getItem(UI_MODE_STORAGE_KEY);
+      if (savedMode === 'simple' || savedMode === 'pro') {
+        setUiModeState(savedMode);
+      }
+      const savedCollapsed = window.localStorage.getItem(SIDEBAR_STORAGE_KEY);
+      if (savedCollapsed === 'true') {
+        setSidebarCollapsed(true);
+      }
+    } catch {
+      // Ignore storage access restrictions
+    }
   }, []);
+
+  const setUiMode = useCallback((mode: CounterUiMode) => {
+    setUiModeState(mode);
+    try {
+      window.localStorage.setItem(UI_MODE_STORAGE_KEY, mode);
+    } catch {
+      // Ignore storage failures
+    }
+  }, []);
+
+  const toggleSidebarCollapsed = useCallback(() => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(SIDEBAR_STORAGE_KEY, String(next));
+      } catch {
+        // Ignore storage failures
+      }
+      return next;
+    });
+  }, []);
+
+  const refreshSession = useCallback(async () => {
+    try {
+      const res = await authApi.me();
+      setSession(res);
+    } catch {
+      setSession(null);
+    } finally {
+      setAuthChecked(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshSession();
+  }, [refreshSession]);
+
+  // Listen for live shop logo / branding updates from Settings
+  useEffect(() => {
+    const onLogoUpdated = () => {
+      void refreshSession();
+    };
+    window.addEventListener('om:shop-logo-updated', onLogoUpdated);
+    return () => {
+      window.removeEventListener('om:shop-logo-updated', onLogoUpdated);
+    };
+  }, [refreshSession]);
+
+  // Close mobile drawer on route change
+  useEffect(() => {
+    setMobileNavOpen(false);
+    setExportsOpen(false);
+  }, [pathname]);
 
   useEffect(() => {
     if (!paletteOpen || recentRos.length > 0) return;
@@ -187,26 +257,13 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
     router.push('/');
   }
 
-  const activeSurface = pathname.startsWith('/counter/parts')
-    ? 'parts'
-    : pathname.startsWith('/counter/followups')
-      ? 'schedule'
-      : pathname.startsWith('/counter/schedule')
-        ? 'schedule'
-      : pathname.startsWith('/counter/customers')
-        ? 'customers'
-        : pathname.startsWith('/counter/reports')
-          ? 'reports'
-          : pathname.startsWith('/counter/import')
-            ? 'import'
-            : pathname.startsWith('/counter/settings')
-              ? 'settings'
-              : 'counter';
-
   const contextValue = useMemo<CounterShellContextValue>(
     () => ({
       session,
       authChecked,
+      uiMode,
+      setUiMode,
+      refreshSession,
       setRoCommandContext: setRoContext,
       setSlashHandler,
       openPalette: () => setPaletteOpen(true),
@@ -218,6 +275,9 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
     [
       session,
       authChecked,
+      uiMode,
+      setUiMode,
+      refreshSession,
       setSlashHandler,
       shortcuts.paletteLabel,
       shortcuts.intakeLabel,
@@ -226,252 +286,523 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
     ],
   );
 
-  const navLinks = [
+  const sectionLabel = pathname.startsWith('/counter/intake')
+    ? 'New Vehicle Check-In'
+    : pathname.startsWith('/counter/ro/')
+      ? 'Service Order Builder'
+      : pathname.startsWith('/counter/schedule')
+        ? 'Appointments & Messages'
+        : pathname.startsWith('/counter/followups')
+          ? 'Follow-Up Calls'
+          : pathname.startsWith('/counter/customers')
+            ? 'Customers & Cars'
+            : pathname.startsWith('/counter/parts')
+              ? 'Parts & Orders'
+              : pathname.startsWith('/counter/reports')
+                ? 'Money & Reports'
+                : pathname.startsWith('/counter/import')
+                  ? 'Import Old Data'
+                  : pathname.startsWith('/counter/settings')
+                    ? 'Shop Settings'
+                    : 'Cars in Shop';
+
+  const dailyDeskLinks = [
     {
       href: '/counter',
-      label: 'Dispatch',
+      label: 'Cars in Shop',
       shortcut: null,
       active: pathname === '/counter',
       Icon: LayoutGrid,
     },
     {
-      href: '/counter/intake',
-      label: 'Intake',
-      shortcut: shortcuts.intakeLabel,
-      active: pathname.startsWith('/counter/intake'),
-      Icon: FilePlus2,
-    },
-    {
       href: '/counter/schedule',
-      label: 'Schedule',
+      label: 'Appointments',
       shortcut: shortcuts.dispatchLabel,
       active: pathname.startsWith('/counter/schedule'),
       Icon: CalendarClock,
     },
     {
-      href: '/counter/followups',
-      label: 'Follow-ups',
-      shortcut: null,
-      active: pathname.startsWith('/counter/followups'),
-      Icon: BellRing,
-    },
-    {
       href: '/counter/customers',
-      label: 'CRM',
+      label: 'Customers & Cars',
       shortcut: null,
       active: pathname.startsWith('/counter/customers'),
       Icon: Users,
     },
     {
       href: '/counter/parts',
-      label: 'Parts Hub',
+      label: 'Parts & Orders',
       shortcut: null,
       active: pathname.startsWith('/counter/parts'),
       Icon: Package,
     },
     {
+      href: '/counter/followups',
+      label: 'Follow-Up Calls',
+      shortcut: null,
+      active: pathname.startsWith('/counter/followups'),
+      Icon: BellRing,
+    },
+  ];
+
+  const shopOfficeLinks = [
+    {
       href: '/counter/reports',
-      label: 'Reports',
+      label: 'Money & Reports',
       shortcut: null,
       active: pathname.startsWith('/counter/reports'),
       Icon: BarChart3,
     },
     {
-      href: '/counter/import',
-      label: 'Import',
-      shortcut: null,
-      active: pathname.startsWith('/counter/import'),
-      Icon: Upload,
-    },
-    {
       href: '/counter/settings',
-      label: 'Settings',
+      label: 'Shop Settings',
       shortcut: null,
       active: pathname.startsWith('/counter/settings'),
       Icon: Settings,
     },
+    {
+      href: '/counter/import',
+      label: 'Import Old Data',
+      shortcut: null,
+      active: pathname.startsWith('/counter/import'),
+      Icon: Upload,
+    },
   ];
+
+  const shopName = session?.activeShop.shop_name ?? 'OpenMechanic';
+  const shopLogoUrl = resolveApiAssetUrl(session?.activeShop.logo_url);
+
+  const renderSidebarBody = (isMobileDrawer: boolean) => {
+    const isCollapsed = !isMobileDrawer && sidebarCollapsed;
+    return (
+      <div className="flex flex-col h-full">
+        {/* Brand / Shop Logo Header */}
+        <div
+          className={[
+            'h-[52px] px-3 border-b border-[var(--border-subtle)] flex items-center gap-2.5 shrink-0',
+            isCollapsed ? 'justify-center' : 'justify-between',
+          ].join(' ')}
+        >
+          <Link
+            href="/counter"
+            className="flex items-center gap-2 min-w-0 font-bold text-sm text-[var(--text-primary)]"
+          >
+            {shopLogoUrl ? (
+              <img
+                src={shopLogoUrl}
+                alt={`${shopName} logo`}
+                data-testid="sidebar-shop-logo"
+                className="h-8 w-8 rounded-md object-contain bg-white border border-[var(--border-subtle)] shrink-0"
+              />
+            ) : (
+              <span className="h-8 w-8 rounded-md bg-[var(--accent-solid)] text-[var(--accent-solid-fg)] inline-flex items-center justify-center shrink-0">
+                <Wrench className="h-4 w-4" aria-hidden="true" />
+              </span>
+            )}
+            {!isCollapsed && <span className="truncate">{shopName}</span>}
+          </Link>
+
+          {isMobileDrawer && (
+            <button
+              type="button"
+              onClick={() => setMobileNavOpen(false)}
+              aria-label="Close navigation drawer"
+              className="min-h-[34px] min-w-[34px] inline-flex items-center justify-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-primary)] cursor-pointer"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
+          )}
+        </div>
+
+        {/* Top Primary Action: + Check In Car */}
+        <div className="p-2.5 border-b border-[var(--border-subtle)]">
+          <Link
+            href="/counter/intake"
+            data-testid="sidebar-checkin-cta"
+            title="Check In Car"
+            className={[
+              'min-h-[40px] rounded-lg bg-[var(--accent-solid)] text-[var(--accent-solid-fg)] font-bold text-xs flex items-center justify-center gap-1.5 hover:opacity-95 transition-opacity px-2.5',
+              isCollapsed ? 'w-full px-0' : 'w-full',
+            ].join(' ')}
+          >
+            <FilePlus2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+            {!isCollapsed && <span>+ Check In Car</span>}
+            {!isCollapsed && uiMode === 'pro' && (
+              <span className="mono-code text-[10px] px-1 rounded bg-black/20 text-white">
+                {shortcuts.intakeLabel}
+              </span>
+            )}
+          </Link>
+        </div>
+
+        {/* Grouped Navigation */}
+        <nav
+          aria-label="Service Counter navigation"
+          className="flex-1 overflow-y-auto px-2 py-2.5 flex flex-col gap-4"
+        >
+          <div className="flex flex-col gap-1">
+            {!isCollapsed && (
+              <div className="px-2 text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+                Daily Desk
+              </div>
+            )}
+            {dailyDeskLinks.map(({ href, label, shortcut, active, Icon }) => (
+              <Link
+                key={href}
+                href={href}
+                aria-current={active ? 'page' : undefined}
+                title={isCollapsed ? label : undefined}
+                className={[
+                  'min-h-[36px] rounded-md px-2.5 py-1.5 text-xs font-semibold flex items-center gap-2 transition-colors',
+                  isCollapsed ? 'justify-center px-1' : 'justify-between',
+                  active
+                    ? 'bg-[var(--accent-solid)] text-[var(--accent-solid-fg)]'
+                    : 'text-[var(--text-primary)] hover:bg-[var(--bg-surface-alt)]',
+                ].join(' ')}
+              >
+                <span className="flex items-center gap-2 min-w-0">
+                  <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  {!isCollapsed && <span className="truncate">{label}</span>}
+                </span>
+                {!isCollapsed && uiMode === 'pro' && shortcut && (
+                  <span
+                    className={[
+                      'mono-code text-[10px] px-1 rounded shrink-0',
+                      active
+                        ? 'bg-black/20 text-white'
+                        : 'bg-[var(--bg-surface-alt)] text-[var(--text-muted)]',
+                    ].join(' ')}
+                  >
+                    {shortcut}
+                  </span>
+                )}
+              </Link>
+            ))}
+          </div>
+
+          <div className="flex flex-col gap-1">
+            {!isCollapsed && (
+              <div className="px-2 text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+                Shop Office
+              </div>
+            )}
+            {shopOfficeLinks.map(({ href, label, active, Icon }) => (
+              <Link
+                key={href}
+                href={href}
+                aria-current={active ? 'page' : undefined}
+                title={isCollapsed ? label : undefined}
+                className={[
+                  'min-h-[36px] rounded-md px-2.5 py-1.5 text-xs font-semibold flex items-center gap-2 transition-colors',
+                  isCollapsed ? 'justify-center px-1' : 'justify-start',
+                  active
+                    ? 'bg-[var(--accent-solid)] text-[var(--accent-solid-fg)]'
+                    : 'text-[var(--text-primary)] hover:bg-[var(--bg-surface-alt)]',
+                ].join(' ')}
+              >
+                <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                {!isCollapsed && <span className="truncate">{label}</span>}
+              </Link>
+            ))}
+          </div>
+
+          <div className="flex flex-col gap-1">
+            {!isCollapsed && (
+              <div className="px-2 text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+                Switch To
+              </div>
+            )}
+            <Link
+              href="/bay"
+              title={isCollapsed ? 'Mechanic Bay Mode' : undefined}
+              className={[
+                'min-h-[36px] rounded-md px-2.5 py-1.5 text-xs font-semibold flex items-center gap-2 text-[var(--text-primary)] hover:bg-[var(--bg-surface-alt)] transition-colors',
+                isCollapsed ? 'justify-center px-1' : 'justify-start',
+              ].join(' ')}
+            >
+              <Wrench className="h-4 w-4 shrink-0 text-[var(--accent-primary)]" aria-hidden="true" />
+              {!isCollapsed && <span className="truncate">Mechanic Bay Mode</span>}
+            </Link>
+
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setExportsOpen((prev) => !prev)}
+                aria-expanded={exportsOpen}
+                data-testid="counter-exports-menu"
+                title={isCollapsed ? 'Backups & Exports' : undefined}
+                className={[
+                  'w-full min-h-[36px] rounded-md px-2.5 py-1.5 text-xs font-semibold flex items-center gap-2 text-[var(--text-primary)] hover:bg-[var(--bg-surface-alt)] cursor-pointer transition-colors',
+                  isCollapsed ? 'justify-center px-1' : 'justify-between',
+                ].join(' ')}
+              >
+                <span className="flex items-center gap-2 min-w-0">
+                  <FileDown className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  {!isCollapsed && (
+                    <span className="truncate">Backups &amp; Exports</span>
+                  )}
+                </span>
+                {!isCollapsed && (
+                  <ChevronDown className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                )}
+              </button>
+
+              {exportsOpen && (
+                <div
+                  role="menu"
+                  className="mt-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] shadow-lg p-1.5 flex flex-col gap-1 z-40"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => void triggerExport('csv')}
+                    className="w-full text-left px-2.5 py-2 rounded-md text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-surface-alt)] cursor-pointer flex items-center justify-between"
+                  >
+                    <span>Accounting CSV</span>
+                    <Badge variant="pass">Free</Badge>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => void triggerExport('iif')}
+                    className="w-full text-left px-2.5 py-2 rounded-md text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-surface-alt)] cursor-pointer flex items-center justify-between"
+                  >
+                    <span>QuickBooks IIF</span>
+                    <Badge variant="pass">Free</Badge>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => void triggerExport('backup')}
+                    className="w-full text-left px-2.5 py-2 rounded-md text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-surface-alt)] cursor-pointer flex items-center justify-between"
+                  >
+                    <span>Full JSON Backup</span>
+                    <Badge variant="neutral">JSON</Badge>
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        </nav>
+      </div>
+    );
+  };
 
   return (
     <CounterShellContext.Provider value={contextValue}>
-      <div className="density-compact min-h-safe-screen flex flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)]">
-        <AppTopBar
-          activeSurface={activeSurface}
-          user={
-            session
-              ? {
-                  fullName: session.user.full_name,
-                  roleCode: session.activeShop.role_code,
-                  shopName: session.activeShop.shop_name,
+      <div className="density-compact min-h-safe-screen flex bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+        {/* Desktop Collapsible Left Sidebar Rail */}
+        <aside
+          data-testid="counter-sidebar"
+          aria-label="Counter Workspace Sidebar"
+          className={[
+            'no-print hidden lg:flex flex-col shrink-0 border-r border-[var(--border-subtle)] bg-[var(--bg-surface)] transition-all duration-150',
+            sidebarCollapsed ? 'w-[64px]' : 'w-[228px]',
+          ].join(' ')}
+        >
+          {renderSidebarBody(false)}
+        </aside>
+
+        {/* Mobile / Tablet Slide-Over Drawer */}
+        {mobileNavOpen && (
+          <div className="no-print lg:hidden fixed inset-0 z-50 flex">
+            <div
+              className="fixed inset-0 bg-black/50"
+              aria-hidden="true"
+              onClick={() => setMobileNavOpen(false)}
+            />
+            <aside
+              aria-label="Mobile Counter Sidebar"
+              className="relative z-10 w-[256px] max-w-[82vw] h-full border-r border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-xl flex flex-col"
+            >
+              {renderSidebarBody(true)}
+            </aside>
+          </div>
+        )}
+
+        {/* Right Workspace Column: Single Slim Topbar + Main Content + Footer */}
+        <div className="flex-1 flex flex-col min-w-0">
+          <header
+            data-testid="counter-topbar"
+            className="no-print h-[52px] min-h-[52px] border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 sm:px-5 flex items-center justify-between gap-2 shrink-0"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              {/* Mobile Sidebar Drawer Trigger */}
+              <button
+                type="button"
+                onClick={() => setMobileNavOpen(true)}
+                aria-label="Open navigation menu"
+                className="lg:hidden min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[var(--text-primary)] hover:bg-[var(--bg-surface-alt)] cursor-pointer"
+              >
+                <Menu className="h-4 w-4" aria-hidden="true" />
+              </button>
+
+              {/* Desktop Sidebar Collapse Toggle */}
+              <button
+                type="button"
+                onClick={toggleSidebarCollapsed}
+                data-testid="counter-sidebar-toggle"
+                aria-label={
+                  sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'
                 }
-              : null
-          }
-          onLogout={handleLogout}
-          rightSlot={
-            <button
-              type="button"
-              onClick={() => setPaletteOpen(true)}
-              data-testid="cmd-palette-trigger"
-              aria-label={`Open command palette (${shortcuts.paletteLabel})`}
-              className="inline-flex items-center gap-1.5 min-h-[36px] px-2.5 py-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[var(--text-primary)] hover:bg-[var(--bg-surface-alt)] text-xs font-semibold cursor-pointer whitespace-nowrap"
-            >
-              <Search className="h-3.5 w-3.5 text-[var(--text-muted)]" aria-hidden="true" />
-              <span className="hidden md:inline">Actions</span>
-              <span className="mono-code text-[11px] px-1.5 py-0.5 rounded bg-[var(--bg-surface-alt)] border border-[var(--border-subtle)]">
-                {shortcuts.paletteLabel}
-              </span>
-            </button>
-          }
-        />
+                aria-expanded={!sidebarCollapsed}
+                className="hidden lg:inline-flex min-h-[34px] min-w-[34px] items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-primary)] hover:bg-[var(--bg-surface-alt)] cursor-pointer"
+              >
+                {sidebarCollapsed ? (
+                  <ChevronRight className="h-4 w-4" aria-hidden="true" />
+                ) : (
+                  <ChevronLeft className="h-4 w-4" aria-hidden="true" />
+                )}
+              </button>
 
-        {/* Service Counter Sub-Navigation Bar */}
-        <div className="no-print w-full border-b border-[var(--border-subtle)] bg-[var(--bg-surface-alt)]">
-          <div className="max-w-[1600px] mx-auto px-3 sm:px-5 py-1.5 flex flex-wrap items-center justify-between gap-2">
-            <nav
-              aria-label="Service Counter navigation"
-              className="flex flex-wrap items-center gap-1.5"
-            >
-              {navLinks.map(({ href, label, shortcut, active, Icon }) => (
-                <Link
-                  key={href}
-                  href={href}
-                  aria-current={active ? 'page' : undefined}
-                  className={[
-                    'inline-flex items-center gap-1.5 min-h-[32px] px-2.5 py-1 rounded-md text-xs font-semibold transition-colors whitespace-nowrap',
-                    active
-                      ? 'bg-[var(--accent-solid)] text-[var(--accent-solid-fg)]'
-                      : 'bg-[var(--bg-canvas)] text-[var(--text-primary)] border border-[var(--border-subtle)] hover:bg-[var(--bg-surface)]',
-                  ].join(' ')}
-                >
-                  <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  <span>{label}</span>
-                  {shortcut && (
-                    <span
-                      className={[
-                        'mono-code text-[10px] px-1 rounded',
-                        active
-                          ? 'bg-black/20 text-white'
-                          : 'bg-[var(--bg-surface-alt)] text-[var(--text-muted)]',
-                      ].join(' ')}
-                    >
-                      {shortcut}
-                    </span>
-                  )}
-                </Link>
-              ))}
-
-              {/* Free Exports Dropdown */}
-              <div className="relative">
-                <button
-                  type="button"
-                  onClick={() => setExportsOpen((prev) => !prev)}
-                  aria-expanded={exportsOpen}
-                  data-testid="counter-exports-menu"
-                  className="inline-flex items-center gap-1.5 min-h-[32px] px-2.5 py-1 rounded-md text-xs font-semibold bg-[var(--bg-canvas)] text-[var(--text-primary)] border border-[var(--border-subtle)] hover:bg-[var(--bg-surface)] cursor-pointer whitespace-nowrap"
-                >
-                  <FileDown className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  <span>Exports</span>
-                  <ChevronDown className="h-3 w-3 shrink-0" aria-hidden="true" />
-                </button>
-                {exportsOpen && (
-                  <div
-                    role="menu"
-                    className="absolute left-0 mt-1 z-30 w-56 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] shadow-lg p-1.5 flex flex-col gap-1"
-                  >
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => void triggerExport('csv')}
-                      className="w-full text-left px-2.5 py-2 rounded-md text-xs font-medium hover:bg-[var(--bg-surface-alt)] cursor-pointer flex items-center justify-between"
-                    >
-                      <span>Accounting CSV</span>
-                      <Badge variant="pass">Free</Badge>
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => void triggerExport('iif')}
-                      className="w-full text-left px-2.5 py-2 rounded-md text-xs font-medium hover:bg-[var(--bg-surface-alt)] cursor-pointer flex items-center justify-between"
-                    >
-                      <span>QuickBooks IIF</span>
-                      <Badge variant="pass">Free</Badge>
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => void triggerExport('backup')}
-                      className="w-full text-left px-2.5 py-2 rounded-md text-xs font-medium hover:bg-[var(--bg-surface-alt)] cursor-pointer flex items-center justify-between"
-                    >
-                      <span>Full JSON Backup</span>
-                      <Badge variant="neutral">JSON</Badge>
-                    </button>
-                  </div>
+              <div className="min-w-0 flex items-center gap-2">
+                <span className="text-sm font-bold text-[var(--text-primary)] truncate">
+                  {sectionLabel}
+                </span>
+                {exportStatus && (
+                  <Badge variant="pass" size="sm">
+                    {exportStatus}
+                  </Badge>
                 )}
               </div>
-            </nav>
+            </div>
 
-            <div className="flex items-center gap-2">
-              {exportStatus && (
-                <Badge variant="pass" size="sm">
-                  {exportStatus}
-                </Badge>
-              )}
-              {authChecked && !session && (
+            <div className="flex items-center gap-2 shrink-0">
+              {/* Simple / Pro Mode Toggle */}
+              <div
+                data-testid="ui-mode-toggle"
+                role="group"
+                aria-label="Counter Interface Mode"
+                className="inline-flex rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] p-0.5"
+              >
+                <button
+                  type="button"
+                  onClick={() => setUiMode('simple')}
+                  aria-pressed={uiMode === 'simple'}
+                  data-testid="ui-mode-simple"
+                  className={[
+                    'min-h-[28px] px-2 rounded-md text-xs font-bold cursor-pointer transition-colors',
+                    uiMode === 'simple'
+                      ? 'bg-[var(--accent-solid)] text-[var(--accent-solid-fg)]'
+                      : 'text-[var(--text-primary)] hover:bg-[var(--bg-surface-alt)]',
+                  ].join(' ')}
+                >
+                  Simple
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setUiMode('pro')}
+                  aria-pressed={uiMode === 'pro'}
+                  data-testid="ui-mode-pro"
+                  className={[
+                    'min-h-[28px] px-2 rounded-md text-xs font-bold cursor-pointer transition-colors',
+                    uiMode === 'pro'
+                      ? 'bg-[var(--accent-solid)] text-[var(--accent-solid-fg)]'
+                      : 'text-[var(--text-primary)] hover:bg-[var(--bg-surface-alt)]',
+                  ].join(' ')}
+                >
+                  Pro
+                </button>
+              </div>
+
+              {/* Quick Search / Command Palette */}
+              <button
+                type="button"
+                onClick={() => setPaletteOpen(true)}
+                data-testid="cmd-palette-trigger"
+                aria-label={`Open command palette (${shortcuts.paletteLabel})`}
+                className="inline-flex items-center gap-1.5 min-h-[34px] px-2.5 py-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[var(--text-primary)] hover:bg-[var(--bg-surface-alt)] text-xs font-semibold cursor-pointer whitespace-nowrap"
+              >
+                <Search
+                  className="h-3.5 w-3.5 text-[var(--text-secondary)]"
+                  aria-hidden="true"
+                />
+                <span className="hidden sm:inline">
+                  {uiMode === 'simple' ? 'Quick Search' : 'Actions'}
+                </span>
+                {uiMode === 'pro' && (
+                  <span className="mono-code text-[11px] px-1.5 py-0.5 rounded bg-[var(--bg-surface-alt)] border border-[var(--border-subtle)]">
+                    {shortcuts.paletteLabel}
+                  </span>
+                )}
+              </button>
+
+              <ThemeToggle size="compact" compactLabel />
+
+              {session ? (
+                <div className="flex items-center gap-1.5">
+                  <span className="hidden xl:inline text-xs font-semibold text-[var(--text-secondary)] truncate max-w-[140px]">
+                    {session.user.full_name}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void handleLogout()}
+                    aria-label="Sign out"
+                    title="Sign out"
+                    className="min-h-[34px] px-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-primary)] hover:bg-[var(--bg-surface-alt)] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span className="hidden md:inline">Sign Out</span>
+                  </button>
+                </div>
+              ) : authChecked ? (
                 <Link
                   href="/"
-                  className="text-xs font-semibold text-[var(--accent-primary)] hover:underline"
+                  className="min-h-[34px] px-2.5 rounded-lg bg-[var(--accent-solid)] text-[var(--accent-solid-fg)] text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap"
                 >
-                  Sign in required to save changes →
+                  <LogIn className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Sign In</span>
                 </Link>
+              ) : null}
+            </div>
+          </header>
+
+          {/* Main Counter Surface */}
+          <main className="flex-1 w-full max-w-[1600px] mx-auto px-3 sm:px-5 py-4 flex flex-col min-w-0">
+            {children}
+          </main>
+
+          {/* Persistent Footer (shows shortcut hints only in Pro Mode) */}
+          <footer className="no-print border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 sm:px-5 py-1.5 text-xs text-[var(--text-muted)]">
+            <div className="max-w-[1600px] mx-auto flex flex-wrap items-center justify-between gap-2">
+              {uiMode === 'pro' ? (
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                  <span className="inline-flex items-center gap-1">
+                    <Command className="h-3 w-3" aria-hidden="true" />
+                    <strong className="mono-code text-[var(--text-secondary)]">
+                      [{shortcuts.paletteLabel}]
+                    </strong>{' '}
+                    Actions
+                  </span>
+                  <span>
+                    <strong className="mono-code text-[var(--text-secondary)]">
+                      [{shortcuts.intakeLabel}]
+                    </strong>{' '}
+                    New Intake
+                  </span>
+                  <span>
+                    <strong className="mono-code text-[var(--text-secondary)]">
+                      [{shortcuts.dispatchLabel}]
+                    </strong>{' '}
+                    Schedule
+                  </span>
+                  <span>
+                    <strong className="mono-code text-[var(--text-secondary)]">
+                      [/]
+                    </strong>{' '}
+                    Canned Job
+                  </span>
+                </div>
+              ) : (
+                <span>
+                  Tip: Switch to <strong>Pro</strong> mode in the top bar anytime for keyboard shortcuts.
+                </span>
               )}
+              <span className="hidden md:inline text-[11px]">
+                {shopName} · Zero Seat Taxes
+              </span>
             </div>
-          </div>
+          </footer>
         </div>
-
-        {/* Main Counter Surface */}
-        <main className="flex-1 w-full max-w-[1600px] mx-auto px-3 sm:px-5 py-4 flex flex-col min-w-0">
-          {children}
-        </main>
-
-        {/* Persistent 28px Shortcut Hint Footer */}
-        <footer className="no-print border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 sm:px-5 py-1.5 text-xs text-[var(--text-muted)]">
-          <div className="max-w-[1600px] mx-auto flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-              <span className="inline-flex items-center gap-1">
-                <Command className="h-3 w-3" aria-hidden="true" />
-                <strong className="mono-code text-[var(--text-secondary)]">
-                  [{shortcuts.paletteLabel}]
-                </strong>{' '}
-                Actions
-              </span>
-              <span>
-                <strong className="mono-code text-[var(--text-secondary)]">
-                  [{shortcuts.intakeLabel}]
-                </strong>{' '}
-                New Intake
-              </span>
-              <span>
-                <strong className="mono-code text-[var(--text-secondary)]">
-                  [{shortcuts.dispatchLabel}]
-                </strong>{' '}
-                Schedule
-              </span>
-              <span>
-                <strong className="mono-code text-[var(--text-secondary)]">[/]</strong>{' '}
-                Canned Job
-              </span>
-              <span className="hidden sm:inline">
-                <strong className="mono-code text-[var(--text-secondary)]">[Enter]</strong>{' '}
-                Edit Cell ·{' '}
-                <strong className="mono-code text-[var(--text-secondary)]">[Tab]</strong>{' '}
-                Next Field
-              </span>
-            </div>
-            <span className="hidden md:inline text-[11px]">
-              OpenMechanic Service Counter · Zero Seat Taxes
-            </span>
-          </div>
-        </footer>
 
         <CommandPalette
           open={paletteOpen}

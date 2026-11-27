@@ -6,6 +6,7 @@ import { useParams } from 'next/navigation';
 import {
   AlertTriangle,
   ArrowLeft,
+  CheckCircle2,
   PanelRightClose,
   PanelRightOpen,
   Printer,
@@ -547,6 +548,129 @@ export default function RoBuilderPage() {
 
       {/* Z1-GP-STRIP: Sticky GP% & Totals Strip */}
       <RoGpStrip financials={detail.financials} />
+
+      {/* Z33: 4-Step Guided Repair Order Stepper */}
+      {(() => {
+        const totalLineItems = detail.jobs.reduce(
+          (sum, j) => sum + (j.line_items?.length ?? 0),
+          0,
+        );
+        const hasAuthorizedRev = Boolean(
+          detail.revisions.some((r) => r.status === 'AUTHORIZED') ||
+            detail.authorizations.length > 0,
+        );
+        const hasInvoice = detail.invoices.some((i) => i.status !== 'VOIDED');
+        const hasDviSubmitted = detail.inspection?.status === 'SUBMITTED';
+
+        let activeStep = 1;
+        if (
+          ro.lane_status === 'READY_PICKUP' ||
+          ro.lane_status === 'CLOSED' ||
+          ro.lane_status === 'IN_BAY' ||
+          ro.lane_status === 'QC_ROAD_TEST' ||
+          hasInvoice ||
+          hasAuthorizedRev
+        ) {
+          activeStep = 4;
+        } else if (
+          ro.lane_status === 'AWAITING_AUTH' ||
+          totalLineItems > 0
+        ) {
+          activeStep = 3;
+        } else if (ro.lane_status === 'INSPECTION' || hasDviSubmitted) {
+          activeStep = 2;
+        }
+
+        const steps = [
+          { num: 1, title: '1. Check-In & Inspect' },
+          { num: 2, title: '2. Build Estimate' },
+          { num: 3, title: '3. Customer Approval' },
+          { num: 4, title: '4. Collect Payment & Print' },
+        ];
+
+        const nextBanner =
+          activeStep === 1
+            ? {
+                hint: 'Review the vehicle inspection findings or start adding repair items.',
+                cta: 'Open Inspection Findings',
+                onClick: () => {
+                  setSplitPaneOpen(true);
+                  setSplitTab('dvi');
+                },
+              }
+            : activeStep === 2
+              ? {
+                  hint: 'Add parts, labor, or canned services to build the customer estimate.',
+                  cta: 'Add Standard Service',
+                  onClick: () => setCannedPickerOpen(true),
+                }
+              : activeStep === 3
+                ? {
+                    hint: 'Send this estimate to the customer for 1-tap digital signature & approval.',
+                    cta: 'Send for Customer Approval',
+                    onClick: () => void handleSendApproval(),
+                  }
+                : {
+                    hint: hasInvoice
+                      ? 'Invoice recorded. Print the final customer receipt or record another payment.'
+                      : 'Customer approved! Finalize invoice, record payment, or print the final bill.',
+                    cta: hasInvoice ? 'Open Payments & Receipt' : 'Collect Payment & Finalize',
+                    onClick: () => setFinalizeModalOpen(true),
+                  };
+
+        return (
+          <Card
+            density="compact"
+            padding="sm"
+            data-testid="z33-ro-guided-stepper"
+            className="flex flex-col gap-2.5 border border-[var(--border-strong)] bg-[var(--bg-surface)]"
+          >
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+              {steps.map((s) => {
+                const isDone = s.num < activeStep || (s.num === 4 && hasInvoice);
+                const isCurrent = s.num === activeStep && !(s.num === 4 && hasInvoice);
+                return (
+                  <div
+                    key={s.num}
+                    className={[
+                      'rounded-md border px-2.5 py-1.5 text-xs font-bold flex items-center gap-1.5',
+                      isDone
+                        ? 'border-[var(--pass-solid)] bg-[var(--pass-bg)] text-[var(--pass-fg)]'
+                        : isCurrent
+                          ? 'border-2 border-[var(--accent-solid)] bg-[var(--bg-canvas)] text-[var(--accent-primary)]'
+                          : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)]',
+                    ].join(' ')}
+                  >
+                    {isDone && (
+                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    )}
+                    <span className="truncate">{s.title}</span>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-[var(--bg-surface-alt)] px-3 py-2 border border-[var(--border-subtle)]">
+              <div className="text-xs text-[var(--text-primary)]">
+                <strong className="text-[var(--accent-primary)]">
+                  Next Step:
+                </strong>{' '}
+                {nextBanner.hint}
+              </div>
+              <Button
+                type="button"
+                variant="primary"
+                size="compact"
+                disabled={busy}
+                onClick={nextBanner.onClick}
+                data-testid="ro-guided-next-cta"
+              >
+                {nextBanner.cta}
+              </Button>
+            </div>
+          </Card>
+        );
+      })()}
 
       {/* Optimistic Conflict / API Error Banners */}
       {conflictBanner && (

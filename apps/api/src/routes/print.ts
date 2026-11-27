@@ -9,6 +9,7 @@ import {
   toSafeNumber,
   type DbLineItemRow,
 } from '../financial-service.js';
+import { buildShopLogoUrl } from './settings.js';
 
 export function registerPrintRoutes(app: FastifyInstance, ctx: AppContext): void {
   app.get('/v1/repair-orders/:id/print-payload', async (request, reply) => {
@@ -186,6 +187,11 @@ export function registerPrintRoutes(app: FastifyInstance, ctx: AppContext): void
           epa_number: pricingCtx.shop.epa_number,
           warranty_terms_text: pricingCtx.shop.warranty_terms_text,
           shop_supplies_disclosure_text: pricingCtx.shop.shop_supplies_disclosure_text,
+          logo_url: buildShopLogoUrl(
+            pricingCtx.shop.id,
+            pricingCtx.shop.logo_storage_key,
+            pricingCtx.shop.logo_updated_at,
+          ),
         },
         customer: {
           display_name:
@@ -277,6 +283,19 @@ export function registerPrintRoutes(app: FastifyInstance, ctx: AppContext): void
     });
 
     return reply.send(payload);
+  });
+
+  app.get('/v1/repair-orders/:id/print-data', async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const res = await app.inject({
+      method: 'GET',
+      url: `/v1/repair-orders/${encodeURIComponent(id)}/print-payload`,
+      headers: {
+        ...(request.headers.cookie ? { cookie: request.headers.cookie } : {}),
+        ...(request.headers.authorization ? { authorization: request.headers.authorization } : {}),
+      },
+    });
+    return reply.code(res.statusCode).send(res.json());
   });
 
   app.get('/v1/repair-orders/:id/stickers', async (request, reply) => {

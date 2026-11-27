@@ -15,6 +15,7 @@ import { Badge, Button, Card, Input } from '@/components/ui';
 import {
   ApiError,
   bookingApi,
+  resolveApiAssetUrl,
   type PublicBookingRequestResponse,
   type PublicBookingShopResponse,
   type PublicBookingSlot,
@@ -193,10 +194,19 @@ export default function PublicBookingPage() {
       {/* Shop Identity Banner */}
       <Card density="portal" padding="md" className="flex flex-col gap-2">
         <div className="flex flex-wrap items-start justify-between gap-2">
-          <div className="min-w-0">
-            <h1 className="text-lg sm:text-xl font-bold text-[var(--text-primary)]">
-              {shopData.shop.name} — Book Service Online
-            </h1>
+          <div className="flex items-start gap-3 min-w-0">
+            {resolveApiAssetUrl(shopData.shop.logo_url) && (
+              <img
+                src={resolveApiAssetUrl(shopData.shop.logo_url)!}
+                alt={`${shopData.shop.name} logo`}
+                data-testid="booking-shop-logo"
+                className="h-11 w-11 rounded-lg object-contain bg-white border border-[var(--border-subtle)] shrink-0"
+              />
+            )}
+            <div className="min-w-0">
+              <h1 className="text-lg sm:text-xl font-bold text-[var(--text-primary)]">
+                {shopData.shop.name} — Book Service Online
+              </h1>
             <div className="text-xs text-[var(--text-secondary)] flex flex-wrap items-center gap-x-3 gap-y-1 mt-1">
               {shopData.shop.phone && (
                 <span className="inline-flex items-center gap-1 mono-code">
@@ -210,6 +220,7 @@ export default function PublicBookingPage() {
                   {shopData.shop.address}
                 </span>
               )}
+            </div>
             </div>
           </div>
           <Badge variant="pass" size="sm">

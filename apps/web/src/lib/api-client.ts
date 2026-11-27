@@ -57,6 +57,22 @@ export function buildApiUrl(path: string): string {
   return `${API_BASE}${normalized}`;
 }
 
+export function resolveApiAssetUrl(
+  url: string | null | undefined,
+): string | null {
+  if (!url) return null;
+  if (/^https?:\/\//i.test(url) || url.startsWith('data:')) {
+    return url;
+  }
+  if (url.startsWith('/api/')) {
+    return url;
+  }
+  if (url.startsWith('/v1/')) {
+    return buildApiUrl(url);
+  }
+  return url;
+}
+
 export function getEventsStreamUrl(): string {
   return buildApiUrl('/v1/events/stream');
 }
@@ -217,6 +233,7 @@ export interface ShopMembershipSummary {
   organization_id?: string;
   shop_name: string;
   role_code: RoleCode;
+  logo_url?: string | null;
 }
 
 export interface AuthSessionResponse {
@@ -380,6 +397,7 @@ export interface ShopProfileSettings {
   next_invoice_number: number;
   ro_number_offset?: number;
   invoice_number_offset?: number;
+  logo_url?: string | null;
 }
 
 export interface TaxProfileSettings {
@@ -698,6 +716,7 @@ export interface PrintPayloadDTO {
     epa_number: string | null;
     warranty_terms_text: string | null;
     shop_supplies_disclosure_text: string | null;
+    logo_url?: string | null;
   };
   customer: {
     display_name: string;
@@ -1001,8 +1020,31 @@ export interface PublicBookingShopResponse {
     state_code: string;
     warranty_terms_text: string | null;
     public_slug: string;
+    logo_url?: string | null;
   };
   slots: PublicBookingSlot[];
+}
+
+export interface ReportTrendBucket {
+  label: string;
+  period_start: string;
+  revenue_cents: number;
+  parts_cents: number;
+  labor_cents: number;
+  ro_count: number;
+  gp_bps: number;
+  gp_pct: number;
+}
+
+export interface ReportTrendsResponse {
+  from: string;
+  to: string;
+  buckets: ReportTrendBucket[];
+  mix: {
+    parts_cents: number;
+    labor_cents: number;
+    fees_sublet_cents: number;
+  };
 }
 
 export interface PublicBookingRequestInput {
@@ -1658,6 +1700,27 @@ export const settingsApi = {
   getTeam: () => apiFetch<{ team: TeamMemberSummary[] }>('/v1/team'),
   getNetworkInfo: () =>
     apiFetch<ShopNetworkInfoResponse>('/v1/shop/network-info'),
+  uploadLogo: (input: File | Blob | { data_url: string }) => {
+    if (
+      (typeof File !== 'undefined' && input instanceof File) ||
+      (typeof Blob !== 'undefined' && input instanceof Blob)
+    ) {
+      const form = new FormData();
+      form.append('file', input);
+      return apiFetch<{ logo_url: string }>('/v1/shop/logo', {
+        method: 'POST',
+        body: form,
+      });
+    }
+    return apiFetch<{ logo_url: string }>('/v1/shop/logo', {
+      method: 'POST',
+      body: input,
+    });
+  },
+  deleteLogo: () =>
+    apiFetch<{ ok: boolean }>('/v1/shop/logo', {
+      method: 'DELETE',
+    }),
   listCannedJobs: () =>
     apiFetch<{ canned_jobs: CannedJobDetail[] }>('/v1/canned-jobs'),
   createCannedJob: (input: {
@@ -1759,6 +1822,8 @@ export const manualsApi = {
     }),
 };
 
+export type PrintData = PrintPayloadDTO;
+
 export const printApi = {
   getPrintPayload: (roId: string) =>
     apiFetch<PrintPayloadDTO>(
@@ -1797,6 +1862,13 @@ export const reportsApi = {
     return apiFetch<TechEfficiencyReportResponse>(
       `/v1/reports/tech-efficiency${suffix}`,
     );
+  },
+  getTrends: (params?: { from?: string; to?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.from) qs.set('from', params.from);
+    if (params?.to) qs.set('to', params.to);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return apiFetch<ReportTrendsResponse>(`/v1/reports/trends${suffix}`);
   },
 };
 

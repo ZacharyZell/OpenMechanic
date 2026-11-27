@@ -37,6 +37,7 @@ import {
   formatCents,
   generateIdempotencyKey,
   portalApi,
+  resolveApiAssetUrl,
 } from '@/lib/api-client';
 import { buildCrossPlatformSmsUri, detectPlatform } from '@/lib/platform';
 import { SignaturePad } from './SignaturePad';
@@ -477,9 +478,19 @@ export function CustomerPortalClient({
       <Card density="portal" padding="md" className="flex flex-col gap-3 min-w-0">
         <div className="flex flex-col gap-1 min-w-0">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h1 className="text-xl font-bold text-[var(--text-primary)] break-words">
-              {shop.name}
-            </h1>
+            <div className="flex items-center gap-2.5 min-w-0">
+              {resolveApiAssetUrl(shop.logo_url) && (
+                <img
+                  src={resolveApiAssetUrl(shop.logo_url)!}
+                  alt={`${shop.name} logo`}
+                  data-testid="portal-shop-logo"
+                  className="h-10 w-10 rounded-lg object-contain bg-white border border-[var(--border-subtle)] shrink-0"
+                />
+              )}
+              <h1 className="text-xl font-bold text-[var(--text-primary)] break-words">
+                {shop.name}
+              </h1>
+            </div>
             <Badge variant="accent">Estimate #{ro.ro_number}-v{revision.revision_number}</Badge>
           </div>
           <p className="text-sm text-[var(--text-secondary)] break-words">

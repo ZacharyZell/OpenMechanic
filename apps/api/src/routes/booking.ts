@@ -3,6 +3,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { appendAuditLog, ApiError } from '../auth.js';
 import { runTenantTx, type AppContext } from '../db.js';
+import { resolveShopLogoViaRpc } from './settings.js';
 
 const PublicBookingRequestBodySchema = z
   .object({
@@ -173,6 +174,8 @@ export function registerPublicBookingRoutes(app: FastifyInstance, ctx: AppContex
       return buildUpcomingSlotWindows(res.rows);
     });
 
+    const logoUrl = await resolveShopLogoViaRpc(ctx.portalPool, shop.shop_id);
+
     return reply.send({
       shop: {
         shop_id: shop.shop_id,
@@ -183,6 +186,7 @@ export function registerPublicBookingRoutes(app: FastifyInstance, ctx: AppContex
         timezone: shop.timezone,
         state_code: shop.state_code,
         warranty_terms_text: shop.warranty_terms_text,
+        logo_url: logoUrl,
       },
       slots,
     });

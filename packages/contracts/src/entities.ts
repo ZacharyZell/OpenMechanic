@@ -949,6 +949,7 @@ export const PortalApprovalDTOSchema = z
         warranty_terms_text: z.string().nullable(),
         shop_supplies_disclosure_text: z.string().nullable(),
         compliance_profile: ComplianceProfileSchema,
+        logo_url: z.string().nullable().optional(),
       })
       .strict(),
     customer: z
@@ -1091,6 +1092,7 @@ export function toPortalApprovalDTO(raw: RawPortalSource): PortalApprovalDTO {
       warranty_terms_text: raw.shop.warranty_terms_text ?? null,
       shop_supplies_disclosure_text: raw.shop.shop_supplies_disclosure_text ?? null,
       compliance_profile: raw.shop.compliance_profile,
+      logo_url: raw.shop.logo_url ?? null,
     },
     customer: {
       display_name:

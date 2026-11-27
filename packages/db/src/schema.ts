@@ -61,6 +61,9 @@ export const shops = pgTable('shops', {
   invoiceNumberOffset: integer('invoice_number_offset').notNull().default(1001),
   publicSlug: text('public_slug'),
   onlineBookingEnabled: boolean('online_booking_enabled').notNull().default(true),
+  logoStorageKey: text('logo_storage_key'),
+  logoMimeType: text('logo_mime_type'),
+  logoUpdatedAt: timestamp('logo_updated_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 

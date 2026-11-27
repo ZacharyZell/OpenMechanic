@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { ArrowLeft, Printer } from 'lucide-react';
 import { Button, Card } from '@/components/ui';
-import { ApiError, apiFetch, formatCents } from '@/lib/api-client';
+import { ApiError, apiFetch, formatCents, resolveApiAssetUrl } from '@/lib/api-client';
 
 interface NormalizedPrintDoc {
   documentType: 'ESTIMATE' | 'FINAL_INVOICE';
@@ -21,6 +21,7 @@ interface NormalizedPrintDoc {
     epa_number: string | null;
     warranty_terms_text: string | null;
     shop_supplies_disclosure_text: string | null;
+    logo_url: string | null;
   };
   customer: {
     display_name: string;
@@ -264,10 +265,19 @@ export default function RoPrintPage() {
       <article className="print-paper rounded-lg border border-[var(--border-strong)] bg-white text-slate-900 p-6 sm:p-8 shadow-sm flex flex-col gap-5">
         {/* Shop & Document Header */}
         <header className="flex flex-wrap items-start justify-between gap-4 border-b-2 border-slate-900 pb-4">
-          <div className="flex flex-col gap-0.5">
-            <h1 className="text-xl font-bold tracking-tight text-slate-900">
-              {doc.shop.name}
-            </h1>
+          <div className="flex items-start gap-3">
+            {resolveApiAssetUrl(doc.shop.logo_url) && (
+              <img
+                src={resolveApiAssetUrl(doc.shop.logo_url)!}
+                alt={`${doc.shop.name} logo`}
+                data-testid="print-shop-logo"
+                className="h-12 w-12 rounded object-contain bg-white border border-slate-300 shrink-0"
+              />
+            )}
+            <div className="flex flex-col gap-0.5">
+              <h1 className="text-xl font-bold tracking-tight text-slate-900">
+                {doc.shop.name}
+              </h1>
             {doc.shop.address && (
               <div className="text-xs text-slate-700">{doc.shop.address}</div>
             )}
@@ -281,6 +291,7 @@ export default function RoPrintPage() {
                 </span>
               )}
               {doc.shop.epa_number && <span>EPA #: {doc.shop.epa_number}</span>}
+            </div>
             </div>
           </div>
 

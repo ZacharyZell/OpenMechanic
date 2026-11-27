@@ -19,6 +19,7 @@ import {
   Card,
   CardHeader,
   CardTitle,
+  ReportCharts,
 } from '@/components/ui';
 import {
   ApiError,
@@ -28,6 +29,7 @@ import {
   type ArAgingRow,
   type KpiReportResponse,
   type PayrollReportResponse,
+  type ReportTrendsResponse,
   type TechEfficiencyReportResponse,
 } from '@/lib/api-client';
 
@@ -117,6 +119,7 @@ export default function ReportsPage() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const [kpi, setKpi] = useState<NormalizedKpi | null>(null);
+  const [trends, setTrends] = useState<ReportTrendsResponse | null>(null);
   const [payrollRows, setPayrollRows] = useState<NormalizedTechPayrollRow[]>([]);
   const [payrollDisclaimer, setPayrollDisclaimer] = useState('');
   const [techEfficiency, setTechEfficiency] =
@@ -132,15 +135,17 @@ export default function ReportsPage() {
     const from = new Date(Date.now() - rangeDays * 86400_000).toISOString();
 
     try {
-      const [kpiRes, payRes, arRes, effRes] = await Promise.all([
+      const [kpiRes, payRes, arRes, effRes, trendsRes] = await Promise.all([
         reportsApi.getKpi({ from, to }) as Promise<KpiReportResponse & Record<string, unknown>>,
         reportsApi.getPayroll({ from, to }) as Promise<PayrollReportResponse & Record<string, unknown>>,
         reportsApi.getArAging() as Promise<ArAgingReportResponse & Record<string, unknown>>,
         reportsApi.getTechEfficiency({ from, to }).catch(() => null),
+        reportsApi.getTrends({ from, to }).catch(() => null),
       ]);
 
       setKpi(normalizeKpi(kpiRes));
       setTechEfficiency(effRes);
+      setTrends(trendsRes);
 
       const rawTechs = Array.isArray(payRes.technicians) ? payRes.technicians : [];
       setPayrollRows(
@@ -372,6 +377,9 @@ export default function ReportsPage() {
           </Card>
         </section>
       )}
+
+      {/* Owner Report Visual Trend Charts (V1.6) */}
+      <ReportCharts trends={trends} />
 
       {/* Live Bay Timeclock & Tech Efficiency Board (V1.4) */}
       <Card

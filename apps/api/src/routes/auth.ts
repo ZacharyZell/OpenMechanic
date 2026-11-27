@@ -9,6 +9,7 @@ import {
   setSessionCookie,
   verifyPassword,
 } from '../auth.js';
+import { resolveShopLogoViaRpc } from './settings.js';
 
 const LoginBodySchema = z.object({
   email: z.string().email(),
@@ -87,6 +88,8 @@ export function registerAuthRoutes(app: FastifyInstance, ctx: AppContext): void 
       ctx.config,
     );
 
+    const activeLogoUrl = await resolveShopLogoViaRpc(ctx.appPool, selected.shop_id);
+
     return reply.send({
       user: {
         id: user.user_id,
@@ -98,6 +101,7 @@ export function registerAuthRoutes(app: FastifyInstance, ctx: AppContext): void 
         shop_id: selected.shop_id,
         shop_name: selected.shop_name,
         role_code: selected.role_code,
+        logo_url: activeLogoUrl,
       },
       shops,
       token,
@@ -117,13 +121,14 @@ export function registerAuthRoutes(app: FastifyInstance, ctx: AppContext): void 
       [session.userId],
     );
 
-    const activeShop =
+    const baseActiveShop =
       shopsRes.rows.find((s) => s.shop_id === session.shopId) ?? {
         shop_id: session.shopId,
         organization_id: session.organizationId,
         shop_name: 'Active Shop',
         role_code: session.roleCode,
       };
+    const activeLogoUrl = await resolveShopLogoViaRpc(ctx.appPool, baseActiveShop.shop_id);
 
     return reply.send({
       user: {
@@ -132,7 +137,10 @@ export function registerAuthRoutes(app: FastifyInstance, ctx: AppContext): void 
         full_name: session.fullName,
         organization_id: session.organizationId,
       },
-      activeShop,
+      activeShop: {
+        ...baseActiveShop,
+        logo_url: activeLogoUrl,
+      },
       shops: shopsRes.rows,
     });
   });
@@ -164,8 +172,13 @@ export function registerAuthRoutes(app: FastifyInstance, ctx: AppContext): void 
       ctx.config,
     );
 
+    const activeLogoUrl = await resolveShopLogoViaRpc(ctx.appPool, target.shop_id);
+
     return reply.send({
-      activeShop: target,
+      activeShop: {
+        ...target,
+        logo_url: activeLogoUrl,
+      },
       shops: shopsRes.rows,
       token,
     });

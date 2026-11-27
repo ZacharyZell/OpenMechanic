@@ -16,12 +16,14 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
+import { resolveApiAssetUrl } from '@/lib/api-client';
 import { ThemeToggle } from './ThemeToggle';
 
 export interface AppTopBarUser {
   fullName: string;
   roleCode?: string;
   shopName?: string;
+  logoUrl?: string | null;
 }
 
 export interface AppTopBarProps {
@@ -36,6 +38,8 @@ export interface AppTopBarProps {
     | 'import'
     | 'settings';
   user?: AppTopBarUser | null;
+  shopName?: string;
+  logoUrl?: string | null;
   onLogout?: () => void | Promise<void>;
   rightSlot?: React.ReactNode;
   touchMode?: boolean;
@@ -101,6 +105,8 @@ const NAV_ITEMS = [
 export function AppTopBar({
   activeSurface,
   user,
+  shopName,
+  logoUrl,
   onLogout,
   rightSlot,
   touchMode = false,
@@ -109,6 +115,8 @@ export function AppTopBar({
   const [menuOpen, setMenuOpen] = useState(false);
   const desktopInlineClass = 'hidden xl:flex';
   const mobileDrawerClass = 'xl:hidden';
+  const resolvedShopName = shopName ?? user?.shopName;
+  const resolvedLogoUrl = resolveApiAssetUrl(logoUrl ?? user?.logoUrl);
 
   return (
     <header
@@ -127,14 +135,22 @@ export function AppTopBar({
             href="/"
             className="inline-flex items-center gap-2 font-bold text-sm sm:text-base text-[var(--text-primary)] hover:opacity-90 min-h-[40px] min-w-0 max-w-full"
           >
-            <span className="inline-flex h-7 w-7 items-center justify-center rounded-md bg-[var(--accent-solid)] text-[var(--accent-solid-fg)] shrink-0">
-              <Wrench className="h-4 w-4" aria-hidden="true" />
-            </span>
-            <span className="truncate">OpenMechanic</span>
+            {resolvedLogoUrl ? (
+              <img
+                src={resolvedLogoUrl}
+                alt={resolvedShopName ? `${resolvedShopName} logo` : 'Shop logo'}
+                className="h-7 w-7 rounded-md object-contain bg-white border border-[var(--border-subtle)] shrink-0"
+              />
+            ) : (
+              <span className="inline-flex h-7 w-7 items-center justify-center rounded-md bg-[var(--accent-solid)] text-[var(--accent-solid-fg)] shrink-0">
+                <Wrench className="h-4 w-4" aria-hidden="true" />
+              </span>
+            )}
+            <span className="truncate">{resolvedShopName || 'OpenMechanic'}</span>
           </Link>
-          {user?.shopName && (
-            <span className="hidden 2xl:inline-block text-xs font-medium text-[var(--text-muted)] truncate max-w-[160px] border-l border-[var(--border-subtle)] pl-2">
-              {user.shopName}
+          {resolvedShopName && (
+            <span className="hidden 2xl:inline-block text-xs font-medium text-[var(--text-muted)] truncate max-w-[140px] border-l border-[var(--border-subtle)] pl-2">
+              OpenMechanic
             </span>
           )}
         </div>

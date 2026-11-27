@@ -59,6 +59,9 @@ export interface DbShopRow {
   next_invoice_number: number;
   ro_number_offset: number;
   invoice_number_offset: number;
+  logo_storage_key?: string | null;
+  logo_mime_type?: string | null;
+  logo_updated_at?: string | null;
 }
 
 export interface DbLineItemRow {
@@ -162,7 +165,8 @@ export async function loadShopPricingContext(
     `SELECT id, organization_id, name, phone, address, state_code, compliance_profile,
             state_reg_label, state_reg_number, epa_number, warranty_terms_text,
             shop_supplies_disclosure_text, timezone, next_ro_number, next_invoice_number,
-            ro_number_offset, invoice_number_offset
+            ro_number_offset, invoice_number_offset, logo_storage_key, logo_mime_type,
+            logo_updated_at
      FROM shops WHERE id = $1`,
     [shopId],
   );

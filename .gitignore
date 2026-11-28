@@ -33,3 +33,19 @@ pgdata-*/
 Thumbs.db
 *.swp
 *.swo
+
+# Android / Gradle build & signing artifacts
+*.apk
+*.aab
+*.ap_
+*.keystore
+*.jks
+.gradle/
+local.properties
+apps/android/.gradle/
+apps/android/.idea/
+apps/android/build/
+apps/android/app/build/
+apps/android/local.properties
+apps/android/**/build/
+apps/android/captures/

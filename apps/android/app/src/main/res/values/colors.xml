@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ic_launcher_background">#1D4ED8</color>
+    <color name="om_primary">#1D4ED8</color>
+    <color name="om_primary_dark">#1E40AF</color>
+    <color name="om_surface">#FFFFFF</color>
+    <color name="om_surface_alt">#F8FAFC</color>
+    <color name="om_text_primary">#0F172A</color>
+    <color name="om_text_secondary">#475569</color>
+    <color name="om_border">#CBD5E1</color>
+</resources>

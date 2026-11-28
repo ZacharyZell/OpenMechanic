@@ -615,6 +615,69 @@ Verified all 4 blockers cleanly resolved in `docs/plan/04-v110-scheduler-and-cam
 ### 3. Final Release Clearance
 All Part XVII Gate 1 guardrails and V1.10 Gate 2 checks are satisfied. **OpenMechanic V1.10 (`v0.10.0`) is cleared for release.**
 
+---
+
+## Part XIX: V1.11 Unified Login Mode Toggle & Foldable-Ready Native Android APK — Gate 1 (Pre-Build) Audit
+
+**Audit Date:** 2026-11-28  
+**Reviewed Documents:** `docs/research/08-android-unified-apk.md` (247 lines), `docs/plan/05-v111-unified-login-and-android-apk-plan.md` (486 lines)  
+**Verdict:** **`[V1.11 GATE 1: APPROVED]`**
+
+### 1. Gate 1 Rubric Verification Summary
+- **Web Unified Mode Toggle & Zero Regression (`apps/web/src/app/page.tsx`, `DriverAppShell.tsx`):**
+  - Default `/` remains `Shop Staff` whenever `?mode` is absent or unrecognized, preserving `setup-shop-cta`, `setup-wizard-banner`, `book-service-online-cta`, `driver-app-card`, `driver-app-cta`, and `demo-*-login` (`stage3`–`stage12` zero regression).
+  - `Customer / Driver` mode (`?mode=driver`) strictly omits staff login, demo quick sign-in buttons, active shop session controls, setup banner/CTA, and all internal staff surface cards, rendering only consumer actions (`Find Mechanics`, `Free Virtual Diagnosis`, `Book Service`, `Approval Code` with `extractApprovalToken` URL-prefix normalization).
+  - Email/password sign-in routes `TECH` $\to$ `/bay` and all other `RoleCode` values $\to$ `/counter`.
+  - `useSearchParams()` is wrapped inside `<Suspense>` so Next.js 15 static/prerender `pnpm build` passes cleanly; `DriverAppShell.tsx` points staff links to `/?mode=staff` with a single `data-testid="driver-switch-to-staff"`.
+- **Android 15 (`API 35`) Foldable Continuity & WebView Security (`apps/android/`):**
+  - `compileSdk = 35`, `targetSdk = 35`, `minSdk = 26`, JDK `21`, Gradle `8.13`, AGP `8.9.1`, Kotlin `2.1.20`; **zero `package.json`** inside `apps/android/` keeping `pnpm`/Turbo `9/9` clean.
+  - `resizeableActivity="true"` + full `configChanges` (`orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|uiMode|density|fontScale`) + `enableEdgeToEdge()` with `WindowInsetsCompat` (`systemBars() | displayCutout() | ime()`).
+  - Pure Kotlin `ServerUrlValidator` (`normalizeServerUrl`, `classifyNavigation`) blocks `javascript:`, `file:`, `data:`, `content:`, `blob:`, `intent:`, `vbscript:`, `about:`, enforces strict origin match for `IN_APP` (plus `onCreateWindow` transport filtering), and routes external `http(s)` / `tel:` / `sms:` / `mailto:` to `Intent.ACTION_VIEW`.
+  - Supports both `onPermissionRequest` (`RESOURCE_VIDEO_CAPTURE` for `VinBarcodeScannerModal.tsx`) and `onShowFileChooser` + `FileProvider` (for `DviBuilder.tsx`) gated by runtime `CAMERA` permission.
+- **Signing, Secrets & Private Google Drive Distribution:**
+  - `.gitignore` blocks `*.apk`, `*.aab`, `*.keystore`, `*.jks`, `.gradle/`, `local.properties`, `apps/android/**/build/`.
+  - Release keystore stored solely outside git at `$HOME/.openmechanic/android-release.keystore` (`chmod 700` dir, `chmod 600` creds file, never overwritten if present).
+  - `scripts/build-android-apk.sh` enforces `testReleaseUnitTest`, `assembleRelease`, `apksigner verify --verbose --print-certs`, and `aapt2 dump badging`; distribution uses private `gdrive mutate upload` only (zero `--type anyone`).
+
+### 2. Non-Negotiable V1.11 Stage 2 Engineering Guardrails
+- Keep `Shop Staff` as `/` default (`?mode` absent/`staff`) and never break `driver-app-cta`, `book-service-online-cta`, `setup-shop-cta`, or `demo-*-login` on default `/`.
+- In `DriverAppShell.tsx` (`L148`), replace `shrink-0` with `min-w-0` on the top-bar brand `<Link href="/drivers">` alongside `truncate` on `"OpenMechanic Drivers"` so adding `driver-switch-to-staff` keeps `0px` horizontal overflow at `344px`.
+- Never place a `package.json` inside `apps/android/` (`pnpm -r list --depth -1` must remain `9` packages).
+- Never commit or write `.apk`, `.keystore`, or `.jks` inside the repo working tree (`git status` clean); never run `gdrive mutate share --type anyone`.
+- Keep `onReceivedSslError` fail-closed (`handler.cancel()`), keep `allowFileAccess = false` / `allowContentAccess = false`, and pass `DEBRAND_CLEAN` (`zero` `"genuine"` matches in `apps/web/src`, `apps/api/src`, and `apps/android`).
+
+---
+
+## Part XX: V1.11 (`v0.11.0`) Unified Login Mode Toggle & Foldable-Ready Native Android APK — Gate 2 Ship Audit
+
+**Audit Date:** 2026-11-28  
+**Verdict:** **`[V1.11 SHIP: APPROVED]`**
+
+### 1. Web Unified Mode Toggle, Security & Monorepo Isolation Verification
+- **`apps/web/src/app/page.tsx` & `apps/web/src/components/ui/DriverAppShell.tsx`:**
+  - Verified `Shop Staff` default (`?mode` absent/`staff`) preserves all existing `/` `data-testid`s (`setup-shop-cta`, `setup-wizard-banner`, `book-service-online-cta`, `driver-app-card`, `driver-app-cta`, `demo-*-login`) and wraps `useSearchParams()` in `<Suspense>`.
+  - Verified `Customer / Driver` mode (`?mode=driver`) isolates consumer capabilities (`Find Mechanics`, `Free Virtual Diagnosis`, `Book Service`, `Approval Code` with `/approve/<token>` normalization) without rendering staff login forms, demo buttons, or internal cards; email/password sign-in routes `TECH` $\to$ `/bay` and other roles $\to$ `/counter`.
+  - Verified `DriverAppShell.tsx:148` uses `min-w-0` alongside `truncate` on `"OpenMechanic Drivers"` and exposes `driver-switch-to-staff` (`href="/?mode=staff"`), avoiding `344px` horizontal overflow.
+- **Native Android App (`apps/android/`, `scripts/build-android-apk.sh`, `.gitignore`):**
+  - Verified **zero `package.json`** inside `apps/android/`; `pnpm -r list --depth -1` remains strictly `9` workspace packages.
+  - Verified `AndroidManifest.xml` (`resizeableActivity="true"`, `allowBackup="false"`, full `configChanges`, optional `CAMERA` hardware feature, `${applicationId}.fileprovider`), `MainActivity.kt` (`enableEdgeToEdge()`, `WindowInsetsCompat` `systemBars | displayCutout | ime`, `allowFileAccess = false` / `allowContentAccess = false`, `MIXED_CONTENT_NEVER_ALLOW`, `onCreateWindow` filtering, `onPermissionRequest` `RESOURCE_VIDEO_CAPTURE` + `FileProvider` `onShowFileChooser`), and `ServerUrlValidator.kt` (`normalizeServerUrl`, `classifyNavigation` blocking unsafe schemes and isolating external links to `Intent.ACTION_VIEW`).
+  - Verified `scripts/build-android-apk.sh` manages persistent external keystore at `$HOME/.openmechanic/android-release.keystore` (`0700` dir, `0600` creds file) with zero `.apk`/`.keystore`/`.jks` files in `git status`.
+
+### 2. Directly Verified Checks, Docs & Visual Inspection
+- **Directly Executed Checks:**
+  - Monorepo & Hygiene: `NO_ANDROID_PKG_JSON`, `pnpm -r list --depth -1` (`9` packages), `NO_GIT_APK_OR_KEYSTORE`, `ZERO_GENUINE_MATCHES` (`apps/web/src`, `apps/api/src`, `apps/android`), `22` curated PNGs on disk in `docs/screenshots/`, and `README.md` (`v0.11.0`) + `docs/CROSS-PLATFORM.md` (Section 11) verified.
+  - `pnpm typecheck`: `9/9` workspace packages passed.
+  - Android Release Unit & APK Verification: `./gradlew --no-daemon testReleaseUnitTest` passed (`BUILD SUCCESSFUL`); `apksigner verify --verbose --print-certs /tmp/openmechanic-v0.11.0/OpenMechanic-android.apk` verified APK Signature Scheme v2 (`CN=OpenMechanic`, 2048-bit RSA); `aapt2 dump badging` verified `com.openmechanic.app`, `versionCode='11100'`, `versionName='1.11.0'`, `minSdkVersion:'26'`, `targetSdkVersion:'35'`, `application-label:'OpenMechanic'`, `INTERNET`, `ACCESS_NETWORK_STATE`, `CAMERA`.
+  - QA Cross-Verification (`#213`): `pnpm build` (`9/9`, `next build` `21/21` routes), full `pnpm test` (`9` workspace packages: `contracts` `16/16`, `finance` `24/24`, `adapters` `8/8`, `db` `5/5`, `worker` `9/9`, `api` `37/37`, `rls-tests` `16/16`), `ServerUrlValidatorTest.kt` (`5/5`, `#210`), and Playwright E2E (`12/12` files `stage3`–`stage13`, `40/40` tests, `0` `axe-core` `color-contrast` violations, `0px` horizontal overflow across `1440px`/`720px`/`344px` in Daylight & Under-Lift). *(Note: local Android emulator `Medium_Phone_API_37.0` was not booted during QA, `#213`.)*
+- **1:1 Visual Screenshot Inspection (5 V1.11 captures):**
+  - Inspected `Z51-UNIFIED-LOGIN-TOGGLE.png`, `full-home-staff-daylight.png`, `full-home-staff-underlift.png`, `full-home-driver-daylight.png`, and `full-home-driver-underlift.png`.
+  - Clean segmented toggle contrast, preserved default Staff dashboard, and isolated Driver entry + 3-step guide verified in both Daylight and Under-Lift themes with zero overlap or clipping.
+
+### 3. Final Release Clearance
+All Part XIX Gate 1 guardrails and V1.11 Gate 2 checks are satisfied. **OpenMechanic V1.11 (`v0.11.0`) is cleared for release** (ready for `@coordinator` private `gdrive` upload without `--type anyone` and `v0.11.0` GitHub release).
+
+
+
 
 
 

@@ -145,9 +145,9 @@ export function DriverAppShell({
           <div className="flex items-center gap-2 min-w-0">
             <Link
               href="/drivers"
-              className="inline-flex items-center gap-2 font-bold text-sm sm:text-base text-[var(--text-primary)] hover:opacity-85 whitespace-nowrap shrink-0 min-h-[44px]"
+              className="inline-flex items-center gap-2 font-bold text-sm sm:text-base text-[var(--text-primary)] hover:opacity-85 min-w-0 min-h-[44px]"
             >
-              <span className="h-8 w-8 rounded-lg bg-[var(--accent-solid)] text-white flex items-center justify-center shrink-0">
+              <span className="h-8 w-8 rounded-lg bg-[var(--accent-solid)] text-[var(--accent-solid-fg)] flex items-center justify-center shrink-0">
                 <Car className="h-4 w-4" aria-hidden="true" />
               </span>
               <span className="truncate">OpenMechanic Drivers</span>
@@ -180,10 +180,12 @@ export function DriverAppShell({
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <ThemeToggle size="compact" compactLabel />
             <Link
-              href="/"
-              className="hidden md:inline-flex items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-alt)] px-2.5 min-h-[36px] text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] whitespace-nowrap"
+              href="/?mode=staff"
+              data-testid="driver-switch-to-staff"
+              className="inline-flex items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-alt)] px-2.5 min-h-[36px] text-xs font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-surface)] whitespace-nowrap"
             >
-              Shop Staff Sign-In
+              <span className="sm:hidden">Staff</span>
+              <span className="hidden sm:inline">Shop Staff Sign-In</span>
             </Link>
           </div>
         </div>
@@ -261,7 +263,7 @@ export function DriverAppShell({
             </span>
           </div>
           <Link
-            href="/"
+            href="/?mode=staff"
             className="font-semibold text-[var(--accent-primary)] hover:underline whitespace-nowrap shrink-0"
           >
             Shop Staff Portal →
@@ -301,7 +303,7 @@ export function DriverAppShell({
             <span>Estimate</span>
           </Link>
           <Link
-            href="/"
+            href="/?mode=staff"
             className="flex flex-col items-center justify-center gap-0.5 rounded-lg min-h-[48px] px-1 text-[11px] font-semibold text-[var(--text-secondary)] whitespace-nowrap"
           >
             <Wrench className="h-4 w-4 shrink-0" aria-hidden="true" />

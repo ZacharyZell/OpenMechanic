@@ -203,3 +203,20 @@ In Docker deployments, **Caddy 2** automatically provisions LAN TLS (`tls intern
 - **Hours, Shifts, Holidays & Bay Capacity (`/counter/scheduler`):** Configure Mon–Sun shop operating hours, `CLOSED` / `MODIFIED_HOURS` holiday overrides, per-employee weekly shifts & staggered lunch breaks, and Manager PTO approvals (`APPROVED` / `DENIED`). All rules sync automatically into `/drivers/[slug]` and `/book/[slug]` live slot availability (`409 SLOT_UNAVAILABLE` on closed slots) and feed the 7-day tech-hour vs. booked-bay capacity strip.
 - **Specials, Retention Automations & Segmented Campaigns (`/counter/campaigns`):** Enable 6 automated lifecycle rules (`48h` / `2h` reminders, `DECLINED_JOB_FOLLOWUP`, `OIL_SERVICE_DUE`, `24h` post-visit review invites, `180d` win-back), publish trackable promo coupons (`BRAKE25`, `OIL15`) onto `/drivers/[slug]` Current Shop Specials, apply promos directly on Repair Orders (`ro-apply-promo-btn` with `BigInt` discount calculation & `expected_version` locking), and track Closed-RO revenue ROI.
 - **TCPA / CAN-SPAM Guardrails & Zero-PII `/unsubscribe/[token]`:** Marketing messages strictly require explicit `marketing_sms_opt_in` / `marketing_email_opt_in`, defer outside shop-local `08:00`–`20:00` quiet hours (`DEFERRED_QUIET_HOURS`), enforce a 14-day frequency cap, honor Twilio `STOP`/`START` keywords across shared-phone households, support BYO `smtp` + `twilio` or zero-config manual `sms:` links, and expose a zero-login, zero-PII preference page at `/unsubscribe/[token]` via `public.resolve_unsubscribe_token`.
+
+---
+
+## 11. Unified Entry Toggle & Native Foldable-Ready Android APK (`v0.11.0`)
+
+- **Unified Login Mode Toggle (`/`):** The root entry page supports a 2-segment **`Shop Staff` <-> `Customer / Driver`** toggle (`?mode=staff` default / `?mode=driver`). In `Customer / Driver` mode, staff login forms, demo buttons, and setup banners stay hidden while drivers get direct buttons for **Find Mechanics** (`/drivers`), **Free Virtual Diagnosis** (`/drivers/diagnose`), **Book Service**, and **Estimate Approval Code** lookup (`/approve/<token>`). Staff sign-in routes `TECH` users to `/bay` and Counter/Owner roles to `/counter`, and `DriverAppShell` links back via **`Shop Staff Sign-In`** (`/?mode=staff`).
+- **Native Foldable-Ready Android APK (`apps/android/`):** Built cleanly outside `pnpm-workspace.yaml` (`com.openmechanic.app`, `minSdk 26`, `targetSdk 35`, Kotlin 2.1.20 / AGP 8.9.1 / Gradle 8.13):
+  - **Foldable & Edge-to-Edge Continuity:** Uses `WindowInsetsCompat` display-cutout/IME padding and `resizeableActivity="true"` with full `configChanges` so Samsung Galaxy Z Fold cover (`344dp`) <-> unfolded (`720dp+`) transitions never reload the WebView.
+  - **Security & Hardware Permissions:** `ServerUrlValidator` keeps configured OpenMechanic server pages inside the WebView while dispatching external `http(s)` links (Stripe, ALLDATA, ProDemand) and `tel:`/`sms:`/`mailto:` URIs via `Intent.ACTION_VIEW`; `network_security_config.xml` permits shop LAN HTTP; runtime `CAMERA` + `FileProvider` support VIN scanning and DVI photo capture.
+  - **Build & Sign Release APK:**
+    ```bash
+    bash scripts/build-android-apk.sh \
+      --server-url http://10.0.2.2:3100 \
+      --out-dir /tmp/openmechanic-v0.11.0 \
+      --apk-name OpenMechanic-android.apk
+    ```
+    Keystores are stored outside git at `$HOME/.openmechanic/android-release.keystore` and verified with `apksigner verify --verbose` (APK Signature Scheme v2) and `aapt2 dump badging`.

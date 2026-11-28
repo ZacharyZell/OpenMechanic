@@ -2,7 +2,7 @@
 
 An all-in-one, self-hostable and cloud-ready open-source **Shop Management System (SMS)**, **Bay Digital Vehicle Inspection (DVI) PWA**, **Customer Approval & Payment Portal**, and **Parts Procurement & Core-Return Ledger** for independent automotive repair shops.
 
-> **Release V1.10 (`v0.10.0`) — Business Scheduler App, Lifecycle Retention, Campaigns & TCPA Compliance** — Adds **Hours, Shifts, Holidays & 7-Day Bay Capacity Scheduler** (`/counter/scheduler` with Mon–Sun operating hours, holiday/modified-hours closures, staggered employee shifts & lunch windows, Manager PTO approvals, and real-time sync into `/drivers/[slug]` booking slots), **Specials, Retention Automations & Segmented Campaigns** (`/counter/campaigns` with 6 lifecycle rules, promo coupons & RO `Apply Promo` discount attribution, Closed-RO ROI KPIs, and `/drivers/[slug]` Current Shop Specials), and **TCPA / CAN-SPAM Compliance** (unbundled marketing opt-in, `08:00`–`20:00` shop-local quiet hours deferral, `14d` frequency cap, multi-customer Twilio `STOP`/`START` webhooks, BYO `smtp`, and zero-PII 1-click `/unsubscribe/[token]`) — building on V1.9 `/drivers` PWA, V1.8 `/setup` & Fleet AR, V1.7 Local Parts Marketplace, V1.6 Boomer-Proof UX, and V1.5 installers/QR/DTCs.
+> **Release V1.11 (`v0.11.0`) — Unified Login Mode Toggle + Foldable-Ready Native Android APK** — Adds a Boomer-proof **Unified Entry Mode Toggle** on `/` (`Shop Staff` <-> `Customer / Driver` via `?mode=staff` / `?mode=driver`, role-aware `TECH` -> `/bay` and Counter -> `/counter`, isolated consumer discovery/diagnosis/booking/approval-code lookup, and bidirectional `Shop Staff Sign-In` in `DriverAppShell`) plus a **Foldable-Ready Native Kotlin/Gradle Android APK** (`apps/android/`, `com.openmechanic.app`, `minSdk 26` / `targetSdk 35`, Android 15 edge-to-edge `WindowInsetsCompat`, Galaxy Z Fold `344dp` <-> `720dp+` continuity, runtime `CAMERA` + `FileProvider`, `ServerUrlValidator` same-origin firewall, and `scripts/build-android-apk.sh`) — building on V1.10 Business Scheduler & TCPA Campaigns, V1.9 `/drivers` PWA, V1.8 `/setup` & Fleet AR, V1.7 Local Parts Marketplace, V1.6 Boomer-Proof UX, and V1.5 installers.
 
 ---
 
@@ -23,6 +23,12 @@ An all-in-one, self-hostable and cloud-ready open-source **Shop Management Syste
 ---
 
 ## Screenshots
+
+### Unified All-in-One Entry (`Shop Staff` vs. `Customer / Driver`)
+
+| Shop Staff Sign-In & Demo Entry (`/?mode=staff`) | Isolated Customer / Driver Entry (`/?mode=driver`) |
+| --- | --- |
+| ![Unified Entry Staff Mode](docs/screenshots/full-home-staff-daylight.png) | ![Unified Entry Driver Mode](docs/screenshots/full-home-driver-daylight.png) |
 
 ### First-Run Setup Wizard & Color-Coded Service Counter Dispatch
 
@@ -88,6 +94,7 @@ Prerequisites for native builds: **Node.js >= 22**, **pnpm >= 10** (`pnpm@12.23.
 | **Windows 10/11 (Local)** | `powershell -ExecutionPolicy Bypass -File scripts\install-windows-app.ps1` (add `-CleanInstall` to skip demo seed for `/setup`) | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#2-windows-1011-native-app--scheduled-task) · [`package-windows-bundle.sh`](scripts/package-windows-bundle.sh) · [`uninstall-windows-app.ps1`](scripts/uninstall-windows-app.ps1) |
 | **macOS (Local)** | `pnpm install:mac-app` after `pnpm setup:mac` (or `bash scripts/setup-mac.sh --clean` for `/setup`) | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#3-macos-native-app--launchagent) · [`build-mac-dmg.sh`](scripts/build-mac-dmg.sh) · [`uninstall-mac-app.sh`](scripts/uninstall-mac-app.sh) |
 | **iOS / Android + Mobile Bay QR** | Scan offline Bay / Booking QR in **Settings -> Mobile & Bay QR** over LAN Caddy HTTPS or `tailscale serve` | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#4-ios-ipados-android-pwa-mobile-bay-qr-public-booking--tailscale-setup) |
+| **Native Android APK (`API 35`)** | `bash scripts/build-android-apk.sh --out-dir /tmp/openmechanic-v0.11.0 --apk-name OpenMechanic-android.apk` | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#11-unified-entry-toggle--native-foldable-ready-android-apk-v0110) · [`build-android-apk.sh`](scripts/build-android-apk.sh) |
 
 ### Manual Local Development
 
@@ -119,7 +126,8 @@ OpenMechanic/
 │   ├── api/              # [AGPL-3.0-only] Fastify 5 REST API (:4100) with RLS & AES-256-GCM secrets
 │   ├── worker/           # [AGPL-3.0-only] NHTSA ODI TSB sync, FSM chunker, accounting batch jobs
 │   ├── web/              # [AGPL-3.0-only] Next.js 15 App Router Counter, Bay DVI PWA & Portal (:3100)
-│   └── adapters/         # [Apache-2.0] Out-of-process partner adapter runtime
+│   ├── adapters/         # [Apache-2.0] Out-of-process partner adapter runtime
+│   └── android/          # Native Kotlin/Gradle Android wrapper (outside pnpm workspace, API 26–35)
 ├── packages/
 │   ├── contracts/        # [Apache-2.0] Zod schemas, state enums, adapter interfaces
 │   ├── finance/          # [AGPL-3.0-only] Exact bigint cent math, matrices, tax engine

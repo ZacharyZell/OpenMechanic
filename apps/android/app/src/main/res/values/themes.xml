@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.OpenMechanic" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/om_primary</item>
+        <item name="colorPrimaryDark">@color/om_primary_dark</item>
+        <item name="android:windowBackground">@color/om_surface</item>
+    </style>
+</resources>

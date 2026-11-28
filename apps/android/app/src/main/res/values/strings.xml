@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">OpenMechanic</string>
+    <string name="header_reload_desc">Reload page</string>
+    <string name="header_settings_desc">Server settings</string>
+    <string name="settings_title">Server Settings</string>
+    <string name="settings_url_hint">https://shop.example.com or http://192.168.1.50:3000</string>
+    <string name="settings_test_and_save">Test &amp; Save</string>
+    <string name="settings_save_anyway">Save Anyway</string>
+    <string name="settings_cancel">Cancel</string>
+    <string name="error_title">Unable to Connect</string>
+    <string name="error_retry">Retry</string>
+    <string name="error_open_settings">Server Settings</string>
+</resources>

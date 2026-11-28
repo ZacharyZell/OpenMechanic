@@ -2,7 +2,7 @@
 
 An all-in-one, self-hostable and cloud-ready open-source **Shop Management System (SMS)**, **Bay Digital Vehicle Inspection (DVI) PWA**, **Customer Approval & Payment Portal**, and **Parts Procurement & Core-Return Ledger** for independent automotive repair shops.
 
-> **Release V1.8 (`v0.8.0`) — Universal First-Run `/setup` Wizard, Multi-Shop Rollup, Fleet AR & Quick-Specs** — Adds a zero-lock-in **3-Step First-Run Shop Setup Wizard** (`/setup` via `--clean` on macOS or `-CleanInstall` on Windows + full UI/API de-branding), **Multi-Shop Central Office Rollup, Sales Tax Filing CSV & Advisor Leaderboard** (`/counter/reports`), **Printable Fleet AR Statements & Idempotent FIFO Batch Payments** (`/counter/customers/[id]/statement`), and **Objective Vehicle Quick-Specs + 1-Click BYO ALLDATA / ProDemand Launcher** on Counter RO & Bay DVI — building on V1.7 Local Parts Marketplace & Job Intel, V1.6 Boomer-Proof UX, V1.5 installers/QR/DTCs, V1.4 retention/booking/backups, and V1.3 integrations.
+> **Release V1.9 (`v0.9.0`) — Customer Companion App (`/drivers`)** — Adds a dedicated consumer-facing PWA (`/drivers`, `/drivers/manifest.webmanifest`) featuring **Independent Shop Discovery** (geolocation radius, amenities, ASE mechanic profiles, RO-verified 4-category ratings), **Virtual Symptom Pre-Diagnosis & Good/Better/Best Estimator** (`/drivers/diagnose` with 15 plain-English symptom triggers, NHTSA VIN/recall `ParkIt` escalation, `DO_NOT_DRIVE` safety triage, `BigInt` Economy / OE-Equivalent / OEM retail ranges with zero wholesale cost exposure, and CA BAR `16 CCR § 3353` / `B&P § 9884.9` non-binding disclaimer), **Per-Mechanic Bay Slot Booking** (`/drivers/[slug]`), and **RO-Verified Anti-Sybil Customer Reviews** on `/approve/:token` — building on V1.8 `/setup` wizard & Fleet AR, V1.7 Local Parts Marketplace, V1.6 Boomer-Proof UX, V1.5 installers/QR/DTCs, V1.4 retention/booking/backups, and V1.3 integrations.
 
 ---
 
@@ -13,7 +13,7 @@ An all-in-one, self-hostable and cloud-ready open-source **Shop Management Syste
   - **100+ Realistic Repair Orders & Color-Coded Dispatch** spanning `INTAKE` -> `CLOSED` lanes with Shop Floor Summary Strip, `PARTS LATE` SLA alerts, drag-and-drop Kanban, 4-step guided RO builder, Objective Vehicle Quick-Specs (`0W-20`, torque, PSI, coolant, BCI battery), and Job-Bidding Intelligence.
   - **Local Parts Marketplace & Supplier Accountability** with 4 Novato / North Bay supplier branches, OEM-to-aftermarket interchange cross-referencing, idempotent Marketplace PO ordering, hotshot ETA tracking, and PO-verified supplier reviews.
   - **27-Point Safety & Electrical DVI + OBD-II DTCs** with tire/brake/battery matrix, scan-report DTC parser (`P0420`, `P0171`), offline IndexedDB media outbox, and live technician timeclock.
-  - **Multi-Shop Owner Rollup, Fleet AR Statements & Portal** (`/counter/reports` org rollup + tax CSV + advisor leaderboard, `/counter/customers/[id]/statement` Net-30 aging + FIFO batch payments, `/approve/:token` Customer Portal, and `/book/genuine-motors` public booking).
+  - **Multi-Shop Owner Rollup, Fleet AR Statements & Portal** (`/counter/reports` org rollup + tax CSV + advisor leaderboard, `/counter/customers/[id]/statement` Net-30 aging + FIFO batch payments, `/approve/:token` Customer Portal with RO-verified reviews, `/book/genuine-motors` public booking, and `/drivers` Customer Companion App).
 
 **Demo Credentials (when `ENABLE_DEMO_LOGIN=true`):**
 - **Owner (Multi-Shop):** `owner@multishop.local` / `demo1234`
@@ -53,6 +53,16 @@ An all-in-one, self-hostable and cloud-ready open-source **Shop Management Syste
 | Customer Approval Portal (Car Silhouette) | Statutory CA BAR Print Estimate |
 | --- | --- |
 | ![Customer Portal Daylight](docs/screenshots/full-portal-daylight.png) | ![CA BAR Print Estimate](docs/screenshots/Z10-PRINT-BAR.png) |
+
+### Customer Companion App (`/drivers` PWA, Virtual Estimator & Verified Reviews)
+
+| Driver Shop Directory (`/drivers`) | Virtual Pre-Diagnosis & Good/Better/Best Tiers |
+| --- | --- |
+| ![Driver Shop Directory](docs/screenshots/full-drivers-daylight.png) | ![Virtual Pre-Diagnosis](docs/screenshots/full-diagnose-daylight.png) |
+
+| Shop Storefront & ASE Mechanic Picker | RO-Verified Visit Review (`/approve/:token`) |
+| --- | --- |
+| ![Shop Storefront & Booking](docs/screenshots/full-shop-storefront-daylight.png) | ![RO-Verified Visit Review](docs/screenshots/Z46-PORTAL-REVIEW.png) |
 
 ---
 

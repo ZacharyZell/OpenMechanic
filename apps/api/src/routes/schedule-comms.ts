@@ -109,12 +109,14 @@ export function registerScheduleCommsRoutes(app: FastifyInstance, ctx: AppContex
                 v.year, v.make, v.model, v.license_plate, v.vin,
                 adv.full_name AS advisor_name,
                 tech.full_name AS tech_name,
+                pref_tech.full_name AS preferred_tech_name,
                 ro.ro_number, ro.lane_status
          FROM appointments a
          JOIN customers c ON c.id = a.customer_id
          JOIN vehicles v ON v.id = a.vehicle_id
          LEFT JOIN users adv ON adv.id = a.advisor_user_id
          LEFT JOIN users tech ON tech.id = a.tech_user_id
+         LEFT JOIN users pref_tech ON pref_tech.id = a.preferred_tech_user_id
          LEFT JOIN repair_orders ro ON ro.id = a.ro_id
          ${whereSql}
          ORDER BY a.scheduled_start ASC
@@ -313,7 +315,7 @@ export function registerScheduleCommsRoutes(app: FastifyInstance, ctx: AppContex
         `UPDATE appointments
          SET status = 'CONFIRMED',
              bay_label = COALESCE($1, bay_label, 'Bay 1'),
-             tech_user_id = COALESCE($2, tech_user_id),
+             tech_user_id = COALESCE($2, tech_user_id, preferred_tech_user_id),
              advisor_user_id = COALESCE($3, advisor_user_id, $4),
              scheduled_start = COALESCE($5::timestamptz, scheduled_start),
              scheduled_end = COALESCE($6::timestamptz, scheduled_end),

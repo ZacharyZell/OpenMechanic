@@ -6,6 +6,7 @@ import { Star } from 'lucide-react';
 export interface StarRatingBadgeProps {
   rating: number | null | undefined;
   reviewCount?: number | null;
+  labelSuffix?: string;
   size?: 'sm' | 'md';
   className?: string;
   testId?: string;
@@ -14,6 +15,7 @@ export interface StarRatingBadgeProps {
 export function StarRatingBadge({
   rating,
   reviewCount,
+  labelSuffix,
   size = 'sm',
   className = '',
   testId,
@@ -71,11 +73,18 @@ export function StarRatingBadge({
       ]
         .filter(Boolean)
         .join(' ')}
-      aria-label={`Rated ${rating.toFixed(1)} out of 5 across ${count} verified purchase order reviews`}
+      aria-label={`Rated ${rating.toFixed(1)} out of 5 across ${count}${
+        labelSuffix ? ` ${labelSuffix}` : ' verified reviews'
+      }`}
     >
       <Star className="h-3.5 w-3.5 fill-current shrink-0" aria-hidden="true" />
       <span>{rating.toFixed(1)}</span>
-      {count > 0 && <span>({count})</span>}
+      {count > 0 && (
+        <span>
+          ({count}
+          {labelSuffix ? ` ${labelSuffix}` : ''})
+        </span>
+      )}
     </span>
   );
 }

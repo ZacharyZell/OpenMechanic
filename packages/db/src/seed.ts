@@ -2435,6 +2435,243 @@ export async function seedGenuineMotorsDemoExtras(pool: Pool, seed: SeedResult):
       );
     }
 
+    // -------------------------------------------------------------------------
+    // V1.9 Demo Extras: Shop Amenities, Public Mechanic Profiles, 6 Verified
+    // Customer Reviews, and Completed RO Portal Review Token
+    // -------------------------------------------------------------------------
+    await client.query(
+      `UPDATE shops
+       SET amenities_jsonb = $1::jsonb,
+           business_hours_jsonb = $2::jsonb
+       WHERE id = $3`,
+      [
+        JSON.stringify(['WIFI', 'WAITER_LOUNGE', 'AFTER_HOURS_DROP', 'SHUTTLE']),
+        JSON.stringify({
+          mon: '08:00-17:00',
+          tue: '08:00-17:00',
+          wed: '08:00-17:00',
+          thu: '08:00-17:00',
+          fri: '08:00-17:00',
+          sat: '08:30-14:00',
+          sun: null,
+        }),
+        seed.shopAId,
+      ],
+    );
+
+    const existingMarcus = await client.query<{ id: string }>(
+      `SELECT id FROM users WHERE lower(btrim(email)) = 'marcus@shopa.local' LIMIT 1`,
+    );
+    let marcusTechId = existingMarcus.rows[0]?.id;
+    if (!marcusTechId) {
+      marcusTechId = (
+        await client.query<{ id: string }>(
+          `INSERT INTO users (
+             organization_id, shop_id, email, password_hash, full_name,
+             hourly_base_rate_cents, flat_rate_cents, is_active
+           ) VALUES (
+             $1, $2, 'marcus@shopa.local', '$argon2id$v=19$m=65536,t=3,p=4$dummyhashMarcus',
+             'Marcus Reyes', 2900, 4600, true
+           ) RETURNING id`,
+          [seed.orgAId, seed.shopAId],
+        )
+      ).rows[0]!.id;
+    }
+
+    const techRoleRow = await client.query<{ id: string }>(
+      `SELECT id FROM roles WHERE shop_id IS NULL AND code = 'TECH' LIMIT 1`,
+    );
+    const techRoleId = techRoleRow.rows[0]?.id;
+    if (techRoleId) {
+      await client.query(
+        `INSERT INTO user_shop_roles (shop_id, user_id, role_id)
+         VALUES ($1, $2, $3)
+         ON CONFLICT (shop_id, user_id, role_id) DO NOTHING`,
+        [seed.shopAId, marcusTechId, techRoleId],
+      );
+    }
+
+    await client.query(
+      `INSERT INTO mechanic_profiles (
+         shop_id, user_id, display_name, title, bio, years_experience,
+         ase_certifications, specialties, avatar_color, is_public, accepting_requests
+       ) VALUES
+       ($1, $2, 'Casey C.', 'Master Diagnostic & Brake Specialist',
+        'ASE Master technician focused on factory-grade electrical pinout diagnostics, GM/Asian drivability, and precision brake service.',
+        11, '["MASTER_A1_A8","L1","A5","A6","A8"]'::jsonb,
+        '["Brakes & Suspension","Check Engine & Electrical","GM / Asian Imports"]'::jsonb,
+        '#1D4ED8', true, true),
+       ($1, $3, 'Marcus R.', 'Hybrid & Underbody Specialist',
+        'High-voltage hybrid/EV safety certified technician specializing in suspension geometry, HVAC performance, and scheduled maintenance.',
+        8, '["A4","A5","A7","L3"]'::jsonb,
+        '["Hybrid & EV Systems","A/C & Cooling","Steering & Alignment"]'::jsonb,
+        '#0F766E', true, true)
+       ON CONFLICT (shop_id, user_id) DO NOTHING`,
+      [seed.shopAId, seed.techAId, marcusTechId],
+    );
+
+    const closedRo44 = seed.shopARoIds[44] ?? seed.fiftyLineRoId;
+    const closedRo53 = seed.shopARoIds[53] ?? seed.fiftyLineRoId;
+    const closedRo62 = seed.shopARoIds[62] ?? seed.fiftyLineRoId;
+
+    const reviewSpecs = [
+      {
+        roId: closedRo17,
+        techId: seed.techAId,
+        overall: 5,
+        comm: 5,
+        transp: 5,
+        work: 5,
+        time: 5,
+        reviewer: 'Elena V.',
+        vehicle: '2019 Honda Accord',
+        service: 'Front Brake Pad & Rotor Service',
+        comment: 'Photo inspection made everything crystal clear before I approved. Finished 20 minutes early!',
+        response: 'Thank you Elena! Glad the digital brake photos helped.',
+      },
+      {
+        roId: closedRo26,
+        techId: seed.techAId,
+        overall: 5,
+        comm: 5,
+        transp: 5,
+        work: 5,
+        time: 4,
+        reviewer: 'David K.',
+        vehicle: '2018 GMC Yukon',
+        service: 'P0300 Misfire & Electrical Diagnostic',
+        comment: 'Casey pinpointed a cracked intake gasket instead of guessing with parts. Saved me hundreds.',
+        response: null as string | null,
+      },
+      {
+        roId: closedRo35,
+        techId: marcusTechId,
+        overall: 5,
+        comm: 5,
+        transp: 5,
+        work: 5,
+        time: 5,
+        reviewer: 'Sarah B.',
+        vehicle: '2021 Toyota 4Runner',
+        service: '45k Service & Brake Inspection',
+        comment: 'Zero surprise fees on pickup — final invoice matched the written estimate to the penny.',
+        response: null as string | null,
+      },
+      {
+        roId: closedRo44,
+        techId: marcusTechId,
+        overall: 5,
+        comm: 4,
+        transp: 5,
+        work: 5,
+        time: 5,
+        reviewer: 'Rachel K.',
+        vehicle: '2020 Subaru Outback',
+        service: 'A/C Performance & Cabin Filter Service',
+        comment: 'Ice cold A/C again and Marcus showed the old cabin filter and pressure readings in the DVI.',
+        response: null as string | null,
+      },
+      {
+        roId: closedRo53,
+        techId: seed.techAId,
+        overall: 4,
+        comm: 5,
+        transp: 5,
+        work: 5,
+        time: 4,
+        reviewer: 'Frank M.',
+        vehicle: '1969 Chevrolet Camaro',
+        service: 'Ignition Timing & Cooling Check',
+        comment: 'Took real care with a classic big-block and documented compression numbers cleanly.',
+        response: null as string | null,
+      },
+      {
+        roId: closedRo62,
+        techId: marcusTechId,
+        overall: 5,
+        comm: 5,
+        transp: 5,
+        work: 5,
+        time: 5,
+        reviewer: 'Travis H.',
+        vehicle: '2022 Chevrolet Silverado 2500HD',
+        service: 'Fleet Diesel Maintenance & Brake Check',
+        comment: 'Fast turnaround for our crew truck with Net-30 fleet billing ready at checkout.',
+        response: null as string | null,
+      },
+    ];
+
+    for (const rv of reviewSpecs) {
+      await client.query(
+        `INSERT INTO customer_reviews (
+           shop_id, ro_id, tech_user_id,
+           overall_rating, communication_rating, transparency_rating,
+           workmanship_rating, timeliness_rating,
+           reviewer_display_name, vehicle_summary, service_summary,
+           comment, shop_response_text, shop_responded_at,
+           is_verified_ro, is_published
+         ) VALUES (
+           $1, $2, $3,
+           $4, $5, $6, $7, $8,
+           $9, $10, $11,
+           $12, $13, CASE WHEN $13::text IS NOT NULL THEN now() - interval '1 day' ELSE NULL END,
+           true, true
+         )
+         ON CONFLICT (shop_id, ro_id) DO NOTHING`,
+        [
+          seed.shopAId,
+          rv.roId,
+          rv.techId,
+          rv.overall,
+          rv.comm,
+          rv.transp,
+          rv.work,
+          rv.time,
+          rv.reviewer,
+          rv.vehicle,
+          rv.service,
+          rv.comment,
+          rv.response,
+        ],
+      );
+    }
+
+    // Completed CLOSED RO review portal token on closedRo8 (unreviewed so /approve/:token can submit a new review)
+    const completedRevSnap = { roNumber: 1009, completed: true, complianceProfile: 'CA_BAR' };
+    const completedRevHash = createHash('sha256')
+      .update(JSON.stringify(completedRevSnap))
+      .digest('hex');
+    const existingRev8 = await client.query<{ id: string }>(
+      `SELECT id FROM ro_revisions WHERE shop_id = $1 AND ro_id = $2 ORDER BY revision_number DESC LIMIT 1`,
+      [seed.shopAId, closedRo8],
+    );
+    let rev8Id = existingRev8.rows[0]?.id;
+    if (!rev8Id) {
+      rev8Id = (
+        await client.query<{ id: string }>(
+          `INSERT INTO ro_revisions (
+             shop_id, ro_id, revision_number, revision_type, status, snapshot_jsonb, snapshot_sha256,
+             authorized_ceiling_cents, labor_subtotal_cents, grand_total_cents, created_by_user_id
+           ) VALUES (
+             $1, $2, 1, 'INITIAL_ESTIMATE', 'AUTHORIZED', $3::jsonb, $4,
+             27750, 27750, 27750, $5
+           ) RETURNING id`,
+          [seed.shopAId, closedRo8, JSON.stringify(completedRevSnap), completedRevHash, seed.advisorAId],
+        )
+      ).rows[0]!.id;
+    }
+
+    const rawCompletedReviewToken = 'shopA_completed_ro_review_token_seed_value';
+    const completedReviewTokenHash = createHash('sha256')
+      .update(rawCompletedReviewToken)
+      .digest();
+    await client.query(
+      `INSERT INTO approval_tokens (shop_id, ro_id, ro_revision_id, token_hash, expires_at)
+       VALUES ($1, $2, $3, $4, now() + interval '30 days')
+       ON CONFLICT (token_hash) DO NOTHING`,
+      [seed.shopAId, closedRo8, rev8Id, completedReviewTokenHash],
+    );
+
     await client.query('COMMIT');
   } catch (err) {
     try {

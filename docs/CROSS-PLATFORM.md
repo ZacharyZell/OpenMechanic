@@ -186,3 +186,12 @@ In Docker deployments, **Caddy 2** automatically provisions LAN TLS (`tls intern
 - **Multi-Shop & Owner Accounting (`/counter/reports`):** Owners can add additional shop locations from Settings/Header, view the **Multi-Shop Central Office Rollup** (evaluated per-shop inside `runTenantTx`), export formula-safe **Sales Tax Filing CSVs**, and inspect the **Advisor Performance Leaderboard**.
 - **Fleet AR Statements & Batch Payments (`/counter/customers/[id]/statement`):** Print Net-30 Fleet AR statements (`@media print`) with `Current / 1–30 / 31–60 / 61–90 / 90+` aging buckets and apply idempotent **FIFO Batch Payments** across open invoices.
 - **Vehicle Quick-Specs & External Repair Data Launcher:** Counter RO detail and Bay DVI surface objective `vehicle_service_specs` (oil viscosity/capacity, drain plug & lug nut torque, tire PSI, coolant, spark plug gap, BCI battery group) alongside 1-click deep links to your shop's BYO **ALLDATA** or **ProDemand** subscription configured in Settings.
+
+---
+
+## 9. Customer Companion App PWA (`/drivers`, `v0.9.0`)
+
+- **Dedicated Consumer PWA Manifest:** `/drivers` serves a consumer-scoped Web App Manifest (`/drivers/manifest.webmanifest` with `start_url: '/drivers'`, `scope: '/drivers'`, `display: 'standalone'`) and `DriverAppShell` (`beforeinstallprompt` install prompt on Chrome/Edge/Android + Safari Add-to-Home-Screen instructions on iOS, plus a `344px+` mobile bottom tab bar).
+- **Shop Discovery & ASE Mechanic Selection (`/drivers`, `/drivers/[slug]`):** Powered by `om_portal` least-privilege `SECURITY DEFINER` RPCs (`list_public_shops`, `resolve_public_driver_shop`) with geolocation radius, amenity filters, shop hours, ASE mechanic profiles, and advisory-locked slot booking (`POST /v1/public/book/:slug/requests`).
+- **Virtual Pre-Diagnosis & CA BAR Compliance (`/drivers/diagnose`):** Evaluates 15 symptom rules, NHTSA VIN + recall `ParkIt` escalation, and `BigInt` Economy / OE-Equivalent / OEM retail ballpark tiers with zero wholesale cost fields, surfacing `DO_NOT_DRIVE` safety banners (disabling waiter bookings) and the mandatory CA BAR `16 CCR § 3353` / `B&P § 9884.9` non-binding disclaimer.
+- **RO-Verified Reviews & Moderation (`/approve/:token`, `/counter/settings`):** Customers with completed ROs (`READY_PICKUP`, `INVOICED`, `CLOSED`) can submit one anti-Sybil review per RO (`uq_customer_reviews_shop_ro`), while Owners/Managers configure ASE mechanic profiles, shop amenities/hours, and review moderation in **Shop Settings**.

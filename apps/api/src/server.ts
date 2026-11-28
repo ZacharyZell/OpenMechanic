@@ -21,6 +21,7 @@ import { registerBayTimecardRoutes } from './routes/bay-timecard.js';
 import { registerPublicBookingRoutes } from './routes/booking.js';
 import { registerCatalogRoutes } from './routes/catalog.js';
 import { registerCrmRoutes } from './routes/crm.js';
+import { registerDriverRoutes } from './routes/drivers.js';
 import { registerDviMediaRoutes } from './routes/dvi-media.js';
 import { registerImportRoutes } from './routes/import.js';
 import { registerIntakeRoutes } from './routes/intake.js';
@@ -254,6 +255,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<{
   registerCatalogRoutes(app, ctx);
   registerRetentionRoutes(app, ctx);
   registerPublicBookingRoutes(app, ctx);
+  registerDriverRoutes(app, ctx, options.nhtsaProvider);
   registerBackupRoutes(app, ctx);
   registerMarketplaceRoutes(app, ctx);
   registerJobIntelRoutes(app, ctx, options.nhtsaProvider, options.complaintsFetcher);

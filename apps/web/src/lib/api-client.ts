@@ -1,8 +1,10 @@
 import type {
+  AseCertificationCode,
   AuthorizationChannel,
   AuthorizationEvent,
   BatteryHealthStatus,
   BrandTier,
+  BusinessHoursMap,
   CompanionPartHint,
   ComplianceProfile,
   CoreCustomerStatus,
@@ -11,6 +13,7 @@ import type {
   CreateJobIntelPlaybookBody,
   CreateMarketplaceOrderBody,
   CreatePartInterchangeBody,
+  CreatePortalReviewBody,
   CreateSupplierBranchBody,
   CreateSupplierPartReviewBody,
   Customer,
@@ -35,6 +38,8 @@ import type {
   LegacySourceSystem,
   LineItem,
   LineType,
+  MechanicRatingSummary,
+  ModerateCustomerReviewBody,
   OldPartsReturnPref,
   PartCondition,
   PartsMatrixMode,
@@ -44,6 +49,14 @@ import type {
   PoSlaStatus,
   PoSource,
   PortalApprovalDTO,
+  PublicCustomerReviewDTO,
+  PublicDriverSlot,
+  PublicMechanicProfileDTO,
+  PublicShopDetailDTO,
+  PublicShopDirectoryItemDTO,
+  PublicVinDecodeResponseDTO,
+  PublicVirtualDiagnosisDTO,
+  PublicVirtualDiagnosisPartTier,
   PurchaseOrder,
   RepairOrder,
   RoLaneStatus,
@@ -51,13 +64,19 @@ import type {
   RoleCode,
   RoRevisionType,
   SaeJ2012Classification,
+  SafetyTriageLevel,
+  ShopAmenity,
+  ShopReviewBreakdown,
   SparseInspectionItemPatch,
   StateRegLabel,
+  SymptomCategoryId,
   TaxCategory,
   TechTimeEntry,
   TenderType,
   TeardownMeta,
+  TriageCode,
   UpdatePoDeliveryBody,
+  UpsertMechanicProfileBody,
   Vehicle,
   VehicleDecodeResult,
   VehicleHealthMeasurements,
@@ -65,6 +84,28 @@ import type {
   Vendor,
   VerifyJobIntelPlaybookBody,
 } from '@openmechanic/contracts';
+
+export type {
+  AseCertificationCode,
+  BusinessHoursMap,
+  CreatePortalReviewBody,
+  MechanicRatingSummary,
+  ModerateCustomerReviewBody,
+  PublicCustomerReviewDTO,
+  PublicDriverSlot,
+  PublicMechanicProfileDTO,
+  PublicShopDetailDTO,
+  PublicShopDirectoryItemDTO,
+  PublicVinDecodeResponseDTO,
+  PublicVirtualDiagnosisDTO,
+  PublicVirtualDiagnosisPartTier,
+  SafetyTriageLevel,
+  ShopAmenity,
+  ShopReviewBreakdown,
+  SymptomCategoryId,
+  TriageCode,
+  UpsertMechanicProfileBody,
+};
 
 export const API_BASE = (
   process.env.NEXT_PUBLIC_API_URL ?? '/api'
@@ -422,6 +463,8 @@ export interface ShopProfileSettings {
   default_currency?: string;
   bay_labels_jsonb?: string[];
   repair_data_url_template?: string | null;
+  amenities_jsonb?: ShopAmenity[];
+  business_hours_jsonb?: BusinessHoursMap;
 }
 
 export interface TaxProfileSettings {
@@ -599,6 +642,8 @@ export interface UpdateShopSettingsInput {
     default_currency: string;
     bay_labels_jsonb: string[];
     repair_data_url_template: string | null;
+    amenities_jsonb: ShopAmenity[];
+    business_hours_jsonb: BusinessHoursMap;
   }>;
   tax_profile?: Partial<{
     name: string;
@@ -973,6 +1018,10 @@ export interface AppointmentRecord {
   vehicle_label?: string;
   advisor_name?: string | null;
   tech_name?: string | null;
+  preferred_tech_user_id?: string | null;
+  preferred_tech_name?: string | null;
+  safety_triage_level?: SafetyTriageLevel | null;
+  virtual_diagnosis_jsonb?: PublicVirtualDiagnosisDTO | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -1036,6 +1085,8 @@ export interface PublicBookingSlot {
   label: string;
   day_label: string;
   available_bays: number;
+  available?: boolean;
+  available_tech_user_ids?: string[];
 }
 
 export interface PublicBookingShopResponse {
@@ -1048,7 +1099,10 @@ export interface PublicBookingShopResponse {
     warranty_terms_text: string | null;
     public_slug: string;
     logo_url?: string | null;
+    amenities?: ShopAmenity[];
+    business_hours?: Record<string, string | null>;
   };
+  mechanics?: PublicMechanicProfileDTO[];
   slots: PublicBookingSlot[];
 }
 
@@ -1089,6 +1143,63 @@ export interface PublicBookingRequestInput {
   is_waiter?: boolean;
   concern_summary: string;
   notes?: string | null;
+  preferred_tech_user_id?: string | null;
+  virtual_diagnosis_jsonb?: PublicVirtualDiagnosisDTO | null;
+}
+
+export interface PublicDriverDiagnosisInput {
+  shop_slug?: string | null;
+  symptom_id: string;
+  followup_answers?: Record<string, boolean>;
+  dtc_code?: string | null;
+  vin?: string | null;
+  year?: number | null;
+  make?: string | null;
+  model?: string | null;
+  trim?: string | null;
+}
+
+export interface PortalReviewEligibilityResponse {
+  eligible: boolean;
+  reason?: 'RO_NOT_COMPLETED' | 'ALREADY_REVIEWED';
+  ro_number: number;
+  lane_status: RoLaneStatus;
+  tech_user_id: string | null;
+  tech_display_name: string | null;
+  vehicle_summary: string;
+  existing_review: PublicCustomerReviewDTO | null;
+  can_review?: boolean;
+}
+
+export interface ShopMechanicProfileRow {
+  user_id: string;
+  full_name: string;
+  role_code: RoleCode;
+  is_active: boolean;
+  profile: {
+    id?: string;
+    display_name: string;
+    title: string;
+    bio: string | null;
+    years_experience: number;
+    ase_certifications: AseCertificationCode[];
+    specialties: string[];
+    avatar_color: string;
+    is_public: boolean;
+    accepting_requests: boolean;
+  } | null;
+  rating_summary: MechanicRatingSummary;
+}
+
+export interface ShopReviewsResponse {
+  breakdown: ShopReviewBreakdown;
+  reviews: Array<
+    PublicCustomerReviewDTO & {
+      ro_id?: string;
+      ro_number?: number;
+      is_published: boolean;
+    }
+  >;
 }
 
 export interface PublicBookingRequestResponse {
@@ -1925,6 +2036,15 @@ export const portalApi = {
         idempotencyKey,
       },
     ),
+  getReviewEligibility: (token: string) =>
+    apiFetch<PortalReviewEligibilityResponse>(
+      `/v1/portal/${encodeURIComponent(token)}/review-eligibility`,
+    ),
+  submitReview: (token: string, input: CreatePortalReviewBody) =>
+    apiFetch<{ review: PublicCustomerReviewDTO }>(
+      `/v1/portal/${encodeURIComponent(token)}/review`,
+      { method: 'POST', body: input },
+    ),
 };
 
 export const invoiceApi = {
@@ -2035,6 +2155,19 @@ export const settingsApi = {
     apiFetch<{ ok: boolean }>(`/v1/canned-jobs/${encodeURIComponent(id)}`, {
       method: 'DELETE',
     }),
+  listMechanics: () =>
+    apiFetch<{ mechanics: ShopMechanicProfileRow[] }>('/v1/shop/mechanics'),
+  upsertMechanic: (userId: string, input: UpsertMechanicProfileBody) =>
+    apiFetch<{ mechanic: ShopMechanicProfileRow }>(
+      `/v1/shop/mechanics/${encodeURIComponent(userId)}`,
+      { method: 'PATCH', body: input },
+    ),
+  listReviews: () => apiFetch<ShopReviewsResponse>('/v1/shop/reviews'),
+  moderateReview: (reviewId: string, input: ModerateCustomerReviewBody) =>
+    apiFetch<{ review: ShopReviewsResponse['reviews'][number] }>(
+      `/v1/shop/reviews/${encodeURIComponent(reviewId)}`,
+      { method: 'PATCH', body: input },
+    ),
 };
 
 export const importApi = {
@@ -2954,6 +3087,44 @@ export const vehicleSpecsApi = {
     }),
 };
 
+export const driversApi = {
+  listShops: (params?: {
+    lat?: number;
+    lng?: number;
+    radius_miles?: number;
+    q?: string;
+    amenity?: ShopAmenity;
+    limit?: number;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.lat !== undefined) qs.set('lat', String(params.lat));
+    if (params?.lng !== undefined) qs.set('lng', String(params.lng));
+    if (params?.radius_miles !== undefined)
+      qs.set('radius_miles', String(params.radius_miles));
+    if (params?.q) qs.set('q', params.q);
+    if (params?.amenity) qs.set('amenity', params.amenity);
+    if (params?.limit !== undefined) qs.set('limit', String(params.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return apiFetch<{ shops: PublicShopDirectoryItemDTO[] }>(
+      `/v1/public/drivers/shops${suffix}`,
+    );
+  },
+  getShop: (slug: string) =>
+    apiFetch<PublicShopDetailDTO>(
+      `/v1/public/drivers/shops/${encodeURIComponent(slug)}`,
+    ),
+  diagnose: (input: PublicDriverDiagnosisInput) =>
+    apiFetch<PublicVirtualDiagnosisDTO>('/v1/public/drivers/diagnose', {
+      method: 'POST',
+      body: input,
+    }),
+  decodeVin: (vin: string) =>
+    apiFetch<PublicVinDecodeResponseDTO>('/v1/public/drivers/decode-vin', {
+      method: 'POST',
+      body: { vin },
+    }),
+};
+
 export const bootstrapStatus = setupApi.bootstrapStatus;
 export const bootstrapShop = setupApi.bootstrapShop;
 export const createShop = setupApi.createShop;
@@ -2996,4 +3167,5 @@ export const apiClient = {
   jobIntel: jobIntelApi,
   setup: setupApi,
   vehicleSpecs: vehicleSpecsApi,
+  drivers: driversApi,
 };

@@ -8,20 +8,26 @@ import {
   ExternalDeepLinkLauncher,
   NhtsaVehicleProvider,
   PortalApprovalDTOSchema,
+  PublicVirtualDiagnosisDTOSchema,
   ShopComplianceProfileSchema,
   SparseInspectionItemPatchSchema,
   TeardownMetaSchema,
   TenantSecretCryptoError,
   buildApprovalCopyPayload,
   buildSmsShareUri,
+  buildVirtualDiagnosisDisclaimer,
+  classifyDriverDtc,
   classifySaeJ2012Dtc,
   decryptTenantSecret,
   encryptTenantSecret,
+  evaluateVirtualSymptomTriage,
+  findDriverSymptomRule,
   mergeSparseInspectionItem,
   normalizeVin,
   parseEncryptionKeyringFromEnv,
   rotateTenantSecret,
   toPortalApprovalDTO,
+  toPublicVirtualDiagnosisDTO,
   validateVinCheckDigit,
 } from '../src/index.js';
 
@@ -556,6 +562,137 @@ describe('@openmechanic/contracts', () => {
         comeback_flag: false,
       });
       expect(review.rating).toBe(5);
+    });
+  });
+
+  describe('V1.9 Virtual Triage, CA BAR Disclaimer & PublicVirtualDiagnosisDTO Firewall', () => {
+    it('escalates to DO_NOT_DRIVE on follow-up or NHTSA parkIt/parkOutside recall and enforces CA BAR disclaimer', () => {
+      const rule = findDriverSymptomRule('brakes-squealing')!;
+      expect(rule.base_safety_level).toBe('SERVICE_SOON');
+
+      const escalatedFollowup = evaluateVirtualSymptomTriage({
+        rule,
+        followupAnswers: { pedal_soft: true },
+        dtcCode: 'P0420',
+      });
+      expect(escalatedFollowup.safety_level).toBe('DO_NOT_DRIVE');
+      expect(escalatedFollowup.dtc_classification?.code).toBe('P0420');
+
+      const escalatedRecall = evaluateVirtualSymptomTriage({
+        rule,
+        nhtsaRecalls: [{ parkOutside: true }],
+      });
+      expect(escalatedRecall.safety_level).toBe('DO_NOT_DRIVE');
+      expect(escalatedRecall.escalated_by_recall).toBe(true);
+
+      const oemDtc = classifyDriverDtc('P1450');
+      expect(oemDtc?.is_generic).toBe(false);
+      expect(oemDtc?.consumer_summary).toContain('hands-on shop scan verification');
+
+      const disclaimer = buildVirtualDiagnosisDisclaimer('CA_BAR');
+      expect(disclaimer.binding).toBe(false);
+      expect(disclaimer.text).toContain('16 CCR § 3353');
+      expect(disclaimer.text).toContain('9884.9');
+    });
+
+    it('validates PublicVirtualDiagnosisDTO and blocks forbidden wholesale or PII keys', () => {
+      const rule = findDriverSymptomRule('brakes-squealing')!;
+      const disclaimer = buildVirtualDiagnosisDisclaimer('CA_BAR');
+      const base = {
+        diagnosis_id: RO_ID,
+        shop_slug: 'bayshore-garage',
+        symptom_id: rule.id,
+        symptom_label: rule.label,
+        category: rule.category,
+        safety_level: 'SERVICE_SOON',
+        safety_headline: rule.safety_headline,
+        safety_guidance: rule.safety_guidance,
+        followup_answers: { pedal_soft: false },
+        vehicle: {
+          year: 2019,
+          make: 'Honda',
+          model: 'Accord',
+          trim: 'EX-L',
+          engine: '1.5L Turbo I4',
+          vin_provided: true,
+        },
+        dtc_classification: null,
+        nhtsa_recalls: [],
+        possible_systems: [...rule.possible_systems],
+        recommended_inspection: rule.recommended_inspection,
+        part_tiers: [
+          {
+            option_tier: 'GOOD',
+            brand_tier: 'ECONOMY',
+            label: 'Economy Service Kit',
+            part_condition_label: 'Aftermarket Economy',
+            warranty_label: '12 mo / 12,000 mi',
+            labor_hours_min: 1.2,
+            labor_hours_max: 1.8,
+            parts_min_cents: 9400,
+            parts_max_cents: 22400,
+            labor_min_cents: 22200,
+            labor_max_cents: 33300,
+            tax_min_cents: 870,
+            tax_max_cents: 2072,
+            total_min_cents: 32470,
+            total_max_cents: 57772,
+          },
+          {
+            option_tier: 'BETTER',
+            brand_tier: 'OE_EQUIVALENT',
+            label: 'OE-Equivalent Kit',
+            part_condition_label: 'OE-Equivalent Ceramic',
+            warranty_label: '24 mo / 24,000 mi',
+            labor_hours_min: 1.2,
+            labor_hours_max: 1.8,
+            parts_min_cents: 12000,
+            parts_max_cents: 28700,
+            labor_min_cents: 22200,
+            labor_max_cents: 33300,
+            tax_min_cents: 1110,
+            tax_max_cents: 2655,
+            total_min_cents: 35310,
+            total_max_cents: 64655,
+          },
+          {
+            option_tier: 'BEST',
+            brand_tier: 'OEM',
+            label: 'Genuine OEM Kit',
+            part_condition_label: 'Factory OEM Parts',
+            warranty_label: '24 mo / 24,000 mi',
+            labor_hours_min: 1.2,
+            labor_hours_max: 1.8,
+            parts_min_cents: 16200,
+            parts_max_cents: 38700,
+            labor_min_cents: 22200,
+            labor_max_cents: 33300,
+            tax_min_cents: 1499,
+            tax_max_cents: 3580,
+            total_min_cents: 39899,
+            total_max_cents: 75580,
+          },
+        ],
+        legal_disclaimer: disclaimer,
+        generated_at: '2026-11-27T18:00:00Z',
+      };
+
+      const parsed = toPublicVirtualDiagnosisDTO(base);
+      expect(PublicVirtualDiagnosisDTOSchema.parse(parsed).part_tiers).toHaveLength(3);
+
+      expect(() =>
+        toPublicVirtualDiagnosisDTO({
+          ...base,
+          part_tiers: [{ ...base.part_tiers[0]!, unit_cost_cents: 4500 }],
+        }),
+      ).toThrow(/unit_cost_cents/);
+
+      expect(() =>
+        toPublicVirtualDiagnosisDTO({
+          ...base,
+          phone_e164: '+14155550199',
+        }),
+      ).toThrow(/phone_e164/);
     });
   });
 });

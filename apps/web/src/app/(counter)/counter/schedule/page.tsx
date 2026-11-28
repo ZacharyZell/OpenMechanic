@@ -566,6 +566,25 @@ export default function ScheduleAndCommsPage() {
                           WAITER
                         </Badge>
                       )}
+                      {req.preferred_tech_name && (
+                        <Badge variant="accent" size="sm">
+                          Tech Req: {req.preferred_tech_name}
+                        </Badge>
+                      )}
+                      {req.safety_triage_level && (
+                        <Badge
+                          variant={
+                            req.safety_triage_level === 'DO_NOT_DRIVE'
+                              ? 'urgent'
+                              : req.safety_triage_level === 'SERVICE_SOON'
+                                ? 'monitor'
+                                : 'pass'
+                          }
+                          size="sm"
+                        >
+                          {req.safety_triage_level}
+                        </Badge>
+                      )}
                       <span className="tabular-nums text-xs font-bold text-[var(--text-primary)]">
                         {new Date(req.scheduled_start).toLocaleString([], {
                           month: 'short',
@@ -805,6 +824,25 @@ export default function ScheduleAndCommsPage() {
                       {appt.is_waiter && (
                         <Badge variant="monitor" solid size="sm">
                           WAITER
+                        </Badge>
+                      )}
+                      {appt.preferred_tech_name && (
+                        <Badge variant="accent" size="sm">
+                          Tech Req: {appt.preferred_tech_name}
+                        </Badge>
+                      )}
+                      {appt.safety_triage_level && (
+                        <Badge
+                          variant={
+                            appt.safety_triage_level === 'DO_NOT_DRIVE'
+                              ? 'urgent'
+                              : appt.safety_triage_level === 'SERVICE_SOON'
+                                ? 'monitor'
+                                : 'pass'
+                          }
+                          size="sm"
+                        >
+                          {appt.safety_triage_level}
                         </Badge>
                       )}
                       <span className="tabular-nums text-xs font-bold text-[var(--text-primary)] flex items-center gap-1">

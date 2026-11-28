@@ -3,6 +3,8 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import {
   AuthorizedTeardownMetaSchema,
+  CreatePortalReviewBodySchema,
+  PublicCustomerReviewDTOSchema,
   toPortalApprovalDTO,
 } from '@openmechanic/contracts';
 import {
@@ -53,6 +55,20 @@ async function resolvePortalToken(ctx: AppContext, rawToken: string) {
   const resolved = res.rows[0];
   if (!resolved) {
     throw new ApiError(404, 'PORTAL_TOKEN_INVALID', 'Approval link is invalid, expired, or revoked');
+  }
+  return { ...resolved, tokenHash };
+}
+
+async function resolveReviewToken(ctx: AppContext, rawToken: string) {
+  const tokenHash = createHash('sha256').update(rawToken).digest();
+  const res = await ctx.portalPool.query<{
+    shop_id: string;
+    ro_id: string;
+    ro_revision_id: string;
+  }>('SELECT shop_id, ro_id, ro_revision_id FROM public.resolve_driver_review_token($1)', [tokenHash]);
+  const resolved = res.rows[0];
+  if (!resolved) {
+    throw new ApiError(404, 'PORTAL_TOKEN_INVALID', 'Review link is invalid, expired, or revoked');
   }
   return { ...resolved, tokenHash };
 }
@@ -662,5 +678,260 @@ export function registerPortalRoutes(app: FastifyInstance, ctx: AppContext): voi
     });
 
     return reply.send({ ...out.payload, idempotent_replay: out.replayed });
+  });
+
+  app.get('/v1/portal/:token/review-eligibility', async (request, reply) => {
+    const { token } = request.params as { token: string };
+    const resolved = await resolveReviewToken(ctx, token);
+
+    const payload = await runTenantTx(ctx, resolved.shop_id, 'portal_guest', async (client) => {
+      const roRes = await client.query<{
+        id: string;
+        ro_number: number;
+        lane_status: string;
+        lead_tech_user_id: string | null;
+        year: number | null;
+        make: string | null;
+        model: string | null;
+        tech_display_name: string | null;
+      }>(
+        `SELECT ro.id, ro.ro_number, ro.lane_status, ro.lead_tech_user_id,
+                v.year, v.make, v.model, mp.display_name AS tech_display_name
+         FROM repair_orders ro
+         JOIN vehicles v ON v.id = ro.vehicle_id
+         LEFT JOIN mechanic_profiles mp
+           ON mp.shop_id = ro.shop_id AND mp.user_id = ro.lead_tech_user_id AND mp.is_public = true
+         WHERE ro.id = $1`,
+        [resolved.ro_id],
+      );
+      const ro = roRes.rows[0];
+      if (!ro) {
+        throw new ApiError(404, 'PORTAL_DATA_NOT_FOUND', 'Repair order not found');
+      }
+
+      const revRes = await client.query<{
+        id: string;
+        tech_user_id: string | null;
+        tech_display_name: string | null;
+        overall_rating: number;
+        communication_rating: number;
+        transparency_rating: number;
+        workmanship_rating: number;
+        timeliness_rating: number;
+        reviewer_display_name: string;
+        vehicle_summary: string;
+        service_summary: string | null;
+        comment: string | null;
+        shop_response_text: string | null;
+        shop_responded_at: string | null;
+        created_at: string;
+      }>(
+        `SELECT cr.*, mp.display_name AS tech_display_name
+         FROM customer_reviews cr
+         LEFT JOIN mechanic_profiles mp
+           ON mp.shop_id = cr.shop_id AND mp.user_id = cr.tech_user_id
+         WHERE cr.ro_id = $1
+         LIMIT 1`,
+        [ro.id],
+      );
+      const existingRow = revRes.rows[0] ?? null;
+      const isCompleted = ['READY_PICKUP', 'INVOICED', 'CLOSED'].includes(ro.lane_status);
+      const existingReview = existingRow
+        ? PublicCustomerReviewDTOSchema.parse({
+            id: existingRow.id,
+            tech_user_id: existingRow.tech_user_id,
+            tech_display_name: existingRow.tech_display_name,
+            overall_rating: Number(existingRow.overall_rating),
+            communication_rating: Number(existingRow.communication_rating),
+            transparency_rating: Number(existingRow.transparency_rating),
+            workmanship_rating: Number(existingRow.workmanship_rating),
+            timeliness_rating: Number(existingRow.timeliness_rating),
+            reviewer_display_name: existingRow.reviewer_display_name,
+            vehicle_summary: existingRow.vehicle_summary,
+            service_summary: existingRow.service_summary,
+            comment: existingRow.comment,
+            shop_response_text: existingRow.shop_response_text,
+            shop_responded_at: existingRow.shop_responded_at
+              ? new Date(existingRow.shop_responded_at).toISOString()
+              : null,
+            is_verified_ro: true,
+            created_at: new Date(existingRow.created_at).toISOString(),
+          })
+        : null;
+
+      return {
+        eligible: isCompleted && !existingReview,
+        can_review: isCompleted && !existingReview,
+        reason: existingReview
+          ? ('ALREADY_REVIEWED' as const)
+          : !isCompleted
+            ? ('RO_NOT_COMPLETED' as const)
+            : null,
+        ro_number: ro.ro_number,
+        lane_status: ro.lane_status,
+        tech_user_id: ro.lead_tech_user_id,
+        tech_display_name: ro.tech_display_name,
+        vehicle_summary: [ro.year, ro.make, ro.model].filter(Boolean).join(' ') || 'Vehicle',
+        existing_review: existingReview,
+      };
+    });
+
+    return reply.send(payload);
+  });
+
+  app.post('/v1/portal/:token/review', async (request, reply) => {
+    const { token } = request.params as { token: string };
+    const body = CreatePortalReviewBodySchema.parse(request.body ?? {});
+    const resolved = await resolveReviewToken(ctx, token);
+
+    const review = await runTenantTx(ctx, resolved.shop_id, 'portal_guest', async (client) => {
+      const roRes = await client.query<{
+        id: string;
+        ro_number: number;
+        lane_status: string;
+        customer_id: string;
+        vehicle_id: string;
+        lead_tech_user_id: string | null;
+      }>(
+        `SELECT id, ro_number, lane_status, customer_id, vehicle_id, lead_tech_user_id
+         FROM repair_orders
+         WHERE id = $1
+         FOR UPDATE`,
+        [resolved.ro_id],
+      );
+      const ro = roRes.rows[0];
+      if (!ro) {
+        throw new ApiError(404, 'PORTAL_DATA_NOT_FOUND', 'Repair order not found');
+      }
+      if (!['READY_PICKUP', 'INVOICED', 'CLOSED'].includes(ro.lane_status)) {
+        throw new ApiError(
+          422,
+          'RO_NOT_COMPLETED',
+          'Reviews can only be submitted once service is ready for pickup or invoiced',
+        );
+      }
+
+      const existingCheck = await client.query<{ id: string }>(
+        'SELECT id FROM customer_reviews WHERE ro_id = $1 LIMIT 1',
+        [ro.id],
+      );
+      if (existingCheck.rows[0]) {
+        throw new ApiError(
+          409,
+          'REVIEW_ALREADY_EXISTS',
+          'A verified review has already been submitted for this repair order',
+        );
+      }
+
+      const custRes = await client.query<{
+        first_name: string | null;
+        last_name: string | null;
+        company_name: string | null;
+      }>('SELECT first_name, last_name, company_name FROM customers WHERE id = $1', [
+        ro.customer_id,
+      ]);
+      const cust = custRes.rows[0];
+      const firstName = cust?.first_name?.trim() || '';
+      const lastInitial = cust?.last_name?.trim()?.slice(0, 1) || '';
+      const reviewerDisplayName =
+        cust?.company_name?.trim() ||
+        (firstName ? (lastInitial ? `${firstName} ${lastInitial}.` : firstName) : 'Verified Driver');
+
+      const vehRes = await client.query<{
+        year: number | null;
+        make: string | null;
+        model: string | null;
+      }>('SELECT year, make, model FROM vehicles WHERE id = $1', [ro.vehicle_id]);
+      const veh = vehRes.rows[0];
+      const vehicleSummary =
+        [veh?.year, veh?.make, veh?.model].filter(Boolean).join(' ') || 'Vehicle';
+
+      let insertedRow: Record<string, unknown>;
+      try {
+        const ins = await client.query(
+          `INSERT INTO customer_reviews (
+             shop_id, ro_id, tech_user_id,
+             overall_rating, communication_rating, transparency_rating,
+             workmanship_rating, timeliness_rating,
+             reviewer_display_name, vehicle_summary, service_summary, comment,
+             is_verified_ro, is_published
+           ) VALUES (
+             $1, $2, $3,
+             $4, $5, $6,
+             $7, $8,
+             $9, $10, $11, $12,
+             true, true
+           )
+           RETURNING *`,
+          [
+            resolved.shop_id,
+            ro.id,
+            ro.lead_tech_user_id,
+            body.overall_rating,
+            body.communication_rating,
+            body.transparency_rating,
+            body.workmanship_rating,
+            body.timeliness_rating,
+            reviewerDisplayName,
+            vehicleSummary,
+            body.service_summary ?? null,
+            body.comment ?? null,
+          ],
+        );
+        insertedRow = ins.rows[0]!;
+      } catch (err) {
+        if ((err as { code?: string })?.code === '23505') {
+          throw new ApiError(
+            409,
+            'REVIEW_ALREADY_EXISTS',
+            'A verified review has already been submitted for this repair order',
+          );
+        }
+        throw err;
+      }
+
+      const techRes = ro.lead_tech_user_id
+        ? await client.query<{ display_name: string }>(
+            'SELECT display_name FROM mechanic_profiles WHERE user_id = $1 AND is_public = true LIMIT 1',
+            [ro.lead_tech_user_id],
+          )
+        : null;
+
+      await appendAuditLog(client, {
+        shopId: resolved.shop_id,
+        actorUserId: null,
+        actorRole: 'CUSTOMER_PORTAL',
+        entityType: 'customer_review',
+        entityId: insertedRow.id as string,
+        action: 'CREATE_CUSTOMER_REVIEW',
+        after: {
+          ro_id: ro.id,
+          ro_number: ro.ro_number,
+          overall_rating: body.overall_rating,
+        },
+        ipAddress: request.ip,
+      });
+
+      return PublicCustomerReviewDTOSchema.parse({
+        id: insertedRow.id,
+        tech_user_id: insertedRow.tech_user_id ?? null,
+        tech_display_name: techRes?.rows[0]?.display_name ?? null,
+        overall_rating: Number(insertedRow.overall_rating),
+        communication_rating: Number(insertedRow.communication_rating),
+        transparency_rating: Number(insertedRow.transparency_rating),
+        workmanship_rating: Number(insertedRow.workmanship_rating),
+        timeliness_rating: Number(insertedRow.timeliness_rating),
+        reviewer_display_name: insertedRow.reviewer_display_name,
+        vehicle_summary: insertedRow.vehicle_summary,
+        service_summary: insertedRow.service_summary ?? null,
+        comment: insertedRow.comment ?? null,
+        shop_response_text: null,
+        shop_responded_at: null,
+        is_verified_ro: true,
+        created_at: new Date(insertedRow.created_at as string).toISOString(),
+      });
+    });
+
+    return reply.code(201).send({ review });
   });
 }

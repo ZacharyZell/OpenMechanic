@@ -5,12 +5,16 @@ import type { FastifyInstance } from 'fastify';
 import type { Pool } from 'pg';
 import { z } from 'zod';
 import {
+  BusinessHoursMapSchema,
   ComplianceProfileSchema,
   LaborMatrixModeSchema,
   LineTypeSchema,
+  ModerateCustomerReviewBodySchema,
   PartsMatrixModeSchema,
+  ShopAmenitySchema,
   StateRegLabelSchema,
   TaxCalculationModeSchema,
+  UpsertMechanicProfileBodySchema,
 } from '@openmechanic/contracts';
 import { appendAuditLog, ApiError, requireAuth, requireRoles } from '../auth.js';
 import { runTenantTx, type AppContext } from '../db.js';
@@ -110,6 +114,8 @@ const UpdateSettingsBodySchema = z.object({
       default_currency: z.string().trim().min(3).max(8).toUpperCase().optional(),
       bay_labels_jsonb: z.array(z.string().trim().min(1).max(40)).min(1).max(32).optional(),
       repair_data_url_template: z.string().trim().max(500).nullable().optional(),
+      amenities_jsonb: z.array(ShopAmenitySchema).optional(),
+      business_hours_jsonb: BusinessHoursMapSchema.optional(),
     })
     .optional(),
   tax_profile: z
@@ -187,6 +193,7 @@ async function loadSettingsSnapshot(
             state_reg_label, state_reg_number, epa_number, warranty_terms_text,
             shop_supplies_disclosure_text, timezone, public_slug, online_booking_enabled,
             default_currency, bay_labels_jsonb, repair_data_url_template,
+            amenities_jsonb, business_hours_jsonb,
             next_ro_number, next_invoice_number,
             ro_number_offset, invoice_number_offset, logo_storage_key, logo_mime_type,
             logo_updated_at, created_at
@@ -659,8 +666,10 @@ export function registerSettingsRoutes(app: FastifyInstance, ctx: AppContext): v
                invoice_number_offset = COALESCE($20, invoice_number_offset),
                default_currency = COALESCE($21, default_currency),
                bay_labels_jsonb = CASE WHEN $22::boolean THEN $23::jsonb ELSE bay_labels_jsonb END,
-               repair_data_url_template = CASE WHEN $24::boolean THEN $25 ELSE repair_data_url_template END
-           WHERE id = $26`,
+               repair_data_url_template = CASE WHEN $24::boolean THEN $25 ELSE repair_data_url_template END,
+               amenities_jsonb = CASE WHEN $26::boolean THEN $27::jsonb ELSE amenities_jsonb END,
+               business_hours_jsonb = CASE WHEN $28::boolean THEN $29::jsonb ELSE business_hours_jsonb END
+           WHERE id = $30`,
           [
             s.name ?? null,
             s.phone !== undefined,
@@ -687,6 +696,10 @@ export function registerSettingsRoutes(app: FastifyInstance, ctx: AppContext): v
             s.bay_labels_jsonb ? JSON.stringify(s.bay_labels_jsonb) : null,
             s.repair_data_url_template !== undefined,
             s.repair_data_url_template ?? null,
+            s.amenities_jsonb !== undefined,
+            s.amenities_jsonb ? JSON.stringify(s.amenities_jsonb) : null,
+            s.business_hours_jsonb !== undefined,
+            s.business_hours_jsonb ? JSON.stringify(s.business_hours_jsonb) : null,
             session.shopId,
           ],
         );
@@ -1033,6 +1046,371 @@ export function registerSettingsRoutes(app: FastifyInstance, ctx: AppContext): v
     });
 
     return reply.send({ canned_job: cannedJob });
+  });
+
+  app.get('/v1/shop/mechanics', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+
+    const mechanics = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const res = await client.query<{
+        user_id: string;
+        email: string;
+        full_name: string;
+        role_code: string;
+        is_active: boolean;
+        profile_id: string | null;
+        display_name: string | null;
+        title: string | null;
+        bio: string | null;
+        years_experience: number | null;
+        ase_certifications: unknown;
+        specialties: unknown;
+        avatar_color: string | null;
+        is_public: boolean | null;
+        accepting_requests: boolean | null;
+        review_count: string;
+        avg_overall: string | null;
+        avg_communication: string | null;
+        avg_transparency: string | null;
+        avg_workmanship: string | null;
+        avg_timeliness: string | null;
+      }>(
+        `SELECT u.id AS user_id, u.email, u.full_name, r.code AS role_code, u.is_active,
+                mp.id AS profile_id, mp.display_name, mp.title, mp.bio,
+                mp.years_experience, mp.ase_certifications, mp.specialties,
+                mp.avatar_color, mp.is_public, mp.accepting_requests,
+                COALESCE(rev.cnt, 0) AS review_count,
+                rev.avg_overall, rev.avg_communication, rev.avg_transparency,
+                rev.avg_workmanship, rev.avg_timeliness
+         FROM user_shop_roles usr
+         JOIN users u ON u.id = usr.user_id
+         JOIN roles r ON r.id = usr.role_id
+         LEFT JOIN mechanic_profiles mp ON mp.shop_id = usr.shop_id AND mp.user_id = u.id
+         LEFT JOIN (
+           SELECT tech_user_id, count(*) AS cnt,
+                  ROUND(AVG(overall_rating)::numeric, 2) AS avg_overall,
+                  ROUND(AVG(communication_rating)::numeric, 2) AS avg_communication,
+                  ROUND(AVG(transparency_rating)::numeric, 2) AS avg_transparency,
+                  ROUND(AVG(workmanship_rating)::numeric, 2) AS avg_workmanship,
+                  ROUND(AVG(timeliness_rating)::numeric, 2) AS avg_timeliness
+           FROM customer_reviews
+           WHERE is_published = true AND is_verified_ro = true AND tech_user_id IS NOT NULL
+           GROUP BY tech_user_id
+         ) rev ON rev.tech_user_id = u.id
+         WHERE usr.shop_id = $1 AND u.is_active = true
+         ORDER BY (mp.id IS NOT NULL) DESC, u.full_name ASC`,
+        [session.shopId],
+      );
+      return res.rows.map((m) => {
+        const yearsExp = m.years_experience !== null ? Number(m.years_experience) : 1;
+        const aseCerts = Array.isArray(m.ase_certifications) ? m.ase_certifications : [];
+        const specialties = Array.isArray(m.specialties) ? m.specialties : [];
+        const avatarColor = m.avatar_color ?? '#1D4ED8';
+        const isPublic = Boolean(m.is_public ?? false);
+        const acceptingRequests = Boolean(m.accepting_requests ?? false);
+
+        return {
+          user_id: m.user_id,
+          email: m.email,
+          full_name: m.full_name,
+          role_code: m.role_code,
+          is_active: m.is_active,
+          profile: m.profile_id
+            ? {
+                id: m.profile_id,
+                display_name: m.display_name ?? m.full_name,
+                title: m.title ?? 'Certified Automotive Technician',
+                bio: m.bio,
+                years_experience: yearsExp,
+                ase_certifications: aseCerts,
+                specialties,
+                avatar_color: avatarColor,
+                is_public: isPublic,
+                accepting_requests: acceptingRequests,
+              }
+            : null,
+          rating_summary: {
+            avg_overall: m.avg_overall !== null ? Number(m.avg_overall) : null,
+            avg_communication: m.avg_communication !== null ? Number(m.avg_communication) : null,
+            avg_transparency: m.avg_transparency !== null ? Number(m.avg_transparency) : null,
+            avg_workmanship: m.avg_workmanship !== null ? Number(m.avg_workmanship) : null,
+            avg_timeliness: m.avg_timeliness !== null ? Number(m.avg_timeliness) : null,
+            review_count: Number(m.review_count ?? '0'),
+          },
+          display_name: m.display_name,
+          title: m.title,
+          bio: m.bio,
+          years_experience: yearsExp,
+          ase_certifications: aseCerts,
+          specialties,
+          avatar_color: avatarColor,
+          is_public: isPublic,
+          accepting_requests: acceptingRequests,
+          review_count: Number(m.review_count ?? '0'),
+          avg_overall: m.avg_overall !== null ? Number(m.avg_overall) : null,
+        };
+      });
+    });
+
+    return reply.send({ mechanics });
+  });
+
+  app.patch('/v1/shop/mechanics/:userId', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+    requireRoles(session, ['OWNER', 'MANAGER']);
+    const { userId } = request.params as { userId: string };
+    const body = UpsertMechanicProfileBodySchema.parse(request.body ?? {});
+
+    const mechanic = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const memberRes = await client.query<{
+        user_id: string;
+        full_name: string;
+        role_code: string;
+        is_active: boolean;
+      }>(
+        `SELECT usr.user_id, u.full_name, r.code AS role_code, u.is_active
+         FROM user_shop_roles usr
+         JOIN users u ON u.id = usr.user_id
+         JOIN roles r ON r.id = usr.role_id
+         WHERE usr.shop_id = $1 AND usr.user_id = $2 AND u.is_active = true
+         LIMIT 1`,
+        [session.shopId, userId],
+      );
+      const member = memberRes.rows[0];
+      if (!member) {
+        throw new ApiError(404, 'TEAM_MEMBER_NOT_FOUND', 'Team member not found in active shop');
+      }
+
+      const upsertRes = await client.query(
+        `INSERT INTO mechanic_profiles (
+           shop_id, user_id, display_name, title, bio, years_experience,
+           ase_certifications, specialties, avatar_color, is_public, accepting_requests
+         ) VALUES (
+           $1, $2, $3, $4, $5, $6,
+           $7::jsonb, $8::jsonb, $9, $10, $11
+         )
+         ON CONFLICT (shop_id, user_id) DO UPDATE SET
+           display_name = EXCLUDED.display_name,
+           title = EXCLUDED.title,
+           bio = EXCLUDED.bio,
+           years_experience = EXCLUDED.years_experience,
+           ase_certifications = EXCLUDED.ase_certifications,
+           specialties = EXCLUDED.specialties,
+           avatar_color = EXCLUDED.avatar_color,
+           is_public = EXCLUDED.is_public,
+           accepting_requests = EXCLUDED.accepting_requests,
+           updated_at = now()
+         RETURNING *`,
+        [
+          session.shopId,
+          userId,
+          body.display_name,
+          body.title,
+          body.bio ?? null,
+          body.years_experience,
+          JSON.stringify(body.ase_certifications),
+          JSON.stringify(body.specialties),
+          body.avatar_color ?? '#1D4ED8',
+          body.is_public,
+          body.accepting_requests,
+        ],
+      );
+      const mp = upsertRes.rows[0]!;
+
+      const aggRes = await client.query<{
+        review_count: string;
+        avg_overall: string | null;
+        avg_communication: string | null;
+        avg_transparency: string | null;
+        avg_workmanship: string | null;
+        avg_timeliness: string | null;
+      }>(
+        `SELECT count(*) AS review_count,
+                ROUND(AVG(overall_rating)::numeric, 2) AS avg_overall,
+                ROUND(AVG(communication_rating)::numeric, 2) AS avg_communication,
+                ROUND(AVG(transparency_rating)::numeric, 2) AS avg_transparency,
+                ROUND(AVG(workmanship_rating)::numeric, 2) AS avg_workmanship,
+                ROUND(AVG(timeliness_rating)::numeric, 2) AS avg_timeliness
+         FROM customer_reviews
+         WHERE is_published = true AND is_verified_ro = true AND tech_user_id = $1`,
+        [userId],
+      );
+      const agg = aggRes.rows[0];
+
+      await appendAuditLog(client, {
+        shopId: session.shopId,
+        actorUserId: session.userId,
+        actorRole: session.roleCode,
+        entityType: 'mechanic_profile',
+        entityId: mp.id as string,
+        action: 'UPSERT_MECHANIC_PROFILE',
+        after: {
+          user_id: userId,
+          display_name: body.display_name,
+          is_public: body.is_public,
+          accepting_requests: body.accepting_requests,
+        },
+        ipAddress: request.ip,
+      });
+
+      const yearsExp = Number(mp.years_experience);
+      return {
+        ...mp,
+        user_id: member.user_id,
+        full_name: member.full_name,
+        role_code: member.role_code,
+        is_active: member.is_active,
+        years_experience: yearsExp,
+        profile: {
+          id: mp.id,
+          display_name: mp.display_name,
+          title: mp.title,
+          bio: mp.bio,
+          years_experience: yearsExp,
+          ase_certifications: Array.isArray(mp.ase_certifications) ? mp.ase_certifications : [],
+          specialties: Array.isArray(mp.specialties) ? mp.specialties : [],
+          avatar_color: mp.avatar_color,
+          is_public: Boolean(mp.is_public),
+          accepting_requests: Boolean(mp.accepting_requests),
+        },
+        rating_summary: {
+          avg_overall: agg?.avg_overall ? Number(agg.avg_overall) : null,
+          avg_communication: agg?.avg_communication ? Number(agg.avg_communication) : null,
+          avg_transparency: agg?.avg_transparency ? Number(agg.avg_transparency) : null,
+          avg_workmanship: agg?.avg_workmanship ? Number(agg.avg_workmanship) : null,
+          avg_timeliness: agg?.avg_timeliness ? Number(agg.avg_timeliness) : null,
+          review_count: Number(agg?.review_count ?? '0'),
+        },
+      };
+    });
+
+    return reply.send({ mechanic });
+  });
+
+  app.get('/v1/shop/reviews', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+
+    const data = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const revRes = await client.query(
+        `SELECT cr.*, mp.display_name AS tech_display_name, ro.ro_number
+         FROM customer_reviews cr
+         LEFT JOIN mechanic_profiles mp ON mp.shop_id = cr.shop_id AND mp.user_id = cr.tech_user_id
+         LEFT JOIN repair_orders ro ON ro.id = cr.ro_id
+         ORDER BY cr.created_at DESC
+         LIMIT 100`,
+      );
+      const aggRes = await client.query<{
+        total_reviews: string;
+        overall_avg: string | null;
+        comm_avg: string | null;
+        trans_avg: string | null;
+        work_avg: string | null;
+        time_avg: string | null;
+      }>(
+        `SELECT count(*) AS total_reviews,
+                ROUND(AVG(overall_rating)::numeric, 2) AS overall_avg,
+                ROUND(AVG(communication_rating)::numeric, 2) AS comm_avg,
+                ROUND(AVG(transparency_rating)::numeric, 2) AS trans_avg,
+                ROUND(AVG(workmanship_rating)::numeric, 2) AS work_avg,
+                ROUND(AVG(timeliness_rating)::numeric, 2) AS time_avg
+         FROM customer_reviews
+         WHERE is_published = true AND is_verified_ro = true`,
+      );
+      const agg = aggRes.rows[0];
+      return {
+        breakdown: {
+          overall_avg: agg?.overall_avg ? Number(agg.overall_avg) : null,
+          communication_avg: agg?.comm_avg ? Number(agg.comm_avg) : null,
+          transparency_avg: agg?.trans_avg ? Number(agg.trans_avg) : null,
+          workmanship_avg: agg?.work_avg ? Number(agg.work_avg) : null,
+          timeliness_avg: agg?.time_avg ? Number(agg.time_avg) : null,
+          total_reviews: Number(agg?.total_reviews ?? '0'),
+        },
+        reviews: revRes.rows.map((r) => ({
+          ...r,
+          overall_rating: Number(r.overall_rating),
+          communication_rating: Number(r.communication_rating),
+          transparency_rating: Number(r.transparency_rating),
+          workmanship_rating: Number(r.workmanship_rating),
+          timeliness_rating: Number(r.timeliness_rating),
+          shop_responded_at: r.shop_responded_at
+            ? new Date(r.shop_responded_at as string).toISOString()
+            : null,
+          created_at: new Date(r.created_at as string).toISOString(),
+        })),
+      };
+    });
+
+    return reply.send(data);
+  });
+
+  app.patch('/v1/shop/reviews/:id', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+    requireRoles(session, ['OWNER', 'MANAGER']);
+    const { id } = request.params as { id: string };
+    const body = ModerateCustomerReviewBodySchema.parse(request.body ?? {});
+
+    const review = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const existingRes = await client.query(
+        'SELECT * FROM customer_reviews WHERE id = $1 FOR UPDATE',
+        [id],
+      );
+      const existing = existingRes.rows[0];
+      if (!existing) {
+        throw new ApiError(404, 'REVIEW_NOT_FOUND', 'Customer review not found');
+      }
+
+      const updRes = await client.query(
+        `UPDATE customer_reviews
+         SET shop_response_text = CASE WHEN $1::boolean THEN $2 ELSE shop_response_text END,
+             shop_responded_at = CASE WHEN $1::boolean AND $2 IS NOT NULL THEN now()
+                                      WHEN $1::boolean AND $2 IS NULL THEN NULL
+                                      ELSE shop_responded_at END,
+             is_published = COALESCE($3, is_published)
+         WHERE id = $4
+         RETURNING *`,
+        [
+          body.shop_response_text !== undefined,
+          body.shop_response_text ?? null,
+          body.is_published ?? null,
+          id,
+        ],
+      );
+
+      await appendAuditLog(client, {
+        shopId: session.shopId,
+        actorUserId: session.userId,
+        actorRole: session.roleCode,
+        entityType: 'customer_review',
+        entityId: id,
+        action: 'MODERATE_CUSTOMER_REVIEW',
+        before: {
+          shop_response_text: existing.shop_response_text,
+          is_published: existing.is_published,
+        },
+        after: {
+          shop_response_text: updRes.rows[0]!.shop_response_text,
+          is_published: updRes.rows[0]!.is_published,
+        },
+        ipAddress: request.ip,
+      });
+
+      const r = updRes.rows[0]!;
+      return {
+        ...r,
+        overall_rating: Number(r.overall_rating),
+        communication_rating: Number(r.communication_rating),
+        transparency_rating: Number(r.transparency_rating),
+        workmanship_rating: Number(r.workmanship_rating),
+        timeliness_rating: Number(r.timeliness_rating),
+        shop_responded_at: r.shop_responded_at
+          ? new Date(r.shop_responded_at as string).toISOString()
+          : null,
+        created_at: new Date(r.created_at as string).toISOString(),
+      };
+    });
+
+    return reply.send({ review });
   });
 
   app.delete('/v1/canned-jobs/:id', async (request, reply) => {

@@ -18,6 +18,7 @@ import {
   calculatePartLinePricing,
   calculatePoPartsSubtotalCents,
   calculateRoTotalsAndTax,
+  calculateVirtualRepairEstimateRange,
   computePromisedEtaAt,
   evaluatePoSlaStatus,
   expandCoreUnitsForLine,
@@ -493,6 +494,61 @@ describe('@openmechanic/finance property-based invariants (10,000+ cases)', () =
           } else {
             expect(sla.effective).toBe('ON_TIME');
           }
+        },
+      ),
+      { numRuns: 10000 },
+    );
+  });
+
+  it('Property 8 (10,000 runs): V1.9 BigInt virtual repair estimate ranges satisfy 0 <= low <= high, tier ordering, and zero float drift', () => {
+    fc.assert(
+      fc.property(
+        fc.bigInt({ min: 5_000n, max: 35_000n }),
+        fc.bigInt({ min: 10n, max: 500n }),
+        fc.bigInt({ min: 0n, max: 400n }),
+        fc.bigInt({ min: 0n, max: 100_000n }),
+        fc.bigInt({ min: 0n, max: 100_000n }),
+        fc.bigInt({ min: 0n, max: 150_000n }),
+        fc.boolean(),
+        (laborRate, hrsMin, hrsDelta, costMin, costDelta, ratePpm, laborTaxable) => {
+          const res = calculateVirtualRepairEstimateRange({
+            laborRateCents: laborRate,
+            laborHoursMinHundredths: hrsMin,
+            laborHoursMaxHundredths: hrsMin + hrsDelta,
+            basePartsCostMinCents: costMin,
+            basePartsCostMaxCents: costMin + costDelta,
+            partsMatrix: {
+              mode: 'MULTIPLIER',
+              minGpFloorBps: 3000n,
+              tiers: [{ minCostCents: 0n, maxCostCents: null, multiplierBps: 20_000n }],
+            },
+            taxProfile: {
+              ...STATE_TAX_PROFILES.CA,
+              repairLaborTaxable: laborTaxable,
+              diagLaborTaxable: laborTaxable,
+              taxCalculationMode: 'BUCKET_HALF_UP',
+              combinedRatePpm: ratePpm,
+            },
+          });
+
+          for (const tier of res.tiers) {
+            expect(tier.partsLowCents >= 0n).toBe(true);
+            expect(tier.partsLowCents <= tier.partsHighCents).toBe(true);
+            expect(tier.laborLowCents <= tier.laborHighCents).toBe(true);
+            expect(tier.taxLowCents <= tier.taxHighCents).toBe(true);
+            expect(tier.totalLowCents).toBe(
+              tier.partsLowCents + tier.laborLowCents + tier.taxLowCents,
+            );
+            expect(tier.totalHighCents).toBe(
+              tier.partsHighCents + tier.laborHighCents + tier.taxHighCents,
+            );
+            expect(tier.totalLowCents <= tier.totalHighCents).toBe(true);
+          }
+
+          expect(res.tiers[0]!.totalLowCents <= res.tiers[1]!.totalLowCents).toBe(true);
+          expect(res.tiers[1]!.totalLowCents <= res.tiers[2]!.totalLowCents).toBe(true);
+          expect(res.tiers[0]!.totalHighCents <= res.tiers[1]!.totalHighCents).toBe(true);
+          expect(res.tiers[1]!.totalHighCents <= res.tiers[2]!.totalHighCents).toBe(true);
         },
       ),
       { numRuns: 10000 },

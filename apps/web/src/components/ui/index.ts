@@ -13,3 +13,4 @@ export * from './ReportCharts';
 export * from './VehicleStatusBadge';
 export * from './StarRatingBadge';
 export * from './SupplierScorecardPill';
+export * from './DriverAppShell';

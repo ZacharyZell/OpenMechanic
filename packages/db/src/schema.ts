@@ -72,6 +72,16 @@ export const shops = pgTable('shops', {
   defaultCurrency: text('default_currency').notNull().default('USD'),
   bayLabelsJsonb: jsonb('bay_labels_jsonb').notNull().default(['Bay 1', 'Bay 2', 'Bay 3', 'Bay 4']),
   repairDataUrlTemplate: text('repair_data_url_template'),
+  amenitiesJsonb: jsonb('amenities_jsonb').notNull().default([]),
+  businessHoursJsonb: jsonb('business_hours_jsonb').notNull().default({
+    mon: '08:00-17:00',
+    tue: '08:00-17:00',
+    wed: '08:00-17:00',
+    thu: '08:00-17:00',
+    fri: '08:00-17:00',
+    sat: '08:30-14:00',
+    sun: null,
+  }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
@@ -914,6 +924,9 @@ export const appointments = pgTable('appointments', {
   status: text('status').notNull().default('BOOKED'),
   source: text('source').notNull().default('COUNTER'),
   requestRef: text('request_ref'),
+  preferredTechUserId: uuid('preferred_tech_user_id').references(() => users.id),
+  virtualDiagnosisJsonb: jsonb('virtual_diagnosis_jsonb'),
+  safetyTriageLevel: text('safety_triage_level'),
   concernSummary: text('concern_summary'),
   notes: text('notes'),
   version: integer('version').notNull().default(1),
@@ -1191,4 +1204,54 @@ export const vehicleServiceSpecs = pgTable('vehicle_service_specs', {
   notes: text('notes'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+// ============================================================================
+// 17. Customer Companion App: Mechanic Profiles & Verified Reviews (V1.9)
+// ============================================================================
+
+export const mechanicProfiles = pgTable('mechanic_profiles', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id),
+  userId: uuid('user_id')
+    .notNull()
+    .references(() => users.id),
+  displayName: text('display_name').notNull(),
+  title: text('title').notNull().default('Certified Automotive Technician'),
+  bio: text('bio'),
+  yearsExperience: smallint('years_experience').notNull().default(1),
+  aseCertifications: jsonb('ase_certifications').notNull().default([]),
+  specialties: jsonb('specialties').notNull().default([]),
+  avatarColor: text('avatar_color').notNull().default('#1D4ED8'),
+  isPublic: boolean('is_public').notNull().default(true),
+  acceptingRequests: boolean('accepting_requests').notNull().default(true),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const customerReviews = pgTable('customer_reviews', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id),
+  roId: uuid('ro_id')
+    .notNull()
+    .references(() => repairOrders.id),
+  techUserId: uuid('tech_user_id').references(() => users.id),
+  overallRating: smallint('overall_rating').notNull(),
+  communicationRating: smallint('communication_rating').notNull(),
+  transparencyRating: smallint('transparency_rating').notNull(),
+  workmanshipRating: smallint('workmanship_rating').notNull(),
+  timelinessRating: smallint('timeliness_rating').notNull(),
+  reviewerDisplayName: text('reviewer_display_name').notNull(),
+  vehicleSummary: text('vehicle_summary').notNull(),
+  serviceSummary: text('service_summary'),
+  comment: text('comment'),
+  shopResponseText: text('shop_response_text'),
+  shopRespondedAt: timestamp('shop_responded_at', { withTimezone: true }),
+  isVerifiedRo: boolean('is_verified_ro').notNull().default(true),
+  isPublished: boolean('is_published').notNull().default(true),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });

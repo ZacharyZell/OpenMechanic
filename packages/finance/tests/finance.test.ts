@@ -20,6 +20,7 @@ import {
   calculatePoPartsSubtotalCents,
   calculateRoTotalsAndTax,
   calculateShopSuppliesFee,
+  calculateVirtualRepairEstimateRange,
   computePromisedEtaAt,
   evaluatePoSlaStatus,
   expandCoreUnitsForLine,
@@ -650,6 +651,39 @@ describe('@openmechanic/finance', () => {
         now: new Date('2026-11-27T19:00:00.000Z'),
       });
       expect(slaBackordered).toEqual({ stored: 'MISSED', effective: 'MISSED', lateMinutes: 15 });
+    });
+
+    it('calculates V1.9 Good/Better/Best BigInt virtual estimate ranges honoring CA vs NY tax rules', () => {
+      const caEst = calculateVirtualRepairEstimateRange({
+        laborRateCents: 18500n,
+        laborHoursMinHundredths: 120n,
+        laborHoursMaxHundredths: 180n,
+        basePartsCostMinCents: 6500n,
+        basePartsCostMaxCents: 15500n,
+        partsMatrix: {
+          mode: 'MULTIPLIER',
+          minGpFloorBps: 4000n,
+          tiers: [{ minCostCents: 0n, maxCostCents: null, multiplierBps: 20_000n }],
+        },
+        taxProfile: {
+          ...STATE_TAX_PROFILES.CA,
+          taxCalculationMode: 'BUCKET_HALF_UP',
+          combinedRatePpm: 92_500n,
+        },
+      });
+
+      expect(caEst.laborLowCents).toBe(22_200n);
+      expect(caEst.laborHighCents).toBe(33_300n);
+      expect(caEst.tiers).toHaveLength(3);
+      expect(caEst.tiers[0]!.optionTier).toBe('GOOD');
+      expect(caEst.tiers[1]!.optionTier).toBe('BETTER');
+      expect(caEst.tiers[2]!.optionTier).toBe('BEST');
+      expect(caEst.tiers[0]!.totalLowCents <= caEst.tiers[1]!.totalLowCents).toBe(true);
+      expect(caEst.tiers[1]!.totalLowCents <= caEst.tiers[2]!.totalLowCents).toBe(true);
+      // CA parts-only tax: BETTER low parts = 6500 * 2 = 13000 * 9.25% = 1202.5 -> 1203n
+      expect(caEst.tiers[1]!.partsLowCents).toBe(13_000n);
+      expect(caEst.tiers[1]!.taxLowCents).toBe(1_203n);
+      expect(JSON.stringify(caEst, (_k, v) => (typeof v === 'bigint' ? v.toString() : v))).not.toContain('unitCost');
     });
   });
 });

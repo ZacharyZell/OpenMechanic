@@ -24,12 +24,19 @@ import {
   Wrench,
 } from 'lucide-react';
 import type {
+  BusinessHoursMap,
   ComplianceProfile,
   LaborMatrixMode,
   LineType,
   PartsMatrixMode,
+  ShopAmenity,
   StateRegLabel,
 } from '@openmechanic/contracts';
+import {
+  SHOP_AMENITY_LABELS,
+  SHOP_AMENITY_VALUES,
+} from '@/components/drivers/driver-constants';
+import { MechanicProfilesSettingsSection } from '@/components/drivers/MechanicProfilesSettingsSection';
 import {
   Badge,
   Button,
@@ -204,6 +211,16 @@ export default function ShopSettingsPage() {
   const [defaultCurrency, setDefaultCurrency] = useState('USD');
   const [bayLabelsCsv, setBayLabelsCsv] = useState('Bay 1, Bay 2, Bay 3, Bay 4');
   const [repairDataUrlTemplate, setRepairDataUrlTemplate] = useState('');
+  const [amenities, setAmenities] = useState<ShopAmenity[]>([]);
+  const [businessHours, setBusinessHours] = useState<BusinessHoursMap>({
+    mon: '08:00-17:00',
+    tue: '08:00-17:00',
+    wed: '08:00-17:00',
+    thu: '08:00-17:00',
+    fri: '08:00-17:00',
+    sat: '08:30-14:00',
+    sun: null,
+  });
 
   // Multi-Shop Owner Provisioning Modal (V1.8)
   const [addShopOpen, setAddShopOpen] = useState(false);
@@ -340,6 +357,14 @@ export default function ShopSettingsPage() {
           : 'Bay 1, Bay 2, Bay 3, Bay 4',
       );
       setRepairDataUrlTemplate(data.shop.repair_data_url_template ?? '');
+      setAmenities(
+        Array.isArray(data.shop.amenities_jsonb)
+          ? data.shop.amenities_jsonb
+          : [],
+      );
+      if (data.shop.business_hours_jsonb) {
+        setBusinessHours(data.shop.business_hours_jsonb);
+      }
     }
 
     if (data.tax_profile) {
@@ -714,6 +739,8 @@ export default function ShopSettingsPage() {
           default_currency: defaultCurrency.trim().toUpperCase() || 'USD',
           bay_labels_jsonb: bayLabels.length > 0 ? bayLabels : undefined,
           repair_data_url_template: repairDataUrlTemplate.trim() || null,
+          amenities_jsonb: amenities,
+          business_hours_jsonb: businessHours,
         },
       })) as ExtendedSettingsResponse;
       hydrateFromSettings(res);
@@ -1137,6 +1164,66 @@ export default function ShopSettingsPage() {
               </div>
             </div>
 
+            {/* V1.9 Public Storefront Amenities & Business Hours */}
+            <div className="mt-3 pt-3 border-t border-[var(--border-subtle)] flex flex-col gap-3">
+              <div>
+                <div className="text-xs font-bold text-[var(--text-primary)] mb-1.5">
+                  Driver Directory Amenities (`/drivers`)
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {SHOP_AMENITY_VALUES.map((am) => {
+                    const checked = amenities.includes(am);
+                    return (
+                      <label
+                        key={am}
+                        className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-xs cursor-pointer"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={(e) =>
+                            setAmenities((prev) =>
+                              e.target.checked
+                                ? [...prev, am]
+                                : prev.filter((item) => item !== am),
+                            )
+                          }
+                          data-testid={`settings-amenity-${am}`}
+                        />
+                        <span>{SHOP_AMENITY_LABELS[am]}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <div className="text-xs font-bold text-[var(--text-primary)] mb-1.5">
+                  Public Storefront Business Hours (HH:MM-HH:MM or blank for Closed)
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
+                  {(['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] as const).map(
+                    (day) => (
+                      <Input
+                        key={day}
+                        label={day.toUpperCase()}
+                        mono
+                        value={businessHours[day] ?? ''}
+                        placeholder="Closed"
+                        onChange={(e) => {
+                          const val = e.target.value.trim();
+                          setBusinessHours((prev) => ({
+                            ...prev,
+                            [day]: val || null,
+                          }));
+                        }}
+                      />
+                    ),
+                  )}
+                </div>
+              </div>
+            </div>
+
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 mt-3">
               <div className="flex flex-col gap-1">
                 <label
@@ -1506,7 +1593,8 @@ export default function ShopSettingsPage() {
 
       {/* TAB 4: TEAM & INTEGRATIONS */}
       {activeTab === 'integrations' && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+        <div className="flex flex-col gap-4">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
           <Card density="compact" padding="md">
             <CardHeader>
               <div className="flex items-center gap-2">
@@ -1582,6 +1670,8 @@ export default function ShopSettingsPage() {
               ))}
             </div>
           </Card>
+          </div>
+          <MechanicProfilesSettingsSection />
         </div>
       )}
 

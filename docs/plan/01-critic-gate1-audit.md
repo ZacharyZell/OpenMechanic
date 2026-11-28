@@ -467,6 +467,71 @@ Verified directly in [02-v17-marketplace-and-intel-plan.md](file:///Users/zachar
   - `@qa-security-verifier` (#158) verified `pnpm build` (9/9, 16/16 routes), `contracts` 11/11, `finance` 20/20, `adapters` 8/8, `worker` 6/6, and `pnpm --filter @openmechanic/e2e test:e2e` (9/9 files, 32/32 tests incl. `stage10-v18.spec.ts` 4/4 across `stage3`–`stage10`, 0 `axe-core` `color-contrast` violations, `0px` horizontal overflow across `1440px`/`720px`/`344px` in Daylight & Under-Lift).
   - **1:1 Screenshot Visual Audit:** Directly inspected all 4 V1.8 cropped captures (`Z39-SETUP-WIZARD`, `Z40-OWNER-REPORTS`, `Z41-FLEET-STATEMENT`, `Z42-VEHICLE-QUICK-SPECS`) and all 10 full V1.8 captures (`full-{home-uninitialized,setup,reports-v18,statement,ro-v18}-{daylight,underlift}`) — uninitialized `/` hides all demo logins cleanly, 3-step `/setup` is crisp, multi-shop org rollup / sales tax / advisor leaderboard align cleanly, Fleet AR statement + FIFO batch payment and Vehicle Quick-Specs + BYO repair links render with high contrast in both themes.
 
+---
+
+## Part XV: V1.9 Customer Companion App (`/drivers`) Pre-Build Gate 1 Audit (`docs/plan/03-v19-customer-companion-plan.md`)
+
+### Final Verdict: `[V1.9 GATE 1: APPROVED]` — Zero Wholesale/PII Exposure, CA BAR `16 CCR § 3353` Compliance, `om_portal` RPC Isolation, Anti-Sybil Review Gate & `BigInt` Pricing Verified
+
+Audited [06-customer-companion-app.md](file:///Users/zacharyzell/OpenMechanic/docs/research/06-customer-companion-app.md) (`#165`) and [03-v19-customer-companion-plan.md](file:///Users/zacharyzell/OpenMechanic/docs/plan/03-v19-customer-companion-plan.md) (`#166`) against `0001_initial_schema.sql`, `packages/finance/src/tax.ts`, `packages/contracts/src/nhtsa.ts`, `apps/api/tests/v14.test.ts`, and `tests/rls/rls-penetration.test.ts`.
+
+**Verified Pre-Build Gate 1 Pillars:**
+1. **Wholesale-Cost & PII Redaction Firewall:**
+   - Every public `/v1/public/drivers/*` DTO uses `.strict()` Zod schemas (`PublicShopDirectoryItemDTOSchema`, `PublicShopDetailDTOSchema`, `PublicVirtualDiagnosisDTOSchema`), and `toPublicVirtualDiagnosisDTO` runs a recursive `FORBIDDEN_PUBLIC_KEYS` guard blocking `unit_cost_cents`, `core_cost_cents`, `avg_cost_cents`, `vendor_id`, `vendor_name`, `gp_bps`, `min_gp_floor_bps`, `markup_multiplier`, `multiplierBps`, `tiers_jsonb`, `marketplace_commission_bps`, `estimated_marketplace_fee_cents`, `flagged_hours`, `password_hash`, `pin_hash`, `phone_e164`, `email`, `tech_note`, `rawPayload`, encrypted secrets, and `token_hash`.
+   - `POST /v1/public/book/:slug/requests` returns a sanitized confirmation DTO omitting `customer_id`, `vehicle_id`, `customer_phone`, and `email` (preventing CRM phone/email enumeration while keeping all `apps/api/tests/v14.test.ts` assertions green).
+2. **CA BAR `16 CCR § 3353` / `B&P § 9884.9` Legal Compliance & Deterministic Safety Triage:**
+   - Every virtual pre-diagnosis emits `{ binding: false, compliance_profile, version, text }` explicitly stating it is a **non-binding preliminary virtual assessment**, requiring hands-on inspection (and separate `16 CCR § 3353(c)` teardown authorization if disassembly is needed) and itemized written estimate authorization via `/approve/:token` without touching `authorization_events`.
+   - Deterministic `DO_NOT_DRIVE` / `SERVICE_SOON` / `ROUTINE` triage across 14 symptom rules (`6` categories), reusing `classifySaeJ2012Dtc` (generic subsystem hints only for OEM codes) and escalating to `DO_NOT_DRIVE` when NHTSA recalls carry `parkIt === true` or `parkOutside === true` (`packages/contracts/src/nhtsa.ts:299–300`) while auto-disabling `is_waiter`. Zero OEM repair flowcharts or copyrighted procedures.
+3. **`om_portal` Least-Privilege, `0010` RLS & Anti-Sybil Review Gate:**
+   - `mechanic_profiles` and `customer_reviews` enforce `ENABLE` + `FORCE ROW LEVEL SECURITY` (`om_app` symmetric policy), `REVOKE DELETE FROM om_app` on `customer_reviews`, and `REVOKE ALL FROM om_portal`.
+   - Cross-tenant discovery and token verification run strictly through `STABLE SECURITY DEFINER` RPCs (`public.list_public_shops`, `public.resolve_public_driver_shop`, `public.resolve_driver_review_token`) with `SET search_path = pg_catalog, public`, `REVOKE ALL FROM PUBLIC`, `GRANT EXECUTE TO om_portal, om_app`, non-PII whitelists (exact 22-column match on `list_public_shops`), and clamped Haversine (`LEAST(1.0, GREATEST(-1.0, ...))`).
+   - `POST /v1/portal/:token/review` enforces completed RO status (`READY_PICKUP | INVOICED | CLOSED`), server-derived `reviewer_display_name` / `vehicle_summary`, and `CONSTRAINT uq_customer_reviews_shop_ro UNIQUE (shop_id, ro_id)`.
+   - `POST /v1/public/book/:slug/requests` serializes slot + optional `preferred_tech_user_id` checks via `pg_advisory_xact_lock`.
+4. **Seed Stability, `BigInt` Pricing & De-Branding:**
+   - `seedTwoShops()` stays 100% untouched (preserving Shop A `1` customer & `3` users asserted in `tests/rls/rls-penetration.test.ts:80–88`); all V1.9 demo profiles, completed-RO token, and verified reviews live exclusively in `seedGenuineMotorsDemoExtras()`.
+   - `calculateVirtualRepairEstimateRange` (`packages/finance/src/virtual-estimate.ts`) uses pure `BigInt` cents (`mulDivHalfUp`, `calculatePartSellPrice`, `calculateRoTotalsAndTax`) across `ECONOMY (GOOD)`, `OE_EQUIVALENT (BETTER)`, and `OEM (BEST)` retail tiers.
+   - `DEBRAND_CLEAN` (`rg -rn -i "genuine" apps/web/src apps/api/src` -> 0 matches) enforced across all new V1.9 files.
+
+**Non-Negotiable V1.9 Stage 2 Engineering Guardrails:**
+- Note for Stage 2 builders: `NhtsaVehicleProvider.getSafetyAlerts` exposes `parkOutside` (lowercase `s`) on `packages/contracts/src/nhtsa.ts:300` — check `r.parkIt || r.parkOutside`.
+- Never expose `logo_storage_key` raw paths or shop cost/matrix internals in public JSON; convert only to `/v1/public/shops/:shopId/logo?v=...`.
+- Stage 2 verification MUST prove `om_portal` `42501` isolation on `mechanic_profiles` & `customer_reviews`, `uq_customer_reviews_shop_ro` (`409` duplicate / `422` uncompleted RO), `409` slot collision, zero forbidden keys in public JSON, 10,000-run `BigInt` property tests, `DEBRAND_CLEAN`, and `stage11-v19.spec.ts` `0px` overflow + `0` `axe-core` violations at `1440px`/`720px`/`344px` (Daylight & Under-Lift).
+
+---
+
+## Part XVI: V1.9 (`v0.9.0`) Customer Companion App (`/drivers`) Gate 2 Ship Audit
+
+**Audit Date:** 2026-11-27  
+**Verdict:** **`[V1.9 SHIP: APPROVED]`**
+
+### 1. Security, Multi-Tenant RLS & Token-Scoping Verification
+- **Migration `packages/db/migrations/0010_customer_companion_app.sql`:**
+  - `mechanic_profiles` and `customer_reviews` both enforce `ENABLE` + `FORCE ROW LEVEL SECURITY` scoped via `om_app` symmetric `shop_id` isolation, with `REVOKE DELETE ON public.customer_reviews FROM om_app` and `REVOKE ALL ... FROM om_portal`.
+  - Public driver discovery and storefront lookup use `SECURITY DEFINER SET search_path = pg_catalog, public` RPCs `list_public_shops` (22 public columns, clamped Haversine) and `resolve_public_driver_shop` (18 public columns) — raw shop pricing matrices, PII, and internal `logo_storage_key` paths are never returned directly.
+  - Verified-visit review tokens resolve via `resolve_driver_review_token` (`revoked_at IS NULL`, `expires_at > now() - 90 days`).
+- **Booking & Review Mutation Guards:**
+  - `apps/api/src/routes/booking.ts`: uses `pg_catalog.pg_advisory_xact_lock` (`L171`), returning `409 SLOT_UNAVAILABLE` / `409 TECH_SLOT_UNAVAILABLE`; `201` confirmation response (`L300-L357`) omits `customer_id`, `vehicle_id`, phone, email, and cost internals.
+  - `apps/api/src/routes/portal.ts` (`L683`, `L782-L915`): `POST /v1/portal/:token/review` locks the target RO (`FOR UPDATE`), enforces `['READY_PICKUP', 'INVOICED', 'CLOSED']` (`422 RO_NOT_COMPLETED`), rejects duplicate RO reviews and catches `23505` on `uq_customer_reviews_shop_ro` (`409 REVIEW_ALREADY_EXISTS`), derives `reviewer_display_name` (`FirstName L.` / `company_name`) and `vehicle_summary` server-side from DB, logs `CREATE_CUSTOMER_REVIEW`, and filters output via `PublicCustomerReviewDTOSchema`.
+- **Public Pricing Redaction & BigInt Invariants:**
+  - `packages/finance/src/virtual-estimate.ts` (`L1-L160`) computes `ECONOMY`/`GOOD`, `OE_EQUIVALENT`/`BETTER`, and `OEM`/`BEST` ballpark ranges purely in `BigInt` (`mulDivHalfUp`, `calculatePartSellPrice`, `calculateRoTotalsAndTax`) with zero wholesale cost/GP% fields emitted.
+  - `packages/contracts/src/virtual-triage.ts` enforces `FORBIDDEN_PUBLIC_KEYS` (`L683`) inside `toPublicVirtualDiagnosisDTO` (`L728`), invoked in `apps/api/src/routes/drivers.ts` (`L817`).
+
+### 2. Directly Verified Checks & Visual Inspection
+- **Directly Executed Suites & Scans:**
+  - `pnpm typecheck`: `9/9` packages passed.
+  - `@openmechanic/finance` test: `2/2` files, `22/22` tests passed (including `Property 8 (10,000 runs)` verifying `0 <= low <= high`, tier ordering, and zero float drift).
+  - `@openmechanic/db` test: `1/1` file, `5/5` tests passed; `packages/db/src/seed.ts` `seedTwoShops()` preserved cleanly.
+  - `@openmechanic/contracts` test: `13/13` passed; `@openmechanic/api` test: `10/10` files, `34/34` passed (`v19.test.ts` `4/4`); `@openmechanic/rls-tests` test: `4/4` files, `15/15` passed (including EXPLAIN ANALYZE queries at `0.052 ms` and `0.065 ms`).
+  - Hygiene scans: `ZERO_GENUINE_MATCHES` (`rg -rn -i "genuine" apps/web/src apps/api/src`) and `NO_SECRET_LITERALS` clean.
+  - QA & Release cross-verification (`#175` / `#176`): `pnpm build` (`9/9`, `19/19` routes), full `pnpm test` (`11/11` packages), `stage3`–`stage11` E2E (`10/10` files, `35/35` tests, `0` `axe-core` violations, `0px` horizontal overflow across `1440px`/`720px`/`344px` Daylight & Under-Lift), and `16/16` curated PNGs verified on disk in `docs/screenshots/`.
+- **1:1 Visual Screenshot Inspection (12 captures):**
+  - Inspected `Z43-DRIVER-DIRECTORY.png`, `Z44-VIRTUAL-DIAGNOSIS.png`, `Z45-SHOP-STOREFRONT.png`, `Z46-PORTAL-REVIEW.png`, plus full-page Daylight & Under-Lift pairs (`full-drivers-*`, `full-diagnose-*`, `full-shop-storefront-*`, `full-portal-review-*`).
+  - High contrast and crisp `tabular-nums` hierarchy verified in both Daylight and Under-Lift themes; CA BAR `16 CCR § 3353 & B&P § 9884.9` non-binding disclaimer, crimson `DO_NOT_DRIVE` safety triage alert, Good/Better/Best range tiles, optional mechanic picker + `WEB-FD75F9` confirmation state, and RO-verified review submission card all render without overlap or truncation.
+
+### 3. Non-Negotiable Guardrails Confirmed Satisfied
+All Part XV V1.9 guardrails (`0010` RLS/REVOKE boundaries, BigInt Good/Better/Best math without cost leaks, `toPublicVirtualDiagnosisDTO` forbidden-key stripping, `409`/`422` booking & RO-review uniqueness invariants, CA BAR non-binding disclosures, `DEBRAND_CLEAN`, and Daylight/Under-Lift responsive + `axe-core` cleanliness) are verified in place. **V1.9 (`v0.9.0`) is cleared for release.**
+
+
 
 
 

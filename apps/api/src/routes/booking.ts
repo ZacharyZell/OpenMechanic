@@ -1,8 +1,13 @@
 import { randomBytes } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import {
+  PublicVirtualDiagnosisDTOSchema,
+  toPublicVirtualDiagnosisDTO,
+} from '@openmechanic/contracts';
 import { appendAuditLog, ApiError } from '../auth.js';
 import { runTenantTx, type AppContext } from '../db.js';
+import { buildDriverSlotsForShop, sanitizeBusinessHours } from './drivers.js';
 import { resolveShopLogoViaRpc } from './settings.js';
 
 const PublicBookingRequestBodySchema = z
@@ -27,6 +32,8 @@ const PublicBookingRequestBodySchema = z
     preferred_end: z.string().datetime({ offset: true }).optional(),
     is_waiter: z.boolean().optional().default(false),
     notes: z.string().trim().nullable().optional(),
+    preferred_tech_user_id: z.string().uuid().nullable().optional(),
+    virtual_diagnosis_jsonb: PublicVirtualDiagnosisDTOSchema.nullable().optional(),
   })
   .refine((v) => Boolean(v.phone_e164 || v.phone), { message: 'Phone number is required' })
   .refine((v) => Boolean(v.make || v.vehicle_make), { message: 'Vehicle make is required' })
@@ -43,12 +50,15 @@ interface ResolvedBookingShop {
   timezone: string;
   state_code: string;
   warranty_terms_text: string | null;
+  bay_labels_jsonb: unknown;
+  business_hours_jsonb: unknown;
 }
 
 async function resolvePublicShop(ctx: AppContext, slug: string): Promise<ResolvedBookingShop> {
   const res = await ctx.portalPool.query<ResolvedBookingShop>(
-    `SELECT shop_id, name, phone, address, timezone, state_code, warranty_terms_text
-     FROM public.resolve_public_booking_shop($1)`,
+    `SELECT shop_id, name, phone, address, timezone, state_code, warranty_terms_text,
+            bay_labels_jsonb, business_hours_jsonb
+     FROM public.resolve_public_driver_shop($1)`,
     [slug],
   );
   const shop = res.rows[0];
@@ -69,95 +79,15 @@ function normalizeUsPhone(raw: string): string {
   return raw.trim();
 }
 
-function buildUpcomingSlotWindows(
-  existingAppointments: Array<{ scheduled_start: string; scheduled_end: string; status: string }>,
-) {
-  const slots: Array<{
-    start_iso: string;
-    end_iso: string;
-    start: string;
-    end: string;
-    label: string;
-    day_label: string;
-    available_bays: number;
-    available: boolean;
-  }> = [];
-
-  const activeBookings = existingAppointments.filter(
-    (a) => a.status !== 'CANCELLED' && a.status !== 'NO_SHOW',
-  );
-
-  const slotHoursUtc = [
-    { hour: 15, minute: 30, label: '8:30 AM' },
-    { hour: 17, minute: 30, label: '10:30 AM' },
-    { hour: 20, minute: 0, label: '1:00 PM' },
-    { hour: 22, minute: 0, label: '3:00 PM' },
-  ];
-
-  const today = new Date();
-  let addedDays = 0;
-  let offset = 1;
-
-  while (addedDays < 7 && offset < 20) {
-    const dayDate = new Date(today.getTime() + offset * 86400_000);
-    offset += 1;
-    const dow = dayDate.getUTCDay();
-    if (dow === 0) continue;
-
-    addedDays += 1;
-    const dayLabel = dayDate.toLocaleDateString('en-US', {
-      weekday: 'short',
-      month: 'short',
-      day: 'numeric',
-      timeZone: 'UTC',
-    });
-
-    for (const windowDef of slotHoursUtc) {
-      const startDate = new Date(
-        Date.UTC(
-          dayDate.getUTCFullYear(),
-          dayDate.getUTCMonth(),
-          dayDate.getUTCDate(),
-          windowDef.hour,
-          windowDef.minute,
-          0,
-          0,
-        ),
-      );
-      const endDate = new Date(startDate.getTime() + 90 * 60_000);
-      const startMs = startDate.getTime();
-      const endMs = endDate.getTime();
-
-      const overlappingCount = activeBookings.filter((b) => {
-        const bStart = Date.parse(b.scheduled_start);
-        const bEnd = Date.parse(b.scheduled_end);
-        return bStart < endMs && bEnd > startMs;
-      }).length;
-
-      const availableBays = Math.max(0, 4 - overlappingCount);
-      const isoStart = startDate.toISOString();
-      const isoEnd = endDate.toISOString();
-
-      slots.push({
-        start_iso: isoStart,
-        end_iso: isoEnd,
-        start: isoStart,
-        end: isoEnd,
-        label: windowDef.label,
-        day_label: dayLabel,
-        available_bays: availableBays,
-        available: availableBays > 0,
-      });
-    }
-  }
-
-  return slots;
-}
-
 export function registerPublicBookingRoutes(app: FastifyInstance, ctx: AppContext): void {
   app.get('/v1/public/book/:slug', async (request, reply) => {
     const { slug } = request.params as { slug: string };
     const shop = await resolvePublicShop(ctx, slug);
+    const bayCount =
+      Array.isArray(shop.bay_labels_jsonb) && shop.bay_labels_jsonb.length > 0
+        ? shop.bay_labels_jsonb.length
+        : 4;
+    const businessHours = sanitizeBusinessHours(shop.business_hours_jsonb);
 
     const slots = await runTenantTx(ctx, shop.shop_id, 'portal_guest', async (client) => {
       // Strictly select non-PII slot timestamps & statuses only
@@ -165,13 +95,27 @@ export function registerPublicBookingRoutes(app: FastifyInstance, ctx: AppContex
         scheduled_start: string;
         scheduled_end: string;
         status: string;
+        tech_user_id: string | null;
+        preferred_tech_user_id: string | null;
       }>(
-        `SELECT scheduled_start, scheduled_end, status
+        `SELECT scheduled_start, scheduled_end, status, tech_user_id, preferred_tech_user_id
          FROM appointments
          WHERE scheduled_end >= now()
            AND scheduled_start <= now() + interval '21 days'`,
       );
-      return buildUpcomingSlotWindows(res.rows);
+      const mechRes = await client.query<{ user_id: string }>(
+        `SELECT mp.user_id
+         FROM mechanic_profiles mp
+         JOIN users u ON u.id = mp.user_id
+         WHERE mp.is_public = true AND mp.accepting_requests = true AND u.is_active = true`,
+      );
+      return buildDriverSlotsForShop({
+        timezone: shop.timezone,
+        bayCount,
+        businessHours,
+        existingAppointments: res.rows,
+        acceptingTechIds: mechRes.rows.map((m) => m.user_id),
+      });
     });
 
     const logoUrl = await resolveShopLogoViaRpc(ctx.portalPool, shop.shop_id);
@@ -197,6 +141,16 @@ export function registerPublicBookingRoutes(app: FastifyInstance, ctx: AppContex
     const body = PublicBookingRequestBodySchema.parse(request.body ?? {});
     const shop = await resolvePublicShop(ctx, slug);
 
+    const validatedDiagnosis = body.virtual_diagnosis_jsonb
+      ? toPublicVirtualDiagnosisDTO(body.virtual_diagnosis_jsonb as unknown as Record<string, unknown>)
+      : null;
+    const safetyTriageLevel = validatedDiagnosis?.safety_level ?? null;
+    const effectiveIsWaiter = safetyTriageLevel === 'DO_NOT_DRIVE' ? false : body.is_waiter;
+    const bayCount =
+      Array.isArray(shop.bay_labels_jsonb) && shop.bay_labels_jsonb.length > 0
+        ? shop.bay_labels_jsonb.length
+        : 4;
+
     const phoneRaw = (body.phone_e164 ?? body.phone)!;
     const make = (body.make ?? body.vehicle_make)!;
     const model = (body.model ?? body.vehicle_model)!;
@@ -213,6 +167,59 @@ export function registerPublicBookingRoutes(app: FastifyInstance, ctx: AppContex
     const requestRef = `WEB-${randomBytes(3).toString('hex').toUpperCase()}`;
 
     const out = await runTenantTx(ctx, shop.shop_id, 'portal_guest', async (client) => {
+      await client.query(
+        `SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext($1 || ':' || $2))`,
+        [shop.shop_id, preferredStart.toISOString()],
+      );
+
+      const overlapRes = await client.query<{
+        id: string;
+        tech_user_id: string | null;
+        preferred_tech_user_id: string | null;
+      }>(
+        `SELECT id, tech_user_id, preferred_tech_user_id
+         FROM appointments
+         WHERE status NOT IN ('CANCELLED', 'NO_SHOW')
+           AND scheduled_start < $2::timestamptz
+           AND scheduled_end > $1::timestamptz`,
+        [preferredStart.toISOString(), preferredEnd.toISOString()],
+      );
+      if (overlapRes.rows.length >= bayCount) {
+        throw new ApiError(409, 'SLOT_UNAVAILABLE', 'Selected appointment slot is full');
+      }
+
+      if (body.preferred_tech_user_id) {
+        const techCheck = await client.query<{ user_id: string }>(
+          `SELECT mp.user_id
+           FROM mechanic_profiles mp
+           JOIN users u ON u.id = mp.user_id
+           WHERE mp.user_id = $1
+             AND mp.is_public = true
+             AND mp.accepting_requests = true
+             AND u.is_active = true
+           LIMIT 1`,
+          [body.preferred_tech_user_id],
+        );
+        if (!techCheck.rows[0]) {
+          throw new ApiError(
+            422,
+            'INVALID_PREFERRED_TECH',
+            'Requested technician profile is not available for booking requests',
+          );
+        }
+        const techBusy = overlapRes.rows.some(
+          (a) =>
+            a.tech_user_id === body.preferred_tech_user_id ||
+            a.preferred_tech_user_id === body.preferred_tech_user_id,
+        );
+        if (techBusy) {
+          throw new ApiError(
+            409,
+            'TECH_SLOT_UNAVAILABLE',
+            'Requested mechanic is already booked for that slot',
+          );
+        }
+      }
       let customerId: string | null = null;
       if (digits.length >= 7) {
         const custRes = await client.query<{ id: string }>(
@@ -282,22 +289,31 @@ export function registerPublicBookingRoutes(app: FastifyInstance, ctx: AppContex
 
       const apptRes = await client.query(
         `INSERT INTO appointments (
-           shop_id, customer_id, vehicle_id, scheduled_start, scheduled_end,
-           estimated_hours, is_waiter, status, source, request_ref, concern_summary, notes
-         ) VALUES ($1, $2, $3, $4::timestamptz, $5::timestamptz, '1.50', $6, 'REQUESTED', 'ONLINE_BOOKING', $7, $8, $9)
-         RETURNING id, shop_id, customer_id, vehicle_id, ro_id, advisor_user_id, tech_user_id,
+           shop_id, customer_id, vehicle_id, tech_user_id, preferred_tech_user_id,
+           scheduled_start, scheduled_end, estimated_hours, is_waiter, status, source,
+           request_ref, concern_summary, notes, virtual_diagnosis_jsonb, safety_triage_level
+         ) VALUES (
+           $1, $2, $3, $4, $4,
+           $5::timestamptz, $6::timestamptz, '1.50', $7, 'REQUESTED', 'ONLINE_BOOKING',
+           $8, $9, $10, $11::jsonb, $12
+         )
+         RETURNING id, shop_id, ro_id, advisor_user_id, tech_user_id, preferred_tech_user_id,
                    bay_label, scheduled_start, scheduled_end, estimated_hours, is_waiter,
-                   status, source, request_ref, concern_summary, notes, version, created_at`,
+                   status, source, request_ref, concern_summary, notes,
+                   virtual_diagnosis_jsonb, safety_triage_level, version, created_at`,
         [
           shop.shop_id,
           customerId,
           vehicleId,
+          body.preferred_tech_user_id ?? null,
           preferredStart.toISOString(),
           preferredEnd.toISOString(),
-          body.is_waiter,
+          effectiveIsWaiter,
           requestRef,
           body.concern_summary,
           body.notes ?? null,
+          validatedDiagnosis ? JSON.stringify(validatedDiagnosis) : null,
+          safetyTriageLevel,
         ],
       );
       const appt = apptRes.rows[0]!;
@@ -312,6 +328,8 @@ export function registerPublicBookingRoutes(app: FastifyInstance, ctx: AppContex
         after: {
           request_ref: requestRef,
           scheduled_start: preferredStart.toISOString(),
+          preferred_tech_user_id: body.preferred_tech_user_id ?? null,
+          safety_triage_level: safetyTriageLevel,
           source: 'ONLINE_BOOKING',
         },
         ipAddress: request.ip,
@@ -320,8 +338,6 @@ export function registerPublicBookingRoutes(app: FastifyInstance, ctx: AppContex
       return {
         ...appt,
         estimated_hours: Number(appt.estimated_hours),
-        customer_name: `${body.first_name} ${body.last_name}`.trim(),
-        customer_phone: normalizedPhone,
         vehicle_label: [year, make, model].filter(Boolean).join(' '),
       };
     });

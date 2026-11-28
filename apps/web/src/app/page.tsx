@@ -7,6 +7,7 @@ import {
   ArrowRight,
   BarChart3,
   CalendarClock,
+  Car,
   ClipboardList,
   Laptop,
   LogIn,
@@ -626,6 +627,48 @@ export default function HomePage() {
                     </Button>
                   </Link>
                 )}
+              </Card>
+              <Card
+                density="portal"
+                padding="md"
+                className="flex flex-col justify-between gap-3 sm:col-span-2 border-2 border-[var(--accent-primary)]"
+                data-testid="driver-app-card"
+              >
+                <div className="flex flex-col gap-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 font-bold text-base text-[var(--text-primary)]">
+                      <Car className="h-4 w-4 text-[var(--accent-primary)]" />
+                      Customer Companion App (/drivers)
+                    </span>
+                    <Badge variant="accent">Zero-Login PWA</Badge>
+                  </div>
+                  <p className="text-xs sm:text-sm text-[var(--text-secondary)]">
+                    Drivers discover local shops, run free symptom triage with
+                    CA BAR Good/Better/Best ballpark ranges, check ASE mechanic
+                    profiles, and book live bay slots.
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <Link
+                    href="/drivers"
+                    className="flex-1 min-w-[160px]"
+                    data-testid="driver-app-cta"
+                  >
+                    <Button
+                      variant="primary"
+                      size="touch"
+                      fullWidth
+                      rightIcon={<ArrowRight className="h-4 w-4" />}
+                    >
+                      Explore Shops &amp; Book
+                    </Button>
+                  </Link>
+                  <Link href="/drivers/diagnose" className="flex-1 min-w-[160px]">
+                    <Button variant="secondary" size="touch" fullWidth>
+                      Virtual Pre-Diagnosis
+                    </Button>
+                  </Link>
+                </div>
               </Card>
             </div>
 

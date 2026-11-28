@@ -1,6 +1,7 @@
 import React from 'react';
 import type { PortalApprovalDTO } from '@openmechanic/contracts';
 import { CustomerPortalClient } from '@/components/portal/CustomerPortalClient';
+import { VerifiedReviewCard } from '@/components/drivers/VerifiedReviewCard';
 
 async function loadPortalSsr(token: string): Promise<{
   data: PortalApprovalDTO | null;
@@ -49,10 +50,13 @@ export default async function CustomerApprovalPortalPage({
   const ssr = await loadPortalSsr(token);
 
   return (
-    <CustomerPortalClient
-      token={token}
-      initialData={ssr.data}
-      initialError={ssr.error}
-    />
+    <>
+      <CustomerPortalClient
+        token={token}
+        initialData={ssr.data}
+        initialError={ssr.error}
+      />
+      <VerifiedReviewCard token={token} />
+    </>
   );
 }

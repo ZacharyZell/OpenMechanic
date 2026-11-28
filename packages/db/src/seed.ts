@@ -2672,6 +2672,413 @@ export async function seedGenuineMotorsDemoExtras(pool: Pool, seed: SeedResult):
       [seed.shopAId, closedRo8, rev8Id, completedReviewTokenHash],
     );
 
+    // -------------------------------------------------------------------------
+    // V1.10 Demo Extras: Scheduler Holidays, Staggered Shifts, Pending PTO,
+    // Marketing Opt-Ins, Promo Coupons, Automation Rules & Attributed Campaign
+    // -------------------------------------------------------------------------
+
+    // 1. Future holiday (> 30 days out so near-term slots stay 100% open)
+    await client.query(
+      `INSERT INTO shop_schedule_exceptions (
+         shop_id, exception_date, exception_type, label, notes, created_by_user_id
+       ) VALUES (
+         $1,
+         (now() AT TIME ZONE 'America/Los_Angeles')::date + 45,
+         'CLOSED',
+         'Shop Appreciation & Equipment Calibration Day',
+         'Annual shop closure for alignment rack calibration and team appreciation.',
+         $2
+       ) ON CONFLICT (shop_id, exception_date) DO NOTHING`,
+      [seed.shopAId, seed.advisorAId],
+    );
+
+    // 2. Staggered Employee Weekly Schedules (12:00-13:00 vs 14:00-15:00 lunch so >=1 tech is free every slot)
+    const scheduleRows: Array<{
+      userId: string;
+      dow: number;
+      working: boolean;
+      start: string;
+      end: string;
+      lunchStart: string | null;
+      lunchEnd: string | null;
+      bay: string;
+    }> = [];
+
+    for (let dow = 0; dow <= 6; dow++) {
+      if (dow === 0) {
+        scheduleRows.push({
+          userId: seed.techAId,
+          dow,
+          working: false,
+          start: '08:00:00',
+          end: '17:00:00',
+          lunchStart: null,
+          lunchEnd: null,
+          bay: 'Bay 1',
+        });
+        scheduleRows.push({
+          userId: marcusTechId,
+          dow,
+          working: false,
+          start: '08:30:00',
+          end: '17:30:00',
+          lunchStart: null,
+          lunchEnd: null,
+          bay: 'Bay 2',
+        });
+      } else if (dow === 6) {
+        scheduleRows.push({
+          userId: seed.techAId,
+          dow,
+          working: true,
+          start: '08:30:00',
+          end: '14:00:00',
+          lunchStart: null,
+          lunchEnd: null,
+          bay: 'Bay 1',
+        });
+        scheduleRows.push({
+          userId: marcusTechId,
+          dow,
+          working: true,
+          start: '08:30:00',
+          end: '14:00:00',
+          lunchStart: null,
+          lunchEnd: null,
+          bay: 'Bay 2',
+        });
+      } else {
+        scheduleRows.push({
+          userId: seed.techAId,
+          dow,
+          working: true,
+          start: '08:00:00',
+          end: '17:00:00',
+          lunchStart: '12:00:00',
+          lunchEnd: '13:00:00',
+          bay: 'Bay 1',
+        });
+        scheduleRows.push({
+          userId: marcusTechId,
+          dow,
+          working: true,
+          start: '08:30:00',
+          end: '17:30:00',
+          lunchStart: '14:00:00',
+          lunchEnd: '15:00:00',
+          bay: 'Bay 2',
+        });
+      }
+    }
+
+    for (const s of scheduleRows) {
+      await client.query(
+        `INSERT INTO employee_weekly_schedules (
+           shop_id, user_id, day_of_week, is_working,
+           shift_start_local, shift_end_local, lunch_start_local, lunch_end_local, primary_bay_label
+         ) VALUES ($1, $2, $3, $4, $5::time, $6::time, $7::time, $8::time, $9)
+         ON CONFLICT (shop_id, user_id, day_of_week) DO NOTHING`,
+        [
+          seed.shopAId,
+          s.userId,
+          s.dow,
+          s.working,
+          s.start,
+          s.end,
+          s.lunchStart,
+          s.lunchEnd,
+          s.bay,
+        ],
+      );
+    }
+
+    // 3. Pending PTO request (> 21d out so near-term slots remain open)
+    await client.query(
+      `INSERT INTO employee_time_off (
+         shop_id, user_id, start_date, end_date, time_off_type, status, reason
+       )
+       SELECT
+         $1, $2,
+         (now() AT TIME ZONE 'America/Los_Angeles')::date + 25,
+         (now() AT TIME ZONE 'America/Los_Angeles')::date + 26,
+         'VACATION',
+         'PENDING',
+         'Long weekend family trip (Bay 2 covered by Casey)'
+       WHERE NOT EXISTS (
+         SELECT 1 FROM employee_time_off
+         WHERE shop_id = $1 AND user_id = $2
+           AND start_date = (now() AT TIME ZONE 'America/Los_Angeles')::date + 25
+       )`,
+      [seed.shopAId, marcusTechId],
+    );
+
+    // 4. Explicit Marketing Opt-Ins on 3 Shop A demo customers + deterministic unsubscribe hashes
+    const elenaMarketingUnsubHash = createHash('sha256')
+      .update('shopA_marketing_unsub_token_seed_value')
+      .digest();
+    const kellerUnsubHash = createHash('sha256')
+      .update('shopA_unsub_elena_seed_token_value')
+      .digest();
+    const bennettUnsubHash = createHash('sha256')
+      .update('shopA_unsub_bennett_seed_token_value')
+      .digest();
+
+    const optedInSeedCustomers = [
+      { id: seed.customerAId, tokenHash: elenaMarketingUnsubHash },
+      { id: keller.customerId, tokenHash: kellerUnsubHash },
+      { id: bennett.customerId, tokenHash: bennettUnsubHash },
+    ];
+    for (const c of optedInSeedCustomers) {
+      await client.query(
+        `UPDATE customers
+         SET marketing_sms_opt_in = true,
+             marketing_email_opt_in = true,
+             marketing_opt_in_updated_at = COALESCE(marketing_opt_in_updated_at, now()),
+             unsubscribe_token_hash = COALESCE(unsubscribe_token_hash, $1)
+         WHERE id = $2 AND shop_id = $3`,
+        [c.tokenHash, c.id, seed.shopAId],
+      );
+    }
+
+    // 5. Promo Coupons (BRAKE25 & OIL15 on storefront)
+    await client.query(
+      `INSERT INTO promo_coupons (
+         shop_id, code, title, description, discount_type, discount_value,
+         min_ro_subtotal_cents, max_discount_cents, applies_to_scope,
+         expires_at, max_redemptions, redemption_count, show_on_storefront, is_active, created_by_user_id
+       ) VALUES
+       (
+         $1, 'BRAKE25', '$25 Off Brake Pad & Rotor Service',
+         'Valid on front or rear pad/rotor service totaling $150 or more before tax.',
+         'FIXED_CENTS', 2500, 15000, NULL, 'ALL',
+         now() + interval '60 days', 250, 1, true, true, $2
+       ),
+       (
+         $1, 'OIL15', '15% Off Full Synthetic Oil & Filter Change',
+         'Up to $30 savings on full-synthetic oil & OEM filter maintenance.',
+         'PERCENT_BPS', 1500, 5000, 3000, 'ALL',
+         now() + interval '60 days', 500, 0, true, true, $2
+       )
+       ON CONFLICT (shop_id, code) DO NOTHING`,
+      [seed.shopAId, seed.advisorAId],
+    );
+
+    const promoRows = await client.query<{ id: string; code: string }>(
+      `SELECT id, code FROM promo_coupons WHERE shop_id = $1 AND code IN ('BRAKE25', 'OIL15')`,
+      [seed.shopAId],
+    );
+    const brake25Id = promoRows.rows.find((r) => r.code === 'BRAKE25')?.id ?? null;
+    const oil15Id = promoRows.rows.find((r) => r.code === 'OIL15')?.id ?? null;
+
+    // 6. Default Automation Rules (all 6 canonical rule types; 2 active by default)
+    const automationSeeds = [
+      {
+        ruleType: 'APPT_REMINDER_48H',
+        name: '48-Hour Appointment Reminder',
+        channel: 'SMS',
+        enabled: true,
+        delayHours: 48,
+        delayDays: 0,
+        cadenceDays: 0,
+        cadenceMiles: null as number | null,
+        template:
+          'Reminder from {{shop_name}}: Your service appointment is scheduled for {{appointment_window}}. Reply C to confirm.',
+        promoId: null as string | null,
+      },
+      {
+        ruleType: 'APPT_REMINDER_2H',
+        name: '2-Hour Bay Ready Reminder',
+        channel: 'SMS',
+        enabled: false,
+        delayHours: 2,
+        delayDays: 0,
+        cadenceDays: 0,
+        cadenceMiles: null as number | null,
+        template:
+          'Hi {{first_name}}, {{shop_name}} has your bay ready in ~2 hours ({{appointment_window}}). See you soon!',
+        promoId: null as string | null,
+      },
+      {
+        ruleType: 'OIL_SERVICE_DUE',
+        name: 'Oil Service Due Reminder',
+        channel: 'BOTH',
+        enabled: false,
+        delayHours: 0,
+        delayDays: 180,
+        cadenceDays: 180,
+        cadenceMiles: 5000,
+        template:
+          'Hi {{first_name}}, your {{vehicle_summary}} is due for routine synthetic oil service at {{shop_name}}. Use {{promo_code}}!',
+        promoId: oil15Id,
+      },
+      {
+        ruleType: 'DECLINED_JOB_FOLLOWUP',
+        name: 'Declined Work 14-Day Follow-Up',
+        channel: 'SMS',
+        enabled: false,
+        delayHours: 0,
+        delayDays: 14,
+        cadenceDays: 90,
+        cadenceMiles: null as number | null,
+        template:
+          'Hi {{first_name}}, checking back on the recommended service for your {{vehicle_summary}} at {{shop_name}}. Mention {{promo_code}} for savings.',
+        promoId: brake25Id,
+      },
+      {
+        ruleType: 'POST_VISIT_REVIEW',
+        name: '24-Hour Post-Visit Review Invite',
+        channel: 'SMS',
+        enabled: true,
+        delayHours: 24,
+        delayDays: 0,
+        cadenceDays: 30,
+        cadenceMiles: null as number | null,
+        template:
+          'Thanks for visiting {{shop_name}}, {{first_name}}! Share quick feedback on your visit: {{review_url}}',
+        promoId: null as string | null,
+      },
+      {
+        ruleType: 'WIN_BACK_INACTIVE',
+        name: '180-Day Inactive Customer Win-Back',
+        channel: 'EMAIL',
+        enabled: false,
+        delayHours: 0,
+        delayDays: 180,
+        cadenceDays: 180,
+        cadenceMiles: null as number | null,
+        template:
+          'We miss seeing your {{vehicle_summary}} at {{shop_name}}! Book an inspection with code {{promo_code}}.',
+        promoId: brake25Id,
+      },
+    ];
+
+    for (const rule of automationSeeds) {
+      await client.query(
+        `INSERT INTO automation_rules (
+           shop_id, rule_type, name, channel, is_enabled,
+           delay_hours, delay_days, cadence_days, cadence_miles,
+           message_template, promo_coupon_id
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+         ON CONFLICT (shop_id, rule_type) DO NOTHING`,
+        [
+          seed.shopAId,
+          rule.ruleType,
+          rule.name,
+          rule.channel,
+          rule.enabled,
+          rule.delayHours,
+          rule.delayDays,
+          rule.cadenceDays,
+          rule.cadenceMiles,
+          rule.template,
+          rule.promoId,
+        ],
+      );
+    }
+
+    // 7. Completed sample campaign + closed RO attribution for immediate /counter/campaigns ROI
+    let sampleCampaignId = (
+      await client.query<{ id: string }>(
+        `SELECT id FROM campaigns
+         WHERE shop_id = $1 AND name = 'Spring Brake Safety & Filter Check'
+         LIMIT 1`,
+        [seed.shopAId],
+      )
+    ).rows[0]?.id;
+
+    if (!sampleCampaignId) {
+      sampleCampaignId = (
+        await client.query<{ id: string }>(
+          `INSERT INTO campaigns (
+             shop_id, name, channel, segment_type, segment_filter_jsonb,
+             subject_line, message_body, promo_coupon_id, status, sent_at,
+             recipients_targeted, sent_count, failed_count, suppressed_count, created_by_user_id
+           ) VALUES (
+             $1, 'Spring Brake Safety & Filter Check', 'SMS', 'ALL_OPTED_IN', '{}'::jsonb,
+             NULL,
+             'Hi {{first_name}}, book a brake & cabin filter inspection this month at {{shop_name}} and use {{promo_code}} for $25 off!',
+             $2, 'SENT', now() - interval '6 days',
+             3, 3, 0, 0, $3
+           ) RETURNING id`,
+          [seed.shopAId, brake25Id, seed.advisorAId],
+        )
+      ).rows[0]!.id;
+    }
+
+    if (brake25Id) {
+      await client.query(
+        `UPDATE repair_orders
+         SET promo_coupon_id = COALESCE(promo_coupon_id, $1),
+             attributed_campaign_id = COALESCE(attributed_campaign_id, $2)
+         WHERE id = $3 AND shop_id = $4`,
+        [brake25Id, sampleCampaignId, closedRo17, seed.shopAId],
+      );
+
+      // Ensure closedRo17 has a finalized PAID invoice so attributed gross revenue renders in ROI cards
+      const existingInv17 = await client.query<{ id: string }>(
+        `SELECT id FROM invoices WHERE shop_id = $1 AND ro_id = $2 LIMIT 1`,
+        [seed.shopAId, closedRo17],
+      );
+      if (existingInv17.rows.length === 0) {
+        const promoSnap = { roId: closedRo17, promoCode: 'BRAKE25', grandTotalCents: 42500 };
+        const promoHash = createHash('sha256').update(JSON.stringify(promoSnap)).digest('hex');
+        let rev17Id = (
+          await client.query<{ id: string }>(
+            `SELECT id FROM ro_revisions WHERE shop_id = $1 AND ro_id = $2 ORDER BY revision_number DESC LIMIT 1`,
+            [seed.shopAId, closedRo17],
+          )
+        ).rows[0]?.id;
+        if (!rev17Id) {
+          rev17Id = (
+            await client.query<{ id: string }>(
+              `INSERT INTO ro_revisions (
+                 shop_id, ro_id, revision_number, revision_type, status, snapshot_jsonb, snapshot_sha256,
+                 authorized_ceiling_cents, parts_subtotal_cents, labor_subtotal_cents, discount_cents, tax_cents,
+                 grand_total_cents, created_by_user_id
+               ) VALUES (
+                 $1, $2, 1, 'INITIAL_ESTIMATE', 'AUTHORIZED', $3::jsonb, $4,
+                 42500, 22000, 21000, 2500, 2000, 42500, $5
+               ) RETURNING id`,
+              [seed.shopAId, closedRo17, JSON.stringify(promoSnap), promoHash, seed.advisorAId],
+            )
+          ).rows[0]!.id;
+        }
+
+        const inv17Id = (
+          await client.query<{ id: string }>(
+            `INSERT INTO invoices (
+               shop_id, ro_id, invoice_number, authorized_revision_id, snapshot_jsonb,
+               parts_subtotal_cents, labor_subtotal_cents, sublet_subtotal_cents,
+               fees_subtotal_cents, cores_subtotal_cents, discount_cents, tax_cents,
+               grand_total_cents, amount_paid_cents, balance_due_cents,
+               status, finalized_at, finalized_by_user_id
+             ) VALUES (
+               $1, $2, 1002, $3, $4::jsonb,
+               22000, 21000, 0, 0, 0, 2500, 2000,
+               42500, 42500, 0,
+               'PAID', now() - interval '4 days', $5
+             ) RETURNING id`,
+            [seed.shopAId, closedRo17, rev17Id, JSON.stringify(promoSnap), seed.advisorAId],
+          )
+        ).rows[0]!.id;
+
+        await client.query(
+          `UPDATE repair_orders
+           SET active_authorized_revision_id = COALESCE(active_authorized_revision_id, $1),
+               finalized_invoice_id = COALESCE(finalized_invoice_id, $2)
+           WHERE id = $3 AND shop_id = $4`,
+          [rev17Id, inv17Id, closedRo17, seed.shopAId],
+        );
+
+        await client.query(
+          `UPDATE shops
+           SET next_invoice_number = GREATEST(next_invoice_number, 1003)
+           WHERE id = $1`,
+          [seed.shopAId],
+        );
+      }
+    }
+
     await client.query('COMMIT');
   } catch (err) {
     try {

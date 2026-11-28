@@ -3,11 +3,20 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import {
   PublicVirtualDiagnosisDTOSchema,
+  isTechScheduledForWindow,
+  parseTimeToMinutes,
   toPublicVirtualDiagnosisDTO,
 } from '@openmechanic/contracts';
 import { appendAuditLog, ApiError } from '../auth.js';
 import { runTenantTx, type AppContext } from '../db.js';
-import { buildDriverSlotsForShop, sanitizeBusinessHours } from './drivers.js';
+import {
+  WEEKDAY_KEYS,
+  buildDriverSlotsForShop,
+  getLocalDateParts,
+  parseHoursWindow,
+  sanitizeBusinessHours,
+} from './drivers.js';
+import { loadSchedulerContextForShop } from './scheduler.js';
 import { resolveShopLogoViaRpc } from './settings.js';
 
 const PublicBookingRequestBodySchema = z
@@ -33,6 +42,9 @@ const PublicBookingRequestBodySchema = z
     is_waiter: z.boolean().optional().default(false),
     notes: z.string().trim().nullable().optional(),
     preferred_tech_user_id: z.string().uuid().nullable().optional(),
+    promo_code: z.string().trim().max(32).nullable().optional(),
+    marketing_sms_opt_in: z.boolean().optional().default(false),
+    marketing_email_opt_in: z.boolean().optional().default(false),
     virtual_diagnosis_jsonb: PublicVirtualDiagnosisDTOSchema.nullable().optional(),
   })
   .refine((v) => Boolean(v.phone_e164 || v.phone), { message: 'Phone number is required' })
@@ -109,12 +121,16 @@ export function registerPublicBookingRoutes(app: FastifyInstance, ctx: AppContex
          JOIN users u ON u.id = mp.user_id
          WHERE mp.is_public = true AND mp.accepting_requests = true AND u.is_active = true`,
       );
+      const schedulerCtx = await loadSchedulerContextForShop(client);
       return buildDriverSlotsForShop({
         timezone: shop.timezone,
         bayCount,
         businessHours,
         existingAppointments: res.rows,
         acceptingTechIds: mechRes.rows.map((m) => m.user_id),
+        scheduleExceptionsByDate: schedulerCtx.exceptionsByDate,
+        shiftsByUser: schedulerCtx.shiftsByUser,
+        approvedTimeOffByUser: schedulerCtx.approvedTimeOffByUser,
       });
     });
 
@@ -172,6 +188,53 @@ export function registerPublicBookingRoutes(app: FastifyInstance, ctx: AppContex
         [shop.shop_id, preferredStart.toISOString()],
       );
 
+      const schedulerCtx = await loadSchedulerContextForShop(client);
+      const businessHours = sanitizeBusinessHours(shop.business_hours_jsonb);
+      const startParts = getLocalDateParts(preferredStart, shop.timezone);
+      const dateKey = `${startParts.year}-${String(startParts.month).padStart(2, '0')}-${String(startParts.day).padStart(2, '0')}`;
+      const slotStartMin = startParts.hour * 60 + startParts.minute;
+      const durationMin = Math.max(
+        15,
+        Math.round((preferredEnd.getTime() - preferredStart.getTime()) / 60_000),
+      );
+      const slotEndMin = slotStartMin + durationMin;
+
+      const exc = schedulerCtx.exceptionsByDate.get(dateKey);
+      if (exc) {
+        if (exc.exception_type === 'CLOSED') {
+          throw new ApiError(
+            409,
+            'SLOT_UNAVAILABLE',
+            `Shop is closed on ${dateKey} (${exc.label})`,
+          );
+        }
+        if (exc.exception_type === 'MODIFIED_HOURS' && exc.open_time && exc.close_time) {
+          const openMin = parseTimeToMinutes(exc.open_time);
+          const closeMin = parseTimeToMinutes(exc.close_time);
+          if (slotStartMin < openMin || slotEndMin > closeMin) {
+            throw new ApiError(
+              409,
+              'SLOT_UNAVAILABLE',
+              `Selected slot is outside modified hours (${exc.open_time}-${exc.close_time})`,
+            );
+          }
+        }
+      } else {
+        const dayKey = WEEKDAY_KEYS[startParts.dow] ?? 'mon';
+        const rawHours = businessHours[dayKey];
+        if (!rawHours) {
+          throw new ApiError(409, 'SLOT_UNAVAILABLE', 'Shop is closed on the selected day');
+        }
+        const win = parseHoursWindow(rawHours);
+        if (win && (slotStartMin < win.openMin || slotEndMin > win.closeMin)) {
+          throw new ApiError(
+            409,
+            'SLOT_UNAVAILABLE',
+            'Selected appointment time is outside shop business hours',
+          );
+        }
+      }
+
       const overlapRes = await client.query<{
         id: string;
         tech_user_id: string | null;
@@ -207,6 +270,27 @@ export function registerPublicBookingRoutes(app: FastifyInstance, ctx: AppContex
             'Requested technician profile is not available for booking requests',
           );
         }
+
+        const userShifts = schedulerCtx.shiftsByUser.get(body.preferred_tech_user_id);
+        const userTimeOff = schedulerCtx.approvedTimeOffByUser.get(body.preferred_tech_user_id) ?? [];
+        const onPto = userTimeOff.some(
+          (pto) => dateKey >= pto.start_date && dateKey <= pto.end_date,
+        );
+        const techScheduled = isTechScheduledForWindow({
+          hasExplicitSchedule: Boolean(userShifts && userShifts.size > 0),
+          daySchedule: userShifts?.get(startParts.dow) ?? null,
+          slotStartMin,
+          slotEndMin,
+          onApprovedTimeOff: onPto,
+        });
+        if (!techScheduled) {
+          throw new ApiError(
+            409,
+            'TECH_SLOT_UNAVAILABLE',
+            'Requested mechanic is unavailable or off duty for the selected slot',
+          );
+        }
+
         const techBusy = overlapRes.rows.some(
           (a) =>
             a.tech_user_id === body.preferred_tech_user_id ||
@@ -238,14 +322,38 @@ export function registerPublicBookingRoutes(app: FastifyInstance, ctx: AppContex
         customerId = custRes.rows[0]?.id ?? null;
       }
       if (!customerId) {
+        const mktUpdatedAt =
+          body.marketing_sms_opt_in || body.marketing_email_opt_in
+            ? new Date().toISOString()
+            : null;
         const insCust = await client.query<{ id: string }>(
           `INSERT INTO customers (
-             shop_id, customer_type, first_name, last_name, phone_e164, email, sms_opt_in
-           ) VALUES ($1, 'RETAIL', $2, $3, $4, $5, true)
+             shop_id, customer_type, first_name, last_name, phone_e164, email,
+             sms_opt_in, marketing_sms_opt_in, marketing_email_opt_in, marketing_opt_in_updated_at
+           ) VALUES ($1, 'RETAIL', $2, $3, $4, $5, true, $6, $7, $8)
            RETURNING id`,
-          [shop.shop_id, body.first_name, body.last_name, normalizedPhone, body.email ?? null],
+          [
+            shop.shop_id,
+            body.first_name,
+            body.last_name,
+            normalizedPhone,
+            body.email ?? null,
+            Boolean(body.marketing_sms_opt_in),
+            Boolean(body.marketing_email_opt_in),
+            mktUpdatedAt,
+          ],
         );
         customerId = insCust.rows[0]!.id;
+      } else if (body.marketing_sms_opt_in || body.marketing_email_opt_in) {
+        await client.query(
+          `UPDATE customers
+           SET marketing_sms_opt_in = CASE WHEN $1 THEN true ELSE marketing_sms_opt_in END,
+               marketing_email_opt_in = CASE WHEN $2 THEN true ELSE marketing_email_opt_in END,
+               marketing_opt_in_updated_at = now(),
+               updated_at = now()
+           WHERE id = $3`,
+          [Boolean(body.marketing_sms_opt_in), Boolean(body.marketing_email_opt_in), customerId],
+        );
       }
 
       const cleanVin = body.vin?.trim().toUpperCase() || null;
@@ -287,19 +395,21 @@ export function registerPublicBookingRoutes(app: FastifyInstance, ctx: AppContex
         vehicleId = insVeh.rows[0]!.id;
       }
 
+      const normalizedPromoCode = body.promo_code?.trim().toUpperCase() || null;
+
       const apptRes = await client.query(
         `INSERT INTO appointments (
            shop_id, customer_id, vehicle_id, tech_user_id, preferred_tech_user_id,
            scheduled_start, scheduled_end, estimated_hours, is_waiter, status, source,
-           request_ref, concern_summary, notes, virtual_diagnosis_jsonb, safety_triage_level
+           request_ref, concern_summary, notes, promo_code, virtual_diagnosis_jsonb, safety_triage_level
          ) VALUES (
            $1, $2, $3, $4, $4,
            $5::timestamptz, $6::timestamptz, '1.50', $7, 'REQUESTED', 'ONLINE_BOOKING',
-           $8, $9, $10, $11::jsonb, $12
+           $8, $9, $10, $11, $12::jsonb, $13
          )
          RETURNING id, shop_id, ro_id, advisor_user_id, tech_user_id, preferred_tech_user_id,
                    bay_label, scheduled_start, scheduled_end, estimated_hours, is_waiter,
-                   status, source, request_ref, concern_summary, notes,
+                   status, source, request_ref, concern_summary, notes, promo_code,
                    virtual_diagnosis_jsonb, safety_triage_level, version, created_at`,
         [
           shop.shop_id,
@@ -312,6 +422,7 @@ export function registerPublicBookingRoutes(app: FastifyInstance, ctx: AppContex
           requestRef,
           body.concern_summary,
           body.notes ?? null,
+          normalizedPromoCode,
           validatedDiagnosis ? JSON.stringify(validatedDiagnosis) : null,
           safetyTriageLevel,
         ],

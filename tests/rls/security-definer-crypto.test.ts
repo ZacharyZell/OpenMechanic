@@ -24,7 +24,7 @@ describe('Stage 2A SECURITY DEFINER Hardening & Tenant Secret Encryption AAD/Rot
     }
   });
 
-  it('verifies search_path pinning and PUBLIC privilege revocation on all 4 SECURITY DEFINER helpers', async () => {
+  it('verifies search_path pinning and PUBLIC privilege revocation on all 5 SECURITY DEFINER helpers', async () => {
     const fnRes = await pg.adminPool.query<{
       proname: string;
       prosecdef: boolean;
@@ -47,12 +47,13 @@ describe('Stage 2A SECURITY DEFINER Hardening & Tenant Secret Encryption AAD/Rot
            'authenticate_user_lookup',
            'list_user_shops',
            'resolve_webhook_shop',
-           'resolve_approval_token'
+           'resolve_approval_token',
+           'resolve_unsubscribe_token'
          )
        ORDER BY p.proname`,
     );
 
-    expect(fnRes.rows).toHaveLength(4);
+    expect(fnRes.rows).toHaveLength(5);
     for (const fn of fnRes.rows) {
       expect(fn.prosecdef, `${fn.proname} must be SECURITY DEFINER`).toBe(true);
       expect(fn.proconfig ?? [], `${fn.proname} must pin search_path`).toContain(
@@ -60,7 +61,7 @@ describe('Stage 2A SECURITY DEFINER Hardening & Tenant Secret Encryption AAD/Rot
       );
       expect(fn.public_exec, `PUBLIC must not execute ${fn.proname}`).toBe(false);
       expect(fn.app_exec, `om_app must be able to execute ${fn.proname}`).toBe(true);
-      if (fn.proname === 'resolve_approval_token') {
+      if (fn.proname === 'resolve_approval_token' || fn.proname === 'resolve_unsubscribe_token') {
         expect(fn.portal_exec).toBe(true);
       } else {
         expect(fn.portal_exec, `om_portal must NOT execute ${fn.proname}`).toBe(false);
@@ -180,6 +181,45 @@ describe('Stage 2A SECURITY DEFINER Hardening & Tenant Secret Encryption AAD/Rot
     );
     const revokedRes = await pg.portalPool.query('SELECT * FROM public.resolve_approval_token($1)', [revokedHash]);
     expect(revokedRes.rows).toHaveLength(0);
+  });
+
+  it('enforces resolve_unsubscribe_token zero-PII contract under om_portal', async () => {
+    const { shopAId, customerAId } = pg.seed;
+    const unsubRaw = 'rls_test_unsub_token_seed_value';
+    const unsubHash = createHash('sha256').update(unsubRaw).digest();
+
+    await pg.adminPool.query(
+      `UPDATE customers
+       SET marketing_sms_opt_in = true,
+           marketing_email_opt_in = false,
+           unsubscribe_token_hash = $1
+       WHERE id = $2 AND shop_id = $3`,
+      [unsubHash, customerAId, shopAId],
+    );
+
+    const resolved = await pg.portalPool.query<Record<string, unknown>>(
+      'SELECT * FROM public.resolve_unsubscribe_token($1)',
+      [unsubHash],
+    );
+    expect(resolved.rows).toHaveLength(1);
+    const row = resolved.rows[0]!;
+    expect(row.shop_id).toBe(shopAId);
+    expect(row.customer_id).toBe(customerAId);
+    expect(typeof row.shop_name).toBe('string');
+    expect(row.marketing_sms_opt_in).toBe(true);
+    expect(row.marketing_email_opt_in).toBe(false);
+    // Strict zero-PII contract: no name, email, or phone columns returned
+    expect(Object.keys(row).sort()).toEqual([
+      'customer_id',
+      'marketing_email_opt_in',
+      'marketing_sms_opt_in',
+      'shop_id',
+      'shop_name',
+    ]);
+
+    const badHash = createHash('sha256').update(`${unsubRaw}_unknown`).digest();
+    const missing = await pg.portalPool.query('SELECT * FROM public.resolve_unsubscribe_token($1)', [badHash]);
+    expect(missing.rows).toHaveLength(0);
   });
 
   it('rejects cross-tenant AES-256-GCM AAD tampering and supports key rotation via encryption_key_id on persisted vendor credentials', async () => {

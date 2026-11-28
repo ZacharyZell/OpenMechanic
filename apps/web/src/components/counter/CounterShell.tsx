@@ -15,6 +15,7 @@ import {
   BellRing,
   Building2,
   CalendarClock,
+  CalendarRange,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -24,6 +25,7 @@ import {
   LayoutGrid,
   LogIn,
   LogOut,
+  Megaphone,
   Menu,
   Package,
   Search,
@@ -32,6 +34,7 @@ import {
   Users,
   Wrench,
   X,
+  type LucideIcon,
 } from 'lucide-react';
 import { Badge, Button, Input, ModalSheet, ThemeToggle } from '@/components/ui';
 import {
@@ -323,8 +326,12 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
     ? 'New Vehicle Check-In'
     : pathname.startsWith('/counter/ro/')
       ? 'Service Order Builder'
-      : pathname.startsWith('/counter/schedule')
-        ? 'Appointments & Messages'
+      : pathname.startsWith('/counter/scheduler')
+        ? 'Shop Hours & Staff Roster'
+        : pathname.startsWith('/counter/campaigns')
+          ? 'Specials, Retention & Campaigns'
+          : pathname.startsWith('/counter/schedule')
+            ? 'Appointments & Messages'
         : pathname.startsWith('/counter/followups')
           ? 'Follow-Up Calls'
           : pathname.startsWith('/counter/customers')
@@ -339,7 +346,14 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
                     ? 'Shop Settings'
                     : 'Cars in Shop';
 
-  const dailyDeskLinks = [
+  const dailyDeskLinks: Array<{
+    href: string;
+    label: string;
+    shortcut: string | null;
+    active: boolean;
+    Icon: LucideIcon;
+    testId?: string;
+  }> = [
     {
       href: '/counter',
       label: 'Cars in Shop',
@@ -353,6 +367,14 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
       shortcut: shortcuts.dispatchLabel,
       active: pathname.startsWith('/counter/schedule'),
       Icon: CalendarClock,
+    },
+    {
+      href: '/counter/scheduler',
+      label: 'Hours & Staff',
+      shortcut: null,
+      active: pathname.startsWith('/counter/scheduler'),
+      Icon: CalendarRange,
+      testId: 'nav-scheduler',
     },
     {
       href: '/counter/customers',
@@ -377,7 +399,22 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
     },
   ];
 
-  const shopOfficeLinks = [
+  const shopOfficeLinks: Array<{
+    href: string;
+    label: string;
+    shortcut: string | null;
+    active: boolean;
+    Icon: LucideIcon;
+    testId?: string;
+  }> = [
+    {
+      href: '/counter/campaigns',
+      label: 'Specials & Campaigns',
+      shortcut: null,
+      active: pathname.startsWith('/counter/campaigns'),
+      Icon: Megaphone,
+      testId: 'nav-campaigns',
+    },
     {
       href: '/counter/reports',
       label: 'Money & Reports',
@@ -478,10 +515,11 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
                 Daily Desk
               </div>
             )}
-            {dailyDeskLinks.map(({ href, label, shortcut, active, Icon }) => (
+            {dailyDeskLinks.map(({ href, label, shortcut, active, Icon, testId }) => (
               <Link
                 key={href}
                 href={href}
+                data-testid={testId}
                 aria-current={active ? 'page' : undefined}
                 title={isCollapsed ? label : undefined}
                 className={[
@@ -518,10 +556,11 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
                 Shop Office
               </div>
             )}
-            {shopOfficeLinks.map(({ href, label, active, Icon }) => (
+            {shopOfficeLinks.map(({ href, label, active, Icon, testId }) => (
               <Link
                 key={href}
                 href={href}
+                data-testid={testId}
                 aria-current={active ? 'page' : undefined}
                 title={isCollapsed ? label : undefined}
                 className={[

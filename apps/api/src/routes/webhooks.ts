@@ -1,6 +1,7 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
-import { ApiError } from '../auth.js';
+import { normalizeSmsComplianceKeyword } from '@openmechanic/contracts';
+import { appendAuditLog, ApiError } from '../auth.js';
 import { runTenantTx, type AppContext } from '../db.js';
 import { loadDecryptedIntegrationCredentials } from './integrations.js';
 
@@ -222,21 +223,79 @@ export function registerWebhookRoutes(app: FastifyInstance, ctx: AppContext): vo
 
         if (normalizedProvider === 'twilio' && typeof payload['Body'] === 'string' && payload['Body'].trim()) {
           const fromRaw = String(payload['From'] ?? '');
-          const digits = fromRaw.replace(/\D/g, '').slice(-10);
-          if (digits.length >= 7) {
-            const custRes = await client.query<{ id: string }>(
-              `SELECT id FROM customers
-               WHERE regexp_replace(COALESCE(phone_e164, ''), '\\D', '', 'g') LIKE '%' || $1
-               LIMIT 1`,
-              [digits],
-            );
-            const customer = custRes.rows[0];
-            if (customer) {
+          const bodyText = String(payload['Body']).trim();
+          const allDigits = fromRaw.replace(/\D/g, '');
+          const last10 = allDigits.length >= 10 ? allDigits.slice(-10) : '';
+
+          if (allDigits.length >= 7) {
+            const matchedCustRes = last10
+              ? await client.query<{ id: string }>(
+                  `SELECT id FROM customers
+                   WHERE right(regexp_replace(COALESCE(phone_e164, ''), '\\D', '', 'g'), 10) = $1
+                   ORDER BY updated_at DESC`,
+                  [last10],
+                )
+              : await client.query<{ id: string }>(
+                  `SELECT id FROM customers
+                   WHERE regexp_replace(COALESCE(phone_e164, ''), '\\D', '', 'g') = $1
+                   ORDER BY updated_at DESC`,
+                  [allDigits],
+                );
+
+            const matchedIds = matchedCustRes.rows.map((r) => r.id);
+            const compliance = normalizeSmsComplianceKeyword(bodyText);
+
+            if (matchedIds.length > 0 && compliance.action === 'OPT_OUT') {
+              await client.query(
+                `UPDATE customers
+                 SET marketing_sms_opt_in = false,
+                     sms_opt_in = false,
+                     marketing_opt_in_updated_at = now()
+                 WHERE id = ANY($1::uuid[])`,
+                [matchedIds],
+              );
+              for (const cid of matchedIds) {
+                await appendAuditLog(client, {
+                  shopId,
+                  actorUserId: null,
+                  actorRole: 'WEBHOOK_TWILIO',
+                  entityType: 'customer',
+                  entityId: cid,
+                  action: 'TWILIO_SMS_OPT_OUT',
+                  after: { keyword: compliance.keyword, from_digits: last10 || allDigits },
+                  ipAddress: request.ip,
+                });
+              }
+            } else if (matchedIds.length > 0 && compliance.action === 'OPT_IN') {
+              await client.query(
+                `UPDATE customers
+                 SET marketing_sms_opt_in = true,
+                     sms_opt_in = true,
+                     marketing_opt_in_updated_at = now()
+                 WHERE id = ANY($1::uuid[])`,
+                [matchedIds],
+              );
+              for (const cid of matchedIds) {
+                await appendAuditLog(client, {
+                  shopId,
+                  actorUserId: null,
+                  actorRole: 'WEBHOOK_TWILIO',
+                  entityType: 'customer',
+                  entityId: cid,
+                  action: 'TWILIO_SMS_OPT_IN',
+                  after: { keyword: compliance.keyword, from_digits: last10 || allDigits },
+                  ipAddress: request.ip,
+                });
+              }
+            }
+
+            const primaryCustomer = matchedCustRes.rows[0];
+            if (primaryCustomer) {
               const roRes = await client.query<{ id: string; advisor_user_id: string | null }>(
                 `SELECT id, advisor_user_id FROM repair_orders
                  WHERE customer_id = $1 AND lane_status <> 'VOIDED'
                  ORDER BY created_at DESC LIMIT 1`,
-                [customer.id],
+                [primaryCustomer.id],
               );
               const ro = roRes.rows[0] ?? null;
               await client.query(
@@ -247,9 +306,9 @@ export function registerWebhookRoutes(app: FastifyInstance, ctx: AppContext): vo
                 [
                   shopId,
                   ro?.id ?? null,
-                  customer.id,
+                  primaryCustomer.id,
                   ro?.advisor_user_id ?? null,
-                  String(payload['Body']).trim(),
+                  bodyText,
                   fromRaw || null,
                   payload['To'] ? String(payload['To']) : null,
                   providerEventId,
@@ -257,7 +316,7 @@ export function registerWebhookRoutes(app: FastifyInstance, ctx: AppContext): vo
               );
               messageCreated = true;
               roIdForEvent = ro?.id ?? null;
-              customerIdForEvent = customer.id;
+              customerIdForEvent = primaryCustomer.id;
             }
           }
         }

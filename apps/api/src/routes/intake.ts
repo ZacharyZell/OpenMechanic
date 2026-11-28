@@ -25,6 +25,8 @@ const CreateCustomerBodySchema = z.object({
   phone_e164: z.string().trim().nullable().optional(),
   email: z.string().email().nullable().optional(),
   sms_opt_in: z.boolean().optional().default(false),
+  marketing_sms_opt_in: z.boolean().optional().default(false),
+  marketing_email_opt_in: z.boolean().optional().default(false),
   tax_exempt: z.boolean().optional().default(false),
   tax_exempt_cert_no: z.string().trim().nullable().optional(),
   fee_exempt: z.boolean().optional().default(false),
@@ -65,6 +67,8 @@ const CreateRoBodySchema = z.object({
   promised_at: z.string().datetime({ offset: true }).nullable().optional(),
   create_initial_job: z.boolean().optional().default(true),
   initial_job_title: z.string().trim().optional(),
+  promo_coupon_id: z.string().uuid().nullable().optional(),
+  attributed_campaign_id: z.string().uuid().nullable().optional(),
 });
 
 export function registerIntakeRoutes(
@@ -107,14 +111,18 @@ export function registerIntakeRoutes(
     const body = CreateCustomerBodySchema.parse(request.body);
 
     const customer = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const mktUpdatedAt =
+        body.marketing_sms_opt_in || body.marketing_email_opt_in ? new Date().toISOString() : null;
       const res = await client.query(
         `INSERT INTO customers (
            shop_id, customer_type, first_name, last_name, company_name,
-           phone_e164, email, sms_opt_in, tax_exempt, tax_exempt_cert_no,
+           phone_e164, email, sms_opt_in, marketing_sms_opt_in, marketing_email_opt_in,
+           marketing_opt_in_updated_at, tax_exempt, tax_exempt_cert_no,
            fee_exempt, payment_terms_days
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
          RETURNING id, shop_id, customer_type, first_name, last_name, company_name,
-                   phone_e164, email, sms_opt_in, tax_exempt, tax_exempt_cert_no,
+                   phone_e164, email, sms_opt_in, marketing_sms_opt_in, marketing_email_opt_in,
+                   marketing_opt_in_updated_at, tax_exempt, tax_exempt_cert_no,
                    fee_exempt, fleet_credit_limit_cents, payment_terms_days, version`,
         [
           session.shopId,
@@ -125,6 +133,9 @@ export function registerIntakeRoutes(
           body.phone_e164 ?? null,
           body.email ?? null,
           body.sms_opt_in,
+          Boolean(body.marketing_sms_opt_in),
+          Boolean(body.marketing_email_opt_in),
+          mktUpdatedAt,
           body.tax_exempt,
           body.tax_exempt_cert_no ?? null,
           body.fee_exempt,
@@ -289,8 +300,8 @@ export function registerIntakeRoutes(
         `INSERT INTO repair_orders (
            shop_id, ro_number, customer_id, vehicle_id, advisor_user_id, lead_tech_user_id,
            bay_label, key_tag, is_waiter, fleet_po_number, lane_status, odometer_in,
-           customer_concern, old_parts_return_pref, promised_at
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'INTAKE', $11, $12, $13, $14)
+           customer_concern, old_parts_return_pref, promised_at, promo_coupon_id, attributed_campaign_id
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'INTAKE', $11, $12, $13, $14, $15, $16)
          RETURNING *`,
         [
           session.shopId,
@@ -307,6 +318,8 @@ export function registerIntakeRoutes(
           body.customer_concern ?? null,
           body.old_parts_return_pref,
           body.promised_at ?? null,
+          body.promo_coupon_id ?? null,
+          body.attributed_campaign_id ?? null,
         ],
       );
       const ro = roRes.rows[0]!;

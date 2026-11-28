@@ -227,6 +227,10 @@ export const customers = pgTable('customers', {
   phoneE164: text('phone_e164'),
   email: text('email'),
   smsOptIn: boolean('sms_opt_in').notNull().default(false),
+  marketingSmsOptIn: boolean('marketing_sms_opt_in').notNull().default(false),
+  marketingEmailOptIn: boolean('marketing_email_opt_in').notNull().default(false),
+  marketingOptInUpdatedAt: timestamp('marketing_opt_in_updated_at', { withTimezone: true }),
+  unsubscribeTokenHash: bytea('unsubscribe_token_hash'),
   taxExempt: boolean('tax_exempt').notNull().default(false),
   taxExemptCertNo: text('tax_exempt_cert_no'),
   feeExempt: boolean('fee_exempt').notNull().default(false),
@@ -358,6 +362,8 @@ export const repairOrders = pgTable('repair_orders', {
   lockedFinancialVersion: integer('locked_financial_version').notNull().default(0),
   finalizedInvoiceId: uuid('finalized_invoice_id'),
   promisedCeilingCents: bigint('promised_ceiling_cents', { mode: 'bigint' }).notNull().default(0n),
+  promoCouponId: uuid('promo_coupon_id'),
+  attributedCampaignId: uuid('attributed_campaign_id'),
   version: integer('version').notNull().default(1),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
@@ -924,6 +930,7 @@ export const appointments = pgTable('appointments', {
   status: text('status').notNull().default('BOOKED'),
   source: text('source').notNull().default('COUNTER'),
   requestRef: text('request_ref'),
+  promoCode: text('promo_code'),
   preferredTechUserId: uuid('preferred_tech_user_id').references(() => users.id),
   virtualDiagnosisJsonb: jsonb('virtual_diagnosis_jsonb'),
   safetyTriageLevel: text('safety_triage_level'),
@@ -1253,5 +1260,157 @@ export const customerReviews = pgTable('customer_reviews', {
   shopRespondedAt: timestamp('shop_responded_at', { withTimezone: true }),
   isVerifiedRo: boolean('is_verified_ro').notNull().default(true),
   isPublished: boolean('is_published').notNull().default(true),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+// ============================================================================
+// 18. Business Scheduler, Promotions, Lifecycle Rules & Campaigns (V1.10)
+// ============================================================================
+
+export const shopScheduleExceptions = pgTable('shop_schedule_exceptions', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id),
+  exceptionDate: date('exception_date').notNull(),
+  exceptionType: text('exception_type').notNull(),
+  openTime: time('open_time'),
+  closeTime: time('close_time'),
+  label: text('label').notNull(),
+  notes: text('notes'),
+  createdByUserId: uuid('created_by_user_id').references(() => users.id),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const employeeWeeklySchedules = pgTable('employee_weekly_schedules', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id),
+  userId: uuid('user_id')
+    .notNull()
+    .references(() => users.id),
+  dayOfWeek: smallint('day_of_week').notNull(),
+  isWorking: boolean('is_working').notNull().default(true),
+  shiftStartLocal: time('shift_start_local').notNull().default('08:00:00'),
+  shiftEndLocal: time('shift_end_local').notNull().default('17:00:00'),
+  lunchStartLocal: time('lunch_start_local'),
+  lunchEndLocal: time('lunch_end_local'),
+  primaryBayLabel: text('primary_bay_label'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const employeeTimeOff = pgTable('employee_time_off', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id),
+  userId: uuid('user_id')
+    .notNull()
+    .references(() => users.id),
+  startDate: date('start_date').notNull(),
+  endDate: date('end_date').notNull(),
+  timeOffType: text('time_off_type').notNull().default('VACATION'),
+  status: text('status').notNull().default('PENDING'),
+  reason: text('reason'),
+  reviewedByUserId: uuid('reviewed_by_user_id').references(() => users.id),
+  reviewedAt: timestamp('reviewed_at', { withTimezone: true }),
+  reviewNote: text('review_note'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const promoCoupons = pgTable('promo_coupons', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id),
+  code: text('code').notNull(),
+  title: text('title').notNull(),
+  description: text('description'),
+  discountType: text('discount_type').notNull(),
+  discountValue: bigint('discount_value', { mode: 'bigint' }).notNull(),
+  minRoSubtotalCents: bigint('min_ro_subtotal_cents', { mode: 'bigint' }).notNull().default(0n),
+  maxDiscountCents: bigint('max_discount_cents', { mode: 'bigint' }),
+  appliesToScope: text('applies_to_scope').notNull().default('ALL'),
+  startsAt: timestamp('starts_at', { withTimezone: true }),
+  expiresAt: timestamp('expires_at', { withTimezone: true }),
+  maxRedemptions: integer('max_redemptions'),
+  redemptionCount: integer('redemption_count').notNull().default(0),
+  showOnStorefront: boolean('show_on_storefront').notNull().default(false),
+  isActive: boolean('is_active').notNull().default(true),
+  createdByUserId: uuid('created_by_user_id').references(() => users.id),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const automationRules = pgTable('automation_rules', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id),
+  ruleType: text('rule_type').notNull(),
+  name: text('name').notNull(),
+  channel: text('channel').notNull().default('SMS'),
+  isEnabled: boolean('is_enabled').notNull().default(false),
+  delayHours: integer('delay_hours').notNull().default(0),
+  delayDays: integer('delay_days').notNull().default(0),
+  cadenceDays: integer('cadence_days').notNull().default(90),
+  cadenceMiles: integer('cadence_miles'),
+  messageTemplate: text('message_template').notNull(),
+  promoCouponId: uuid('promo_coupon_id').references(() => promoCoupons.id),
+  lastRunAt: timestamp('last_run_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const campaigns = pgTable('campaigns', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id),
+  name: text('name').notNull(),
+  channel: text('channel').notNull().default('SMS'),
+  segmentType: text('segment_type').notNull(),
+  segmentFilterJsonb: jsonb('segment_filter_jsonb').notNull().default({}),
+  subjectLine: text('subject_line'),
+  messageBody: text('message_body').notNull(),
+  promoCouponId: uuid('promo_coupon_id').references(() => promoCoupons.id),
+  status: text('status').notNull().default('DRAFT'),
+  scheduledFor: timestamp('scheduled_for', { withTimezone: true }),
+  sentAt: timestamp('sent_at', { withTimezone: true }),
+  recipientsTargeted: integer('recipients_targeted').notNull().default(0),
+  sentCount: integer('sent_count').notNull().default(0),
+  failedCount: integer('failed_count').notNull().default(0),
+  suppressedCount: integer('suppressed_count').notNull().default(0),
+  createdByUserId: uuid('created_by_user_id').references(() => users.id),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const campaignDeliveries = pgTable('campaign_deliveries', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id),
+  campaignId: uuid('campaign_id').references(() => campaigns.id),
+  automationRuleId: uuid('automation_rule_id').references(() => automationRules.id),
+  customerId: uuid('customer_id')
+    .notNull()
+    .references(() => customers.id),
+  vehicleId: uuid('vehicle_id').references(() => vehicles.id),
+  appointmentId: uuid('appointment_id').references(() => appointments.id),
+  roId: uuid('ro_id').references(() => repairOrders.id),
+  messageClass: text('message_class').notNull(),
+  channel: text('channel').notNull(),
+  status: text('status').notNull(),
+  dedupKey: text('dedup_key').notNull(),
+  renderedBody: text('rendered_body').notNull(),
+  providerMessageId: text('provider_message_id'),
+  smsShareUri: text('sms_share_uri'),
+  errorMessage: text('error_message'),
+  sentAt: timestamp('sent_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });

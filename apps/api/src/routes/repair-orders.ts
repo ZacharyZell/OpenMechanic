@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import {
+  ApplyRoPromoBodySchema,
   assertTeardownReadyForAuth,
   buildSmsShareUri,
   DiscountTaxScopeSchema,
@@ -18,12 +19,14 @@ import {
   TeardownMetaSchema,
 } from '@openmechanic/contracts';
 import {
+  FinanceMathError,
   assertTransitionRepairOrder,
   assertTransitionRoRevision,
+  calculatePromoDiscountCents,
   evaluatePoSlaStatus,
   validateBarCeilingOverrun,
 } from '@openmechanic/finance';
-import { appendAuditLog, ApiError, requireAuth } from '../auth.js';
+import { appendAuditLog, ApiError, requireAuth, requireRoles } from '../auth.js';
 import { runTenantTx, type AppContext } from '../db.js';
 import {
   computeRoFinancialSummary,
@@ -35,6 +38,7 @@ import {
   toSafeNumber,
   type DbLineItemRow,
 } from '../financial-service.js';
+import { formatPromoDto } from './campaigns.js';
 
 const UpdateRoBodySchema = z.object({
   expected_version: z.number().int().positive(),
@@ -417,10 +421,43 @@ async function buildFullRoDetail(
     ? financialSummary.grand_total_cents - Number(authorizedCeilingCents)
     : 0;
 
+  let appliedPromo = null;
+  if (ro.promo_coupon_id) {
+    const promoRes = await client.query(
+      `SELECT id, shop_id, code, title, description, discount_type, discount_value,
+              min_ro_subtotal_cents, max_discount_cents, applies_to_scope,
+              starts_at, expires_at, max_redemptions, redemption_count,
+              show_on_storefront, is_active, created_at, updated_at
+       FROM promo_coupons WHERE id = $1`,
+      [ro.promo_coupon_id],
+    );
+    if (promoRes.rows[0]) {
+      appliedPromo = formatPromoDto(promoRes.rows[0]);
+    }
+  }
+
+  const apptPromoRes = await client.query<{ promo_code: string | null }>(
+    `SELECT promo_code FROM appointments
+     WHERE ro_id = $1 AND promo_code IS NOT NULL
+     ORDER BY created_at DESC LIMIT 1`,
+    [roId],
+  );
+  const promoDiscountCents = ro.promo_coupon_id
+    ? linesRes.rows
+        .filter((l) => l.line_type === 'DISCOUNT')
+        .reduce((acc, l) => acc + Math.abs(toSafeNumber(l.line_subtotal_cents)), 0)
+    : 0;
+
   return {
     ro: roObj,
     repair_order: roObj,
     shop: pricingCtx.shop,
+    promo_coupon_id: (ro.promo_coupon_id as string | null) ?? null,
+    attributed_campaign_id: (ro.attributed_campaign_id as string | null) ?? null,
+    promo_coupon: appliedPromo,
+    applied_promo: appliedPromo,
+    booked_promo_code: apptPromoRes.rows[0]?.promo_code ?? null,
+    promo_discount_cents: promoDiscountCents,
     customer: {
       ...custRes.rows[0],
       fleet_credit_limit_cents: toSafeNumber(custRes.rows[0]?.fleet_credit_limit_cents),
@@ -1824,5 +1861,277 @@ export function registerRepairOrderRoutes(app: FastifyInstance, ctx: AppContext)
 
     ctx.events.publish(session.shopId, 'portal.customer_authorized', { roId: id });
     return reply.code(201).send(out);
+  });
+
+  app.post('/v1/repair-orders/:id/apply-promo', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+    requireRoles(session, ['OWNER', 'MANAGER', 'SERVICE_ADVISOR']);
+    const { id } = request.params as { id: string };
+    const body = ApplyRoPromoBodySchema.parse(request.body ?? {});
+    const normalizedCode = body.promo_code.trim().toUpperCase();
+    const headerIdem = request.headers['idempotency-key'];
+    const bodyWithOptionalIdem = request.body as { idempotency_key?: string } | undefined;
+    const idempotencyKey =
+      (typeof headerIdem === 'string' && headerIdem.trim()) ||
+      bodyWithOptionalIdem?.idempotency_key?.trim() ||
+      null;
+
+    const out = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const reqHash = sha256Json({ roId: id, promoCode: normalizedCode });
+      if (idempotencyKey) {
+        const existingIdem = await client.query<{
+          request_hash: string;
+          response_status: number;
+          response_jsonb: Record<string, unknown>;
+        }>(
+          `SELECT request_hash, response_status, response_jsonb
+           FROM idempotency_keys
+           WHERE shop_id = $1 AND scope = 'PROMO_REDEEM' AND idempotency_key = $2`,
+          [session.shopId, idempotencyKey],
+        );
+        if (existingIdem.rows[0]) {
+          if (existingIdem.rows[0].request_hash !== reqHash) {
+            throw new ApiError(
+              409,
+              'IDEMPOTENCY_KEY_REUSED',
+              'Idempotency-Key was already used for a different promo redemption',
+            );
+          }
+          return {
+            status: existingIdem.rows[0].response_status,
+            payload: { ...existingIdem.rows[0].response_jsonb, idempotent_replay: true },
+            replayed: true,
+          };
+        }
+      }
+
+      const roRes = await client.query('SELECT * FROM repair_orders WHERE id = $1 FOR UPDATE', [
+        id,
+      ]);
+      const ro = roRes.rows[0];
+      if (!ro) {
+        throw new ApiError(404, 'RO_NOT_FOUND', 'Repair order not found');
+      }
+      if (ro.version !== body.expected_version) {
+        throw new ApiError(409, 'VERSION_CONFLICT', 'Repair order version mismatch', {
+          current_version: ro.version,
+        });
+      }
+      if (ro.lane_status === 'INVOICED' || ro.lane_status === 'CLOSED') {
+        throw new ApiError(
+          409,
+          'RO_ALREADY_INVOICED',
+          'Cannot apply promo code to an invoiced or closed repair order',
+        );
+      }
+      if (ro.promo_coupon_id) {
+        throw new ApiError(
+          409,
+          'PROMO_ALREADY_APPLIED',
+          'A promo coupon has already been applied to this repair order',
+        );
+      }
+
+      const promoRes = await client.query(
+        `SELECT * FROM promo_coupons WHERE code = $1 FOR UPDATE`,
+        [normalizedCode],
+      );
+      const promo = promoRes.rows[0];
+      if (!promo) {
+        throw new ApiError(404, 'PROMO_NOT_FOUND', `Promo code ${normalizedCode} not found`);
+      }
+      if (!promo.is_active) {
+        throw new ApiError(422, 'PROMO_INACTIVE', `Promo code ${normalizedCode} is inactive`);
+      }
+      const nowMs = Date.now();
+      if (promo.starts_at && Date.parse(promo.starts_at) > nowMs) {
+        throw new ApiError(422, 'PROMO_NOT_STARTED', `Promo code ${normalizedCode} is not active yet`);
+      }
+      if (promo.expires_at && Date.parse(promo.expires_at) <= nowMs) {
+        throw new ApiError(422, 'PROMO_EXPIRED', `Promo code ${normalizedCode} has expired`);
+      }
+      if (
+        promo.max_redemptions !== null &&
+        promo.max_redemptions !== undefined &&
+        Number(promo.redemption_count) >= Number(promo.max_redemptions)
+      ) {
+        throw new ApiError(
+          422,
+          'PROMO_REDEMPTION_LIMIT_REACHED',
+          `Promo code ${normalizedCode} has reached its maximum redemptions`,
+        );
+      }
+
+      const jobsRes = await client.query<{ id: string }>(
+        'SELECT id FROM jobs WHERE ro_id = $1 ORDER BY sort_order ASC, created_at ASC LIMIT 1',
+        [id],
+      );
+      const targetJobId = jobsRes.rows[0]?.id;
+      if (!targetJobId) {
+        throw new ApiError(422, 'RO_HAS_NO_JOBS', 'Repair order must have at least one job before applying a promo');
+      }
+
+      const linesRes = await client.query<DbLineItemRow>(
+        'SELECT * FROM line_items WHERE ro_id = $1 ORDER BY sort_order ASC',
+        [id],
+      );
+
+      let calc;
+      try {
+        calc = calculatePromoDiscountCents({
+          discountType: promo.discount_type,
+          discountValue: toBigInt(promo.discount_value),
+          minRoSubtotalCents: toBigInt(promo.min_ro_subtotal_cents),
+          maxDiscountCents:
+            promo.max_discount_cents !== null && promo.max_discount_cents !== undefined
+              ? toBigInt(promo.max_discount_cents)
+              : null,
+          appliesToScope: promo.applies_to_scope,
+          lines: linesRes.rows.map((l) => ({
+            lineType: l.line_type,
+            lineSubtotalCents: toBigInt(l.line_subtotal_cents),
+            discountAmountCents:
+              l.line_type === 'DISCOUNT' ? toBigInt(l.discount_cents) : undefined,
+            discountTaxScope: l.discount_tax_scope ?? undefined,
+          })),
+        });
+      } catch (err) {
+        if (err instanceof FinanceMathError) {
+          throw new ApiError(422, 'PROMO_ELIGIBILITY_FAILED', err.message);
+        }
+        throw err;
+      }
+
+      const pricingCtx = await loadShopPricingContext(client, session.shopId);
+      const custVehPricing = await loadCustomerAndVehiclePricing(
+        client,
+        ro.customer_id as string,
+        ro.vehicle_id as string,
+      );
+
+      const resolved = resolveNewLineItemFinancials({
+        lineType: 'DISCOUNT',
+        qty: 1,
+        billedHours: 0,
+        unitCostCents: 0,
+        unitPriceCents: 0,
+        corePriceCents: 0,
+        discountCents: Number(calc.discountCents),
+        discountTaxScope: calc.discountTaxScope,
+        laborRateCents: 0,
+        pricingCtx,
+        customerLaborMatrix: custVehPricing.customerLaborMatrix,
+        customerPartsMatrix: custVehPricing.customerPartsMatrix,
+        vehicleOverrideRateCents: custVehPricing.vehicleOverrideRateCents,
+      });
+
+      const sortRes = await client.query<{ max_sort: number | null }>(
+        'SELECT MAX(sort_order) AS max_sort FROM line_items WHERE ro_id = $1',
+        [id],
+      );
+      const sortOrder = (sortRes.rows[0]?.max_sort ?? 0) + 1;
+
+      await client.query(
+        `INSERT INTO line_items (
+           shop_id, ro_id, job_id, line_type, discount_tax_scope, part_condition,
+           description, qty, billed_hours, flagged_hours, unit_cost_cents, unit_price_cents,
+           core_cost_cents, core_price_cents, discount_cents, line_subtotal_cents,
+           is_taxable, tax_category, labor_rate_cents, sort_order
+         ) VALUES (
+           $1, $2, $3, 'DISCOUNT', $4, 'NONE',
+           $5, 1.0000, 0.00, 0.00, 0, 0,
+           0, 0, $6, $7,
+           $8, $9, 0, $10
+         )`,
+        [
+          session.shopId,
+          id,
+          targetJobId,
+          calc.discountTaxScope,
+          `Promo ${promo.code}: ${promo.title}`,
+          calc.discountCents.toString(),
+          resolved.lineSubtotalCents.toString(),
+          resolved.isTaxable,
+          resolved.taxCategory,
+          sortOrder,
+        ],
+      );
+
+      await client.query(
+        `UPDATE promo_coupons
+         SET redemption_count = redemption_count + 1, updated_at = now()
+         WHERE id = $1`,
+        [promo.id],
+      );
+
+      // Attribute recent campaign send (within 30d) for this customer if not already attributed
+      let inferredCampaignId: string | null = (ro.attributed_campaign_id as string | null) ?? null;
+      if (!inferredCampaignId) {
+        const campHit = await client.query<{ campaign_id: string }>(
+          `SELECT cd.campaign_id
+           FROM campaign_deliveries cd
+           JOIN campaigns c ON c.id = cd.campaign_id
+           WHERE cd.customer_id = $1
+             AND cd.campaign_id IS NOT NULL
+             AND cd.status IN ('SENT', 'MANUAL_URI')
+             AND COALESCE(cd.sent_at, cd.created_at) >= now() - interval '30 days'
+             AND (c.promo_coupon_id = $2 OR c.promo_coupon_id IS NULL)
+           ORDER BY CASE WHEN c.promo_coupon_id = $2 THEN 0 ELSE 1 END,
+                    COALESCE(cd.sent_at, cd.created_at) DESC
+           LIMIT 1`,
+          [ro.customer_id, promo.id],
+        );
+        inferredCampaignId = campHit.rows[0]?.campaign_id ?? null;
+      }
+
+      await client.query(
+        `UPDATE repair_orders
+         SET promo_coupon_id = $1,
+             attributed_campaign_id = COALESCE(attributed_campaign_id, $2),
+             version = version + 1,
+             updated_at = now()
+         WHERE id = $3`,
+        [promo.id, inferredCampaignId, id],
+      );
+
+      const full = await buildFullRoDetail(client, session.shopId, id);
+      const responsePayload = {
+        ...full,
+        promo_discount_cents: Number(calc.discountCents),
+      };
+
+      if (idempotencyKey) {
+        await client.query(
+          `INSERT INTO idempotency_keys (
+             shop_id, scope, idempotency_key, request_hash, response_status, response_jsonb
+           ) VALUES ($1, 'PROMO_REDEEM', $2, $3, 200, $4::jsonb)`,
+          [session.shopId, idempotencyKey, reqHash, JSON.stringify(responsePayload)],
+        );
+      }
+
+      await appendAuditLog(client, {
+        shopId: session.shopId,
+        actorUserId: session.userId,
+        actorRole: session.roleCode,
+        entityType: 'repair_order',
+        entityId: id,
+        action: 'APPLY_PROMO_COUPON',
+        after: {
+          promo_code: promo.code,
+          promo_coupon_id: promo.id,
+          discount_cents: Number(calc.discountCents),
+          attributed_campaign_id: inferredCampaignId,
+        },
+        ipAddress: request.ip,
+      });
+
+      return { status: 200, payload: responsePayload, replayed: false };
+    });
+
+    if (!out.replayed) {
+      ctx.events.publish(session.shopId, 'ro.updated', { roId: id });
+      ctx.events.publish(session.shopId, 'campaign.updated', { kind: 'promo_redemption', roId: id });
+    }
+    return reply.code(out.status).send(out.payload);
   });
 }

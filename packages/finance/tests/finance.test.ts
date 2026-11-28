@@ -10,6 +10,7 @@ import {
   assertTransitionPurchaseOrder,
   assertTransitionRepairOrder,
   assertTransitionRoRevision,
+  calculateCampaignRoiMetrics,
   calculateCoreReturnCredit,
   calculateInvoiceBalance,
   calculateLineSubtotal,
@@ -18,6 +19,7 @@ import {
   calculatePartSellPrice,
   calculatePartsGpBps,
   calculatePoPartsSubtotalCents,
+  calculatePromoDiscountCents,
   calculateRoTotalsAndTax,
   calculateShopSuppliesFee,
   calculateVirtualRepairEstimateRange,
@@ -684,6 +686,94 @@ describe('@openmechanic/finance', () => {
       expect(caEst.tiers[1]!.partsLowCents).toBe(13_000n);
       expect(caEst.tiers[1]!.taxLowCents).toBe(1_203n);
       expect(JSON.stringify(caEst, (_k, v) => (typeof v === 'bigint' ? v.toString() : v))).not.toContain('unitCost');
+    });
+
+    it('calculates V1.10 BigInt promo discounts accounting for existing DISCOUNT lines and computes campaign ROI', () => {
+      const fixed = calculatePromoDiscountCents({
+        discountType: 'FIXED_CENTS',
+        discountValue: 2_500n,
+        minRoSubtotalCents: 15_000n,
+        maxDiscountCents: null,
+        appliesToScope: 'ALL',
+        lines: [
+          { lineType: 'PART', lineSubtotalCents: 12_000n },
+          { lineType: 'REPAIR_LABOR', lineSubtotalCents: 10_000n },
+        ],
+      });
+      expect(fixed.eligibleSubtotalCents).toBe(22_000n);
+      expect(fixed.existingDiscountCents).toBe(0n);
+      expect(fixed.remainingEligibleCents).toBe(22_000n);
+      expect(fixed.discountCents).toBe(2_500n);
+      expect(fixed.discountTaxScope).toBe('PRO_RATA_BY_SUBTOTAL');
+
+      // Existing $210 manual discount leaves only $10 remaining on $220 RO -> clamps $25 promo to $10
+      const clampedWithExisting = calculatePromoDiscountCents({
+        discountType: 'FIXED_CENTS',
+        discountValue: 2_500n,
+        minRoSubtotalCents: 15_000n,
+        maxDiscountCents: null,
+        appliesToScope: 'ALL',
+        lines: [
+          { lineType: 'PART', lineSubtotalCents: 12_000n },
+          { lineType: 'REPAIR_LABOR', lineSubtotalCents: 10_000n },
+          { lineType: 'DISCOUNT', lineSubtotalCents: -21_000n, discountTaxScope: 'PRO_RATA_BY_SUBTOTAL' },
+        ],
+      });
+      expect(clampedWithExisting.remainingEligibleCents).toBe(1_000n);
+      expect(clampedWithExisting.discountCents).toBe(1_000n);
+
+      // Percent + max cap on LABOR_ONLY
+      const cappedPct = calculatePromoDiscountCents({
+        discountType: 'PERCENT_BPS',
+        discountValue: 1_500n,
+        minRoSubtotalCents: 10_000n,
+        maxDiscountCents: 3_000n,
+        appliesToScope: 'LABOR_ONLY',
+        lines: [
+          { lineType: 'PART', lineSubtotalCents: 18_000n },
+          { lineType: 'REPAIR_LABOR', lineSubtotalCents: 25_000n },
+        ],
+      });
+      expect(cappedPct.eligibleSubtotalCents).toBe(25_000n);
+      expect(cappedPct.discountCents).toBe(3_000n);
+      expect(cappedPct.discountTaxScope).toBe('LABOR_ONLY');
+
+      expect(() =>
+        calculatePromoDiscountCents({
+          discountType: 'FIXED_CENTS',
+          discountValue: 2_500n,
+          minRoSubtotalCents: 15_000n,
+          maxDiscountCents: null,
+          appliesToScope: 'ALL',
+          lines: [{ lineType: 'PART', lineSubtotalCents: 14_999n }],
+        }),
+      ).toThrow(FinanceMathError);
+
+      const roiZero = calculateCampaignRoiMetrics({
+        recipientsTargeted: 10n,
+        sentCount: 0n,
+        suppressedCount: 10n,
+        failedCount: 0n,
+        attributedRos: [],
+      });
+      expect(roiZero.conversionRateBps).toBe(0n);
+      expect(roiZero.revenuePerSentCents).toBe(0n);
+
+      const roi = calculateCampaignRoiMetrics({
+        recipientsTargeted: 5n,
+        sentCount: 3n,
+        suppressedCount: 2n,
+        failedCount: 0n,
+        attributedRos: [
+          { invoiceGrandTotalCents: 42_500n, promoDiscountCents: 2_500n },
+          { invoiceGrandTotalCents: 20_000n, promoDiscountCents: 1_500n },
+        ],
+      });
+      expect(roi.attributedRoCount).toBe(2n);
+      expect(roi.attributedGrossRevenueCents).toBe(62_500n);
+      expect(roi.attributedDiscountCents).toBe(4_000n);
+      expect(roi.conversionRateBps).toBe(6_667n);
+      expect(roi.revenuePerSentCents).toBe(20_833n);
     });
   });
 });

@@ -11,12 +11,14 @@ import {
 import {
   MAX_MARKETPLACE_COMMISSION_BPS,
   STATE_TAX_PROFILES,
+  calculateCampaignRoiMetrics,
   calculateCoreReturnCredit,
   calculateInvoiceBalance,
   calculateLineSubtotal,
   calculateMarketplaceFeeCents,
   calculatePartLinePricing,
   calculatePoPartsSubtotalCents,
+  calculatePromoDiscountCents,
   calculateRoTotalsAndTax,
   calculateVirtualRepairEstimateRange,
   computePromisedEtaAt,
@@ -547,8 +549,75 @@ describe('@openmechanic/finance property-based invariants (10,000+ cases)', () =
 
           expect(res.tiers[0]!.totalLowCents <= res.tiers[1]!.totalLowCents).toBe(true);
           expect(res.tiers[1]!.totalLowCents <= res.tiers[2]!.totalLowCents).toBe(true);
-          expect(res.tiers[0]!.totalHighCents <= res.tiers[1]!.totalHighCents).toBe(true);
-          expect(res.tiers[1]!.totalHighCents <= res.tiers[2]!.totalHighCents).toBe(true);
+            expect(res.tiers[0]!.totalHighCents <= res.tiers[1]!.totalHighCents).toBe(true);
+            expect(res.tiers[1]!.totalHighCents <= res.tiers[2]!.totalHighCents).toBe(true);
+          },
+        ),
+        { numRuns: 10000 },
+      );
+    });
+
+  it('Property 9 (10,000 runs): calculatePromoDiscountCents respects caps, existing discounts, and never produces negative net', () => {
+    fc.assert(
+      fc.property(
+        fc.constantFrom<'FIXED_CENTS' | 'PERCENT_BPS'>('FIXED_CENTS', 'PERCENT_BPS'),
+        fc.constantFrom<'ALL' | 'LABOR_ONLY' | 'PARTS_ONLY'>('ALL', 'LABOR_ONLY', 'PARTS_ONLY'),
+        fc.bigInt({ min: 1n, max: 10_000n }),
+        fc.bigInt({ min: 1_000n, max: 200_000n }),
+        fc.bigInt({ min: 1_000n, max: 200_000n }),
+        fc.bigInt({ min: 0n, max: 50_000n }),
+        fc.option(fc.bigInt({ min: 100n, max: 25_000n }), { nil: null }),
+        (discountType, scope, rawDiscountVal, partCents, laborCents, priorDiscountCents, maxCap) => {
+          const baseEligible =
+            scope === 'PARTS_ONLY'
+              ? partCents
+              : scope === 'LABOR_ONLY'
+                ? laborCents
+                : partCents + laborCents;
+          const safePrior = priorDiscountCents >= baseEligible ? baseEligible - 1n : priorDiscountCents;
+
+          const res = calculatePromoDiscountCents({
+            discountType,
+            discountValue: rawDiscountVal,
+            minRoSubtotalCents: baseEligible,
+            maxDiscountCents: maxCap,
+            appliesToScope: scope,
+            lines: [
+              { lineType: 'PART', lineSubtotalCents: partCents },
+              { lineType: 'REPAIR_LABOR', lineSubtotalCents: laborCents },
+              ...(safePrior > 0n
+                ? [
+                    {
+                      lineType: 'DISCOUNT' as const,
+                      lineSubtotalCents: -safePrior,
+                      discountTaxScope: 'PRO_RATA_BY_SUBTOTAL' as const,
+                    },
+                  ]
+                : []),
+            ],
+          });
+
+          expect(res.discountCents >= 0n).toBe(true);
+          expect(res.discountCents <= res.remainingEligibleCents).toBe(true);
+          expect(res.discountCents + res.existingDiscountCents <= res.eligibleSubtotalCents).toBe(true);
+          if (maxCap !== null) {
+            expect(res.discountCents <= maxCap).toBe(true);
+          }
+
+          const roi = calculateCampaignRoiMetrics({
+            recipientsTargeted: 10n,
+            sentCount: 5n,
+            suppressedCount: 5n,
+            failedCount: 0n,
+            attributedRos: [
+              {
+                invoiceGrandTotalCents: res.eligibleSubtotalCents - res.discountCents,
+                promoDiscountCents: res.discountCents,
+              },
+            ],
+          });
+          expect(roi.attributedRoCount).toBe(1n);
+          expect(roi.conversionRateBps).toBe(2_000n);
         },
       ),
       { numRuns: 10000 },

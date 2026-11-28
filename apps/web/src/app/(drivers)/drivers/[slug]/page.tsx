@@ -38,6 +38,7 @@ import {
   ApiError,
   bookingApi,
   driversApi,
+  formatCents,
   resolveApiAssetUrl,
   type PublicBookingRequestResponse,
   type PublicShopDetailDTO,
@@ -80,6 +81,8 @@ export default function DriverShopStorefrontPage() {
   const [isWaiter, setIsWaiter] = useState(false);
   const [concernSummary, setConcernSummary] = useState('');
   const [notes, setNotes] = useState('');
+  const [promoCode, setPromoCode] = useState('');
+  const [marketingOptIn, setMarketingOptIn] = useState(false);
 
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -112,12 +115,15 @@ export default function DriverShopStorefrontPage() {
     void loadShopDetail();
   }, [loadShopDetail]);
 
-  // Hydrate optional attached Virtual Diagnosis from sessionStorage (?from_diagnosis=1)
+  // Hydrate optional attached Virtual Diagnosis (?from_diagnosis=1) & ?promo= query param
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    const fromDiag =
-      new URLSearchParams(window.location.search).get('from_diagnosis') ===
-      '1';
+    const qs = new URLSearchParams(window.location.search);
+    const paramPromo = qs.get('promo');
+    if (paramPromo && paramPromo.trim()) {
+      setPromoCode(paramPromo.trim().toUpperCase());
+    }
+    const fromDiag = qs.get('from_diagnosis') === '1';
     if (!fromDiag) return;
     try {
       const raw = window.sessionStorage.getItem(DRIVER_DIAGNOSIS_STORAGE_KEY);
@@ -218,6 +224,9 @@ export default function DriverShopStorefrontPage() {
         notes: notes.trim() || null,
         preferred_tech_user_id: selectedTechId,
         virtual_diagnosis_jsonb: attachedDiagnosis,
+        promo_code: promoCode.trim().toUpperCase() || null,
+        marketing_sms_opt_in: marketingOptIn,
+        marketing_email_opt_in: Boolean(email.trim()) && marketingOptIn,
       });
       setConfirmation(res);
     } catch (err) {
@@ -541,7 +550,128 @@ export default function DriverShopStorefrontPage() {
               </div>
             </Card>
 
+            {/* Z49: Current Shop Specials & Upcoming Closures */}
+            {detail.upcoming_closures && detail.upcoming_closures.length > 0 && (
+              <Card
+                density="portal"
+                padding="md"
+                data-testid="driver-upcoming-closures"
+                className="border border-[var(--border-strong)] bg-[var(--bg-surface-alt)] flex flex-col gap-1.5 text-xs"
+              >
+                <div className="font-bold text-[var(--text-primary)]">
+                  Upcoming Holiday &amp; Schedule Notice
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {detail.upcoming_closures.map((cl) => (
+                    <Badge key={cl.exception_date} variant="monitor" size="sm">
+                      {cl.exception_date} · {cl.label} (
+                      {cl.exception_type === 'CLOSED'
+                        ? 'Closed'
+                        : `${cl.open_time?.slice(0, 5) ?? ''}–${cl.close_time?.slice(0, 5) ?? ''}`}
+                      )
+                    </Badge>
+                  ))}
+                </div>
+              </Card>
+            )}
+
+            {detail.specials && detail.specials.length > 0 && (
+              <Card
+                density="portal"
+                padding="md"
+                data-testid="z49-driver-specials"
+                className="flex flex-col gap-3 min-w-0"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-base sm:text-lg font-bold text-[var(--text-primary)] flex items-center gap-2">
+                      <Sparkles
+                        className="h-4 w-4 text-[var(--accent-primary)]"
+                        aria-hidden="true"
+                      />
+                      <span>Current Shop Specials</span>
+                    </h2>
+                    <p className="text-xs text-[var(--text-secondary)]">
+                      Tap Apply Offer to attach a trackable special code to your
+                      appointment request.
+                    </p>
+                  </div>
+                  <Badge variant="pass" size="sm">
+                    {detail.specials.length} Active Offer
+                    {detail.specials.length === 1 ? '' : 's'}
+                  </Badge>
+                </div>
+
+                <div
+                  data-testid="driver-shop-specials"
+                  className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3"
+                >
+                  {detail.specials.map((sp) => {
+                    const applied = promoCode.trim().toUpperCase() === sp.code;
+                    return (
+                      <div
+                        key={sp.id}
+                        data-testid={`driver-special-card-${sp.code}`}
+                        className={[
+                          'rounded-xl border p-3.5 flex flex-col justify-between gap-3 bg-[var(--bg-canvas)]',
+                          applied
+                            ? 'border-2 border-[var(--pass-solid)]'
+                            : 'border-[var(--border-subtle)]',
+                        ].join(' ')}
+                      >
+                        <div className="flex flex-col gap-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <Badge variant="accent" mono size="sm">
+                              {sp.code}
+                            </Badge>
+                            <Badge variant="pass" solid size="sm">
+                              {sp.discount_badge}
+                            </Badge>
+                          </div>
+                          <div className="text-sm font-bold text-[var(--text-primary)]">
+                            {sp.title}
+                          </div>
+                          {sp.description && (
+                            <p className="text-xs text-[var(--text-secondary)]">
+                              {sp.description}
+                            </p>
+                          )}
+                          <div className="text-[11px] text-[var(--text-muted)] tabular-nums">
+                            {sp.min_ro_subtotal_cents > 0
+                              ? `Min spend ${formatCents(sp.min_ro_subtotal_cents)}`
+                              : 'No minimum spend'}
+                            {sp.expires_at
+                              ? ` · Expires ${new Date(sp.expires_at).toLocaleDateString()}`
+                              : ''}
+                          </div>
+                        </div>
+
+                        <Button
+                          type="button"
+                          variant={applied ? 'pass' : 'secondary'}
+                          size="touch"
+                          fullWidth
+                          onClick={() => {
+                            setPromoCode(sp.code);
+                            if (typeof document !== 'undefined') {
+                              document
+                                .getElementById('driver-booking-section')
+                                ?.scrollIntoView({ behavior: 'smooth' });
+                            }
+                          }}
+                          data-testid={`driver-special-apply-${sp.code}`}
+                        >
+                          {applied ? `Applied (${sp.code})` : 'Apply Offer'}
+                        </Button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </Card>
+            )}
+
             {/* Live Booking Slots & Intake Request Form */}
+            <div id="driver-booking-section">
             {confirmation ? (
               <Card
                 density="portal"
@@ -793,6 +923,30 @@ export default function DriverShopStorefrontPage() {
                     onChange={(e) => setNotes(e.target.value)}
                   />
 
+                  <Input
+                    touchSize
+                    mono
+                    label="Promo / Special Code (optional)"
+                    placeholder="e.g. BRAKE25"
+                    value={promoCode}
+                    onChange={(e) => setPromoCode(e.target.value.toUpperCase())}
+                    data-testid="driver-booking-promo-code"
+                  />
+
+                  <label className="min-h-[48px] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3.5 py-2.5 flex items-center gap-3 text-xs sm:text-sm cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={marketingOptIn}
+                      onChange={(e) => setMarketingOptIn(e.target.checked)}
+                      data-testid="driver-booking-marketing-optin"
+                      className="h-5 w-5 shrink-0 accent-[var(--accent-solid)]"
+                    />
+                    <span>
+                      Yes, send me occasional maintenance reminders &amp; shop
+                      specials (optional — reply STOP or unsubscribe anytime).
+                    </span>
+                  </label>
+
                   <label
                     className={[
                       'min-h-[48px] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3.5 py-2.5 flex items-center gap-3 text-xs sm:text-sm',
@@ -844,6 +998,7 @@ export default function DriverShopStorefrontPage() {
                 </form>
               </Card>
             )}
+            </div>
 
             {/* Verified Customer Reviews & 4-Category Breakdown */}
             <Card

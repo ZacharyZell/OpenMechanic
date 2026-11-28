@@ -9,21 +9,28 @@ import {
   PublicDriverSlotSchema,
   PublicShopDetailDTOSchema,
   PublicShopDirectoryItemDTOSchema,
+  PublicUpcomingClosureSchema,
   PublicVinDecodeResponseDTOSchema,
   ShopAmenitySchema,
   StateRegLabelSchema,
   buildVirtualDiagnosisDisclaimer,
   evaluateVirtualSymptomTriage,
   findDriverSymptomRule,
+  formatPromoBadge,
+  isTechScheduledForWindow,
   normalizeVin,
+  parseTimeToMinutes,
   toPublicVirtualDiagnosisDTO,
   validateVinCheckDigit,
   type AseCertificationCode,
   type ComplianceProfile,
+  type PromoAppliesToScope,
+  type PromoDiscountType,
   type PublicCustomerReviewDTO,
   type PublicDriverSlot,
   type PublicMechanicProfileDTO,
   type PublicShopDirectoryItemDTO,
+  type PublicShopSpecialDTO,
   type ShopAmenity,
   type StateRegLabel,
 } from '@openmechanic/contracts';
@@ -33,7 +40,13 @@ import {
 } from '@openmechanic/finance';
 import { ApiError } from '../auth.js';
 import { runTenantTx, type AppContext } from '../db.js';
-import { loadShopPricingContext } from '../financial-service.js';
+import { loadShopPricingContext, toSafeNumber } from '../financial-service.js';
+import {
+  loadSchedulerContextForShop,
+  type LoadedApprovedTimeOff,
+  type LoadedEmployeeWeeklyShift,
+  type LoadedSchedulerException,
+} from './scheduler.js';
 import { buildShopLogoUrl } from './settings.js';
 
 const DEFAULT_BUSINESS_HOURS: Record<string, string | null> = {
@@ -59,7 +72,7 @@ const BASELINE_PUBLIC_TAX_PROFILE: TaxProfileSpec = {
   combinedRatePpm: 85_000n,
 };
 
-const WEEKDAY_KEYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'] as const;
+export const WEEKDAY_KEYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'] as const;
 
 const DiagnoseBodySchema = z.object({
   shop_slug: z.string().trim().max(120).nullable().optional(),
@@ -127,7 +140,7 @@ function sanitizeStateRegLabel(raw: unknown): StateRegLabel | null {
   return parsed.success ? parsed.data : null;
 }
 
-function getLocalDateParts(date: Date, timeZone: string): {
+export function getLocalDateParts(date: Date, timeZone: string): {
   year: number;
   month: number;
   day: number;
@@ -185,7 +198,7 @@ function localWallClockToUtc(
   return new Date(guess);
 }
 
-function parseHoursWindow(windowStr: string): { openMin: number; closeMin: number } | null {
+export function parseHoursWindow(windowStr: string): { openMin: number; closeMin: number } | null {
   const m = /^(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})$/.exec(windowStr.trim());
   if (!m) return null;
   const openMin = Number(m[1]) * 60 + Number(m[2]);
@@ -206,6 +219,9 @@ export function buildDriverSlotsForShop(input: {
     preferred_tech_user_id?: string | null;
   }>;
   acceptingTechIds: string[];
+  scheduleExceptionsByDate?: Map<string, LoadedSchedulerException>;
+  shiftsByUser?: Map<string, Map<number, LoadedEmployeeWeeklyShift>>;
+  approvedTimeOffByUser?: Map<string, LoadedApprovedTimeOff[]>;
   now?: Date;
 }): PublicDriverSlot[] {
   const now = input.now ?? new Date();
@@ -233,11 +249,23 @@ export function buildDriverSlotsForShop(input: {
       Date.UTC(todayLocal.year, todayLocal.month - 1, todayLocal.day + offset, 12, 0, 0, 0),
     );
     const dayParts = getLocalDateParts(noonGuess, tz);
-    const dayKey = WEEKDAY_KEYS[dayParts.dow] ?? 'mon';
-    const rawHours = input.businessHours[dayKey];
-    if (!rawHours) continue;
+    const dateKey = `${dayParts.year}-${String(dayParts.month).padStart(2, '0')}-${String(dayParts.day).padStart(2, '0')}`;
+    const exc = input.scheduleExceptionsByDate?.get(dateKey);
+    if (exc?.exception_type === 'CLOSED') continue;
 
-    const parsedWindow = parseHoursWindow(rawHours) ?? { openMin: 8 * 60, closeMin: 17 * 60 };
+    let parsedWindow: { openMin: number; closeMin: number } | null = null;
+    if (exc?.exception_type === 'MODIFIED_HOURS' && exc.open_time && exc.close_time) {
+      const openMin = parseTimeToMinutes(exc.open_time);
+      const closeMin = parseTimeToMinutes(exc.close_time);
+      if (closeMin <= openMin + 90) continue;
+      parsedWindow = { openMin, closeMin };
+    } else {
+      const dayKey = WEEKDAY_KEYS[dayParts.dow] ?? 'mon';
+      const rawHours = input.businessHours[dayKey];
+      if (!rawHours) continue;
+      parsedWindow = parseHoursWindow(rawHours) ?? { openMin: 8 * 60, closeMin: 17 * 60 };
+    }
+
     const daySlots: PublicDriverSlot[] = [];
 
     for (
@@ -276,7 +304,23 @@ export function buildDriverSlotsForShop(input: {
 
       const availableTechIds =
         availableBays > 0
-          ? input.acceptingTechIds.filter((id) => !busyTechIds.has(id))
+          ? input.acceptingTechIds.filter((id) => {
+              if (busyTechIds.has(id)) return false;
+              const userShifts = input.shiftsByUser?.get(id);
+              const userTimeOff = input.approvedTimeOffByUser?.get(id) ?? [];
+              const onPto = userTimeOff.some(
+                (pto) => dateKey >= pto.start_date && dateKey <= pto.end_date,
+              );
+              const hasExplicitSchedule = Boolean(userShifts && userShifts.size > 0);
+              const daySchedule = userShifts?.get(dayParts.dow) ?? null;
+              return isTechScheduledForWindow({
+                hasExplicitSchedule,
+                daySchedule,
+                slotStartMin: startMin,
+                slotEndMin: startMin + 90,
+                onApprovedTimeOff: onPto,
+              });
+            })
           : [];
 
       const isoStart = startDate.toISOString();
@@ -629,6 +673,7 @@ export function registerDriverRoutes(
            AND scheduled_start <= now() + interval '21 days'`,
       );
 
+      const schedulerCtx = await loadSchedulerContextForShop(client);
       const acceptingTechIds = mechanics
         .filter((m) => m.accepting_requests)
         .map((m) => m.user_id);
@@ -639,7 +684,72 @@ export function registerDriverRoutes(
         businessHours,
         existingAppointments: apptRes.rows,
         acceptingTechIds,
+        scheduleExceptionsByDate: schedulerCtx.exceptionsByDate,
+        shiftsByUser: schedulerCtx.shiftsByUser,
+        approvedTimeOffByUser: schedulerCtx.approvedTimeOffByUser,
       });
+
+      const promoRes = await client.query<{
+        id: string;
+        code: string;
+        title: string;
+        description: string | null;
+        discount_type: PromoDiscountType;
+        discount_value: string | number;
+        min_ro_subtotal_cents: string | number;
+        max_discount_cents: string | number | null;
+        applies_to_scope: PromoAppliesToScope;
+        expires_at: string | Date | null;
+      }>(
+        `SELECT id, code, title, description, discount_type, discount_value,
+                min_ro_subtotal_cents, max_discount_cents, applies_to_scope, expires_at
+         FROM promo_coupons
+         WHERE is_active = true
+           AND show_on_storefront = true
+           AND (starts_at IS NULL OR starts_at <= now())
+           AND (expires_at IS NULL OR expires_at > now())
+           AND (max_redemptions IS NULL OR redemption_count < max_redemptions)
+         ORDER BY created_at DESC
+         LIMIT 12`,
+      );
+
+      const specials: PublicShopSpecialDTO[] = promoRes.rows.map((p) => {
+        const discountValue = toSafeNumber(p.discount_value);
+        return {
+          id: p.id,
+          code: p.code,
+          title: p.title,
+          description: p.description ?? null,
+          discount_type: p.discount_type,
+          discount_value: discountValue,
+          min_ro_subtotal_cents: toSafeNumber(p.min_ro_subtotal_cents),
+          max_discount_cents:
+            p.max_discount_cents !== null && p.max_discount_cents !== undefined
+              ? toSafeNumber(p.max_discount_cents)
+              : null,
+          applies_to_scope: p.applies_to_scope,
+          expires_at: p.expires_at ? new Date(p.expires_at).toISOString() : null,
+          discount_badge: formatPromoBadge(p.discount_type, discountValue),
+        };
+      });
+
+      const todayParts = getLocalDateParts(new Date(), shopRow.timezone);
+      const todayKey = `${todayParts.year}-${String(todayParts.month).padStart(2, '0')}-${String(todayParts.day).padStart(2, '0')}`;
+      const cutoffDate = new Date(Date.now() + 60 * 86400_000);
+      const cutoffParts = getLocalDateParts(cutoffDate, shopRow.timezone);
+      const cutoffKey = `${cutoffParts.year}-${String(cutoffParts.month).padStart(2, '0')}-${String(cutoffParts.day).padStart(2, '0')}`;
+
+      const upcomingClosures = schedulerCtx.exceptions
+        .filter((ex) => ex.exception_date >= todayKey && ex.exception_date <= cutoffKey)
+        .map((ex) =>
+          PublicUpcomingClosureSchema.parse({
+            exception_date: ex.exception_date,
+            exception_type: ex.exception_type,
+            open_time: ex.open_time,
+            close_time: ex.close_time,
+            label: ex.label,
+          }),
+        );
 
       const totalReviews = Number(sAgg?.total_reviews ?? '0');
 
@@ -680,6 +790,8 @@ export function registerDriverRoutes(
         },
         reviews,
         slots,
+        specials,
+        upcoming_closures: upcomingClosures,
       });
     });
 

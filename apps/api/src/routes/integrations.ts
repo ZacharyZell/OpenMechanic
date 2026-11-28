@@ -15,6 +15,7 @@ export const INTEGRATION_PROVIDERS = [
   'worldpac',
   'nexpart',
   'carfax',
+  'smtp',
 ] as const;
 
 export type IntegrationProvider = (typeof INTEGRATION_PROVIDERS)[number];
@@ -37,6 +38,11 @@ const PutIntegrationBodySchema = z.object({
   username: z.string().trim().optional(),
   password: z.string().trim().optional(),
   account_number: z.string().trim().optional(),
+  host: z.string().trim().optional(),
+  port: z.string().trim().optional(),
+  from_email: z.string().trim().optional(),
+  from_name: z.string().trim().optional(),
+  secure: z.string().trim().optional(),
 });
 
 export function maskSecretValue(value: string | undefined | null): string {
@@ -69,6 +75,11 @@ function extractNormalizedCredentials(
     'username',
     'password',
     'account_number',
+    'host',
+    'port',
+    'from_email',
+    'from_name',
+    'secure',
   ] as const;
   for (const k of flatKeys) {
     const val = body[k];
@@ -93,6 +104,12 @@ function buildMaskedPreview(
     const pk = creds['publishable_key'];
     const sk = creds['secret_key'];
     return maskSecretValue(sk || pk || creds['webhook_secret']);
+  }
+  if (provider === 'smtp') {
+    const host = creds['host'];
+    const fromEmail = creds['from_email'] || creds['username'];
+    const parts = [host || null, fromEmail || null].filter(Boolean);
+    return parts.join(' • ') || maskSecretValue(creds['password']);
   }
   return maskSecretValue(creds['api_key'] || creds['account_number'] || creds['username']);
 }

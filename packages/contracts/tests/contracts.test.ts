@@ -1,30 +1,50 @@
 import { randomBytes } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
+  ApplyRoPromoBodySchema,
   AuthorizedTeardownMetaSchema,
+  CreateCampaignBodySchema,
   CreateJobIntelPlaybookBodySchema,
   CreateMarketplaceOrderBodySchema,
+  CreatePromoCouponBodySchema,
   CreateSupplierPartReviewBodySchema,
+  CreateTimeOffBodySchema,
+  EmployeeDayScheduleInputSchema,
   ExternalDeepLinkLauncher,
+  IdempotencyScopeValues,
   NhtsaVehicleProvider,
   PortalApprovalDTOSchema,
+  PublicShopDetailDTOSchema,
+  PublicShopSpecialDTOSchema,
+  PublicUnsubscribeStatusDTOSchema,
   PublicVirtualDiagnosisDTOSchema,
   ShopComplianceProfileSchema,
   SparseInspectionItemPatchSchema,
   TeardownMetaSchema,
   TenantSecretCryptoError,
+  UpsertScheduleExceptionBodySchema,
   buildApprovalCopyPayload,
   buildSmsShareUri,
   buildVirtualDiagnosisDisclaimer,
   classifyDriverDtc,
   classifySaeJ2012Dtc,
+  computeEmployeeWeeklyScheduledMinutes,
   decryptTenantSecret,
   encryptTenantSecret,
   evaluateVirtualSymptomTriage,
   findDriverSymptomRule,
+  formatMinutesWindow,
+  formatPromoBadge,
+  isTechScheduledForWindow,
+  isWithinLegalMarketingWindow,
+  isWithinTcpQuietHours,
   mergeSparseInspectionItem,
+  nextLegalMarketingWindow,
+  normalizeSmsComplianceKeyword,
   normalizeVin,
   parseEncryptionKeyringFromEnv,
+  parseTimeToMinutes,
+  renderCampaignTemplate,
   rotateTenantSecret,
   toPortalApprovalDTO,
   toPublicVirtualDiagnosisDTO,
@@ -693,6 +713,253 @@ describe('@openmechanic/contracts', () => {
           phone_e164: '+14155550199',
         }),
       ).toThrow(/phone_e164/);
+    });
+  });
+
+  describe('V1.10 Business Scheduler & Campaigns contracts', () => {
+    it('preserves all 7 idempotency_keys scopes including BATCH_PAYMENT, CAMPAIGN_SEND, and PROMO_REDEEM', () => {
+      expect(IdempotencyScopeValues).toEqual([
+        'PO_SUBMIT',
+        'MARKETPLACE_ORDER',
+        'PAYMENT',
+        'PORTAL_AUTH',
+        'BATCH_PAYMENT',
+        'CAMPAIGN_SEND',
+        'PROMO_REDEEM',
+      ]);
+    });
+
+    it('validates schedule exceptions, employee shifts/lunches, and computes weekly productive minutes', () => {
+      expect(
+        UpsertScheduleExceptionBodySchema.parse({
+          exception_date: '2026-12-25',
+          exception_type: 'CLOSED',
+          label: 'Winter Holiday',
+        }).exception_type,
+      ).toBe('CLOSED');
+
+      expect(() =>
+        UpsertScheduleExceptionBodySchema.parse({
+          exception_date: '2026-12-25',
+          exception_type: 'CLOSED',
+          open_time: '08:00',
+          label: 'Bad',
+        }),
+      ).toThrow();
+
+      expect(() =>
+        UpsertScheduleExceptionBodySchema.parse({
+          exception_date: '2026-12-24',
+          exception_type: 'MODIFIED_HOURS',
+          open_time: '14:00',
+          close_time: '10:00',
+          label: 'Inverted',
+        }),
+      ).toThrow();
+
+      const shift = EmployeeDayScheduleInputSchema.parse({
+        day_of_week: 1,
+        is_working: true,
+        shift_start_local: '08:00',
+        shift_end_local: '17:00',
+        lunch_start_local: '12:00',
+        lunch_end_local: '13:00',
+        primary_bay_label: 'Bay 1',
+      });
+      expect(computeEmployeeWeeklyScheduledMinutes([shift])).toBe(480);
+      expect(parseTimeToMinutes('08:30')).toBe(510);
+      expect(formatMinutesWindow(510, 1050)).toBe('08:30-17:30');
+
+      // Zero-config fallback: tech with no explicit schedule rows stays available unless on approved PTO
+      expect(
+        isTechScheduledForWindow({
+          hasExplicitSchedule: false,
+          daySchedule: null,
+          slotStartMin: 510,
+          slotEndMin: 600,
+          onApprovedTimeOff: false,
+        }),
+      ).toBe(true);
+      expect(
+        isTechScheduledForWindow({
+          hasExplicitSchedule: false,
+          daySchedule: null,
+          slotStartMin: 510,
+          slotEndMin: 600,
+          onApprovedTimeOff: true,
+        }),
+      ).toBe(false);
+
+      // Explicit lunch overlap rejects 12:30-14:00 when lunch is 12:00-13:00
+      expect(
+        isTechScheduledForWindow({
+          hasExplicitSchedule: true,
+          daySchedule: shift,
+          slotStartMin: 12 * 60 + 30,
+          slotEndMin: 14 * 60,
+          onApprovedTimeOff: false,
+        }),
+      ).toBe(false);
+      // Staggered lunch 14:00-15:00 stays open for 12:30-14:00
+      expect(
+        isTechScheduledForWindow({
+          hasExplicitSchedule: true,
+          daySchedule: {
+            is_working: true,
+            shift_start_local: '08:30',
+            shift_end_local: '17:30',
+            lunch_start_local: '14:00',
+            lunch_end_local: '15:00',
+          },
+          slotStartMin: 12 * 60 + 30,
+          slotEndMin: 14 * 60,
+          onApprovedTimeOff: false,
+        }),
+      ).toBe(true);
+
+      expect(() =>
+        CreateTimeOffBodySchema.parse({
+          start_date: '2026-12-20',
+          end_date: '2026-12-18',
+        }),
+      ).toThrow();
+    });
+
+    it('enforces .strict() zero-PII public specials & unsubscribe DTOs and TCPA quiet hours', () => {
+      const coupon = CreatePromoCouponBodySchema.parse({
+        code: 'brake25',
+        title: '$25 Off Brake Service',
+        discount_type: 'FIXED_CENTS',
+        discount_value: 2500,
+        min_ro_subtotal_cents: 15000,
+        show_on_storefront: true,
+      });
+      expect(coupon.code).toBe('BRAKE25');
+      expect(formatPromoBadge('FIXED_CENTS', 2500)).toBe('$25 OFF');
+      expect(formatPromoBadge('PERCENT_BPS', 1500)).toBe('15% OFF');
+
+      const special = PublicShopSpecialDTOSchema.parse({
+        id: SHOP_ID,
+        code: 'BRAKE25',
+        title: '$25 Off Brake Service',
+        description: null,
+        discount_type: 'FIXED_CENTS',
+        discount_value: 2500,
+        discount_badge: '$25 OFF',
+        min_ro_subtotal_cents: 15000,
+        max_discount_cents: null,
+        applies_to_scope: 'ALL',
+        expires_at: null,
+      });
+      expect(special.code).toBe('BRAKE25');
+
+      expect(() =>
+        PublicShopSpecialDTOSchema.parse({
+          ...special,
+          redemption_count: 5,
+        }),
+      ).toThrow();
+
+      expect(() =>
+        PublicUnsubscribeStatusDTOSchema.parse({
+          valid: true,
+          shop_name: 'Bayshore Service Center',
+          marketing_sms_opt_in: true,
+          marketing_email_opt_in: false,
+          first_name: 'Elena',
+        }),
+      ).toThrow();
+
+      const detail = PublicShopDetailDTOSchema.parse({
+        shop: {
+          shop_id: SHOP_ID,
+          public_slug: 'bayshore-service',
+          name: 'Bayshore Service',
+          phone: '+14085550100',
+          address: '101 Main St, San Jose, CA 95112',
+          state_code: 'CA',
+          compliance_profile: 'CA_BAR',
+          state_reg_label: 'BAR ARD #',
+          state_reg_number: 'ARD00123456',
+          warranty_terms_text: '24 months / 24,000 miles',
+          timezone: 'America/Los_Angeles',
+          bay_count: 4,
+          amenities: [],
+          business_hours: { mon: '08:00-17:30' },
+          logo_url: null,
+          distance_miles: null,
+          mechanic_count: 2,
+          avg_overall_rating: 4.9,
+          verified_review_count: 10,
+        },
+        mechanics: [],
+        review_breakdown: {
+          overall_avg: 4.9,
+          communication_avg: 4.9,
+          transparency_avg: 4.9,
+          workmanship_avg: 4.9,
+          timeliness_avg: 4.9,
+          total_reviews: 10,
+        },
+        reviews: [],
+        slots: [],
+        specials: [special],
+        upcoming_closures: [
+          {
+            exception_date: '2026-12-25',
+            exception_type: 'CLOSED',
+            label: 'Holiday',
+            open_time: null,
+            close_time: null,
+          },
+        ],
+      });
+      expect(detail.specials).toHaveLength(1);
+      expect(detail.upcoming_closures).toHaveLength(1);
+
+      // 2026-11-27T05:30:00Z is 21:30 PT (quiet hours) and 2026-11-27T18:30:00Z is 10:30 PT (legal)
+      const quietInstant = new Date('2026-11-27T05:30:00Z');
+      const legalInstant = new Date('2026-11-27T18:30:00Z');
+      expect(isWithinTcpQuietHours(quietInstant, 'America/Los_Angeles')).toBe(true);
+      expect(isWithinLegalMarketingWindow(quietInstant, 'America/Los_Angeles')).toBe(false);
+      expect(isWithinTcpQuietHours(legalInstant, 'America/Los_Angeles')).toBe(false);
+      expect(isWithinLegalMarketingWindow(legalInstant, 'America/Los_Angeles')).toBe(true);
+
+      const nextWindow = nextLegalMarketingWindow(quietInstant, 'America/Los_Angeles');
+      expect(isWithinTcpQuietHours(nextWindow, 'America/Los_Angeles')).toBe(false);
+      expect(nextWindow.getTime()).toBeGreaterThan(quietInstant.getTime());
+
+      expect(
+        renderCampaignTemplate('Hi {{first_name}}, save with {{promo_code}}!', {
+          first_name: 'Elena',
+          promo_code: 'BRAKE25',
+        }),
+      ).toBe('Hi Elena, save with BRAKE25!');
+
+      expect(normalizeSmsComplianceKeyword(' stop ')).toEqual({
+        keyword: 'STOP',
+        action: 'OPT_OUT',
+      });
+      expect(normalizeSmsComplianceKeyword('unsubscribe')).toEqual({
+        keyword: 'UNSUBSCRIBE',
+        action: 'OPT_OUT',
+      });
+      expect(normalizeSmsComplianceKeyword('start')).toEqual({
+        keyword: 'START',
+        action: 'OPT_IN',
+      });
+
+      expect(
+        ApplyRoPromoBodySchema.parse({ promo_code: 'oil15', expected_version: 2 }).promo_code,
+      ).toBe('OIL15');
+      expect(
+        CreateCampaignBodySchema.parse({
+          name: 'Spring Check',
+          channel: 'SMS',
+          segment_type: 'ALL_OPTED_IN',
+          message_body: 'Come in for brake check!',
+        }).segment_filter_jsonb,
+      ).toEqual({});
     });
   });
 });

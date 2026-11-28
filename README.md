@@ -2,7 +2,7 @@
 
 An all-in-one, self-hostable and cloud-ready open-source **Shop Management System (SMS)**, **Bay Digital Vehicle Inspection (DVI) PWA**, **Customer Approval & Payment Portal**, and **Parts Procurement & Core-Return Ledger** for independent automotive repair shops.
 
-> **Release V1.9 (`v0.9.0`) — Customer Companion App (`/drivers`)** — Adds a dedicated consumer-facing PWA (`/drivers`, `/drivers/manifest.webmanifest`) featuring **Independent Shop Discovery** (geolocation radius, amenities, ASE mechanic profiles, RO-verified 4-category ratings), **Virtual Symptom Pre-Diagnosis & Good/Better/Best Estimator** (`/drivers/diagnose` with 15 plain-English symptom triggers, NHTSA VIN/recall `ParkIt` escalation, `DO_NOT_DRIVE` safety triage, `BigInt` Economy / OE-Equivalent / OEM retail ranges with zero wholesale cost exposure, and CA BAR `16 CCR § 3353` / `B&P § 9884.9` non-binding disclaimer), **Per-Mechanic Bay Slot Booking** (`/drivers/[slug]`), and **RO-Verified Anti-Sybil Customer Reviews** on `/approve/:token` — building on V1.8 `/setup` wizard & Fleet AR, V1.7 Local Parts Marketplace, V1.6 Boomer-Proof UX, V1.5 installers/QR/DTCs, V1.4 retention/booking/backups, and V1.3 integrations.
+> **Release V1.10 (`v0.10.0`) — Business Scheduler App, Lifecycle Retention, Campaigns & TCPA Compliance** — Adds **Hours, Shifts, Holidays & 7-Day Bay Capacity Scheduler** (`/counter/scheduler` with Mon–Sun operating hours, holiday/modified-hours closures, staggered employee shifts & lunch windows, Manager PTO approvals, and real-time sync into `/drivers/[slug]` booking slots), **Specials, Retention Automations & Segmented Campaigns** (`/counter/campaigns` with 6 lifecycle rules, promo coupons & RO `Apply Promo` discount attribution, Closed-RO ROI KPIs, and `/drivers/[slug]` Current Shop Specials), and **TCPA / CAN-SPAM Compliance** (unbundled marketing opt-in, `08:00`–`20:00` shop-local quiet hours deferral, `14d` frequency cap, multi-customer Twilio `STOP`/`START` webhooks, BYO `smtp`, and zero-PII 1-click `/unsubscribe/[token]`) — building on V1.9 `/drivers` PWA, V1.8 `/setup` & Fleet AR, V1.7 Local Parts Marketplace, V1.6 Boomer-Proof UX, and V1.5 installers/QR/DTCs.
 
 ---
 
@@ -63,6 +63,16 @@ An all-in-one, self-hostable and cloud-ready open-source **Shop Management Syste
 | Shop Storefront & ASE Mechanic Picker | RO-Verified Visit Review (`/approve/:token`) |
 | --- | --- |
 | ![Shop Storefront & Booking](docs/screenshots/full-shop-storefront-daylight.png) | ![RO-Verified Visit Review](docs/screenshots/Z46-PORTAL-REVIEW.png) |
+
+### Business Scheduler, Lifecycle Campaigns, Storefront Specials & TCPA Unsubscribe
+
+| Business Scheduler & 7-Day Capacity (`/counter/scheduler`) | Specials, Retention & Campaigns Hub (`/counter/campaigns`) |
+| --- | --- |
+| ![Business Scheduler](docs/screenshots/full-scheduler-daylight.png) | ![Campaigns & Retention Hub](docs/screenshots/full-campaigns-daylight.png) |
+
+| Current Shop Specials (`/drivers/[slug]`) | Zero-PII TCPA Unsubscribe (`/unsubscribe/[token]`) |
+| --- | --- |
+| ![Driver Storefront Specials](docs/screenshots/Z49-DRIVER-SPECIALS.png) | ![Public TCPA Unsubscribe](docs/screenshots/Z50-PUBLIC-UNSUBSCRIBE.png) |
 
 ---
 

@@ -13,6 +13,8 @@ import type {
   Job,
   LineItem,
   LineType,
+  PromoCouponDto,
+  PublicShopSpecialDTO,
   PurchaseOrder,
   RepairOrder,
   RoLaneStatus,
@@ -191,6 +193,11 @@ export interface NormalizedRoDetail {
   core_returns: CoreReturn[];
   invoices: Invoice[];
   repair_links: ExternalRepairLink[];
+  promo_coupon_id?: string | null;
+  attributed_campaign_id?: string | null;
+  applied_promo?: PromoCouponDto | PublicShopSpecialDTO | null;
+  booked_promo_code?: string | null;
+  promo_discount_cents?: number;
 }
 
 export function normalizeRoDetail(raw: unknown): NormalizedRoDetail {
@@ -336,6 +343,24 @@ export function normalizeRoDetail(raw: unknown): NormalizedRoDetail {
       : [],
     invoices,
     repair_links: repairLinks,
+    promo_coupon_id:
+      (d.promo_coupon_id as string | null | undefined) ??
+      ((ro as { promo_coupon_id?: string | null } | undefined)?.promo_coupon_id ??
+        null),
+    attributed_campaign_id:
+      (d.attributed_campaign_id as string | null | undefined) ??
+      ((ro as { attributed_campaign_id?: string | null } | undefined)
+        ?.attributed_campaign_id ?? null),
+    applied_promo:
+      (d.applied_promo as PromoCouponDto | PublicShopSpecialDTO | null | undefined) ??
+      (d.promo_coupon as PromoCouponDto | PublicShopSpecialDTO | null | undefined) ??
+      null,
+    booked_promo_code:
+      (d.booked_promo_code as string | null | undefined) ?? null,
+    promo_discount_cents:
+      typeof d.promo_discount_cents === 'number'
+        ? d.promo_discount_cents
+        : undefined,
   };
 }
 

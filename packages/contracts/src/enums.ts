@@ -332,6 +332,9 @@ export const IdempotencyScopeValues = [
   'MARKETPLACE_ORDER',
   'PAYMENT',
   'PORTAL_AUTH',
+  'BATCH_PAYMENT',
+  'CAMPAIGN_SEND',
+  'PROMO_REDEEM',
 ] as const;
 export const IdempotencyScopeSchema = z.enum(IdempotencyScopeValues);
 export type IdempotencyScope = z.infer<typeof IdempotencyScopeSchema>;
@@ -412,3 +415,87 @@ export const DispatchPartsSlaValues = [
 ] as const;
 export const DispatchPartsSlaSchema = z.enum(DispatchPartsSlaValues);
 export type DispatchPartsSla = z.infer<typeof DispatchPartsSlaSchema>;
+
+// V1.10 Business Scheduler, Retention & Campaigns Enums
+
+export const ScheduleExceptionTypeValues = ['CLOSED', 'MODIFIED_HOURS'] as const;
+export const ScheduleExceptionTypeSchema = z.enum(ScheduleExceptionTypeValues);
+export type ScheduleExceptionType = z.infer<typeof ScheduleExceptionTypeSchema>;
+
+export const TimeOffTypeValues = ['VACATION', 'SICK', 'TRAINING', 'PERSONAL'] as const;
+export const TimeOffTypeSchema = z.enum(TimeOffTypeValues);
+export type TimeOffType = z.infer<typeof TimeOffTypeSchema>;
+
+export const TimeOffStatusValues = ['PENDING', 'APPROVED', 'DENIED'] as const;
+export const TimeOffStatusSchema = z.enum(TimeOffStatusValues);
+export type TimeOffStatus = z.infer<typeof TimeOffStatusSchema>;
+
+export const DayKeyValues = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'] as const;
+export const DayKeySchema = z.enum(DayKeyValues);
+export type DayKey = z.infer<typeof DayKeySchema>;
+
+export const PromoDiscountTypeValues = ['FIXED_CENTS', 'PERCENT_BPS'] as const;
+export const PromoDiscountTypeSchema = z.enum(PromoDiscountTypeValues);
+export type PromoDiscountType = z.infer<typeof PromoDiscountTypeSchema>;
+
+export const PromoAppliesToScopeValues = ['ALL', 'LABOR_ONLY', 'PARTS_ONLY'] as const;
+export const PromoAppliesToScopeSchema = z.enum(PromoAppliesToScopeValues);
+export type PromoAppliesToScope = z.infer<typeof PromoAppliesToScopeSchema>;
+
+export const AutomationRuleTypeValues = [
+  'APPT_REMINDER_48H',
+  'APPT_REMINDER_2H',
+  'OIL_SERVICE_DUE',
+  'DECLINED_JOB_FOLLOWUP',
+  'POST_VISIT_REVIEW',
+  'WIN_BACK_INACTIVE',
+] as const;
+export const AutomationRuleTypeSchema = z.enum(AutomationRuleTypeValues);
+export type AutomationRuleType = z.infer<typeof AutomationRuleTypeSchema>;
+
+export const AutomationChannelValues = ['SMS', 'EMAIL', 'BOTH'] as const;
+export const AutomationChannelSchema = z.enum(AutomationChannelValues);
+export type AutomationChannel = z.infer<typeof AutomationChannelSchema>;
+
+export const CampaignChannelValues = ['SMS', 'EMAIL'] as const;
+export const CampaignChannelSchema = z.enum(CampaignChannelValues);
+export type CampaignChannel = z.infer<typeof CampaignChannelSchema>;
+
+export const CampaignSegmentTypeValues = [
+  'ALL_OPTED_IN',
+  'DECLINED_WORK',
+  'DUE_OIL_SERVICE',
+  'INACTIVE_180D',
+  'VEHICLE_MAKE',
+  'FLEET_ACCOUNTS',
+  'RETAIL_ONLY',
+] as const;
+export const CampaignSegmentTypeSchema = z.enum(CampaignSegmentTypeValues);
+export type CampaignSegmentType = z.infer<typeof CampaignSegmentTypeSchema>;
+
+export const CampaignStatusValues = [
+  'DRAFT',
+  'SCHEDULED',
+  'SENDING',
+  'SENT',
+  'CANCELLED',
+] as const;
+export const CampaignStatusSchema = z.enum(CampaignStatusValues);
+export type CampaignStatus = z.infer<typeof CampaignStatusSchema>;
+
+export const DeliveryMessageClassValues = ['TRANSACTIONAL', 'MARKETING'] as const;
+export const DeliveryMessageClassSchema = z.enum(DeliveryMessageClassValues);
+export type DeliveryMessageClass = z.infer<typeof DeliveryMessageClassSchema>;
+
+export const DeliveryStatusValues = [
+  'QUEUED',
+  'SENT',
+  'MANUAL_URI',
+  'FAILED',
+  'SKIPPED_OPT_OUT',
+  'SKIPPED_FREQUENCY_CAP',
+  'DEFERRED_QUIET_HOURS',
+  'SKIPPED_MISSING_CONTACT',
+] as const;
+export const DeliveryStatusSchema = z.enum(DeliveryStatusValues);
+export type DeliveryStatus = z.infer<typeof DeliveryStatusSchema>;

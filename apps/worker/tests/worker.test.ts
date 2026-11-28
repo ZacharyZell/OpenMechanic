@@ -8,10 +8,15 @@ import {
   NhtsaSyncError,
   buildDailyClearingAccountingBatch,
   chunkFsmText,
+  dispatchDeferredQuietHoursDeliveries,
+  dispatchShopCampaignOrRules,
+  evaluateRecipientComplianceGate,
   extractFsmPlainText,
   formatBigIntCents,
   indexShopFsmDocument,
+  isWithinShopQuietHours,
   parseNhtsaTsbStream,
+  runShopAutomationSweep,
   scanShopRetentionFollowups,
   searchShopFsmSnippets,
   syncNhtsaRecallsAndTsbs,
@@ -544,6 +549,343 @@ endstream endobj
       expect(declinedInsert?.params).toContain('32400');
       const maintInsert = queries.find((q) => q.params.includes('OIL_SERVICE_DUE'));
       expect(maintInsert?.params).toContain('12950');
+    });
+  });
+
+  describe('V1.10 Campaign & Lifecycle Automation Dispatcher (TCPA quiet hours, 14d cap, deferred drain)', () => {
+    it('enforces shop-local quiet hours, transactional vs marketing opt-in firewall, and 14d marketing frequency cap', () => {
+      // 2026-11-27T04:30:00Z = 20:30 America/Los_Angeles (quiet hours)
+      const nightPt = new Date('2026-11-27T04:30:00Z');
+      // 2026-11-27T18:30:00Z = 10:30 America/Los_Angeles (legal window)
+      const dayPt = new Date('2026-11-27T18:30:00Z');
+
+      expect(isWithinShopQuietHours(nightPt, 'America/Los_Angeles').allowed).toBe(false);
+      expect(isWithinShopQuietHours(dayPt, 'America/Los_Angeles').allowed).toBe(true);
+
+      const transactionalOnlyCustomer = {
+        sms_opt_in: true,
+        marketing_sms_opt_in: false,
+        marketing_email_opt_in: false,
+        phone_e164: '+14155550101',
+        email: 'driver@example.com',
+      };
+
+      // Transactional reminder IS allowed even when marketing_sms_opt_in is false and capped
+      expect(
+        evaluateRecipientComplianceGate({
+          messageClass: 'TRANSACTIONAL',
+          channel: 'SMS',
+          now: nightPt,
+          shopTimezone: 'America/Los_Angeles',
+          customer: transactionalOnlyCustomer,
+          hasRecentMarketingDelivery14d: true,
+        }),
+      ).toEqual({ eligible: true });
+
+      // Marketing SMS MUST be rejected if only sms_opt_in is true (TCPA firewall)
+      expect(
+        evaluateRecipientComplianceGate({
+          messageClass: 'MARKETING',
+          channel: 'SMS',
+          now: dayPt,
+          shopTimezone: 'America/Los_Angeles',
+          customer: transactionalOnlyCustomer,
+          hasRecentMarketingDelivery14d: false,
+        }),
+      ).toMatchObject({ eligible: false, status: 'SKIPPED_OPT_OUT' });
+
+      const optedInCustomer = {
+        ...transactionalOnlyCustomer,
+        marketing_sms_opt_in: true,
+        marketing_email_opt_in: true,
+      };
+
+      expect(
+        evaluateRecipientComplianceGate({
+          messageClass: 'MARKETING',
+          channel: 'SMS',
+          now: nightPt,
+          shopTimezone: 'America/Los_Angeles',
+          customer: optedInCustomer,
+          hasRecentMarketingDelivery14d: false,
+        }),
+      ).toMatchObject({ eligible: false, status: 'DEFERRED_QUIET_HOURS' });
+
+      expect(
+        evaluateRecipientComplianceGate({
+          messageClass: 'MARKETING',
+          channel: 'SMS',
+          now: dayPt,
+          shopTimezone: 'America/Los_Angeles',
+          customer: optedInCustomer,
+          hasRecentMarketingDelivery14d: true,
+        }),
+      ).toMatchObject({ eligible: false, status: 'SKIPPED_FREQUENCY_CAP' });
+    });
+
+    it('defers campaign sends during quiet hours and promotes them via dispatchDeferredQuietHoursDeliveries with GROUP BY reconciliation', async () => {
+      const deliveries = new Map<
+        string,
+        {
+          id: string;
+          campaign_id: string;
+          customer_id: string;
+          status: string;
+          rendered_body: string;
+        }
+      >();
+      let campaignStatus = 'DRAFT';
+      let sentCount = 0;
+      let suppressedCount = 0;
+      let unsubscribeCount = 0;
+
+      const shopId = '00000000-0000-0000-0000-00000000000a';
+      const campaignId = '00000000-0000-0000-0000-000000000ca1';
+      const custOptIn = '00000000-0000-0000-0000-0000000000c1';
+      const custOptOut = '00000000-0000-0000-0000-0000000000c2';
+
+      const mockClient = {
+        query: vi.fn(async (sql: string, params: unknown[] = []) => {
+          if (sql.includes('SELECT name, timezone FROM public.shops')) {
+            return { rows: [{ name: 'Bayshore Service', timezone: 'America/Los_Angeles' }] };
+          }
+          if (sql.includes('FROM public.campaigns c')) {
+            return {
+              rows: [
+                {
+                  id: campaignId,
+                  channel: 'SMS',
+                  segment_type: 'ALL_OPTED_IN',
+                  segment_filter_jsonb: {},
+                  subject_line: null,
+                  message_body: 'Hi {{first_name}}, save with {{promo_code}} at {{shop_name}}!',
+                  promo_code: 'BRAKE25',
+                },
+              ],
+            };
+          }
+          if (sql.includes('FROM public.customers') && !sql.includes('JOIN')) {
+            return {
+              rows: [
+                {
+                  id: custOptIn,
+                  first_name: 'Elena',
+                  last_name: 'Vance',
+                  phone_e164: '+14155550101',
+                  email: 'elena@example.com',
+                  sms_opt_in: true,
+                  marketing_sms_opt_in: true,
+                  marketing_email_opt_in: true,
+                  unsubscribe_token_hash: Buffer.from('abc'),
+                },
+                {
+                  id: custOptOut,
+                  first_name: 'Sam',
+                  last_name: 'Carter',
+                  phone_e164: '+14155550102',
+                  email: 'sam@example.com',
+                  sms_opt_in: true,
+                  marketing_sms_opt_in: false,
+                  marketing_email_opt_in: false,
+                  unsubscribe_token_hash: null,
+                },
+              ],
+            };
+          }
+          if (sql.includes("AND message_class = 'MARKETING'") && sql.includes('LIMIT 1')) {
+            return { rows: [] };
+          }
+          if (sql.includes('INSERT INTO public.campaign_deliveries')) {
+            const dedupKey = String(params[10]);
+            const nextStatus = String(params[9]);
+            const existing = deliveries.get(dedupKey);
+            if (!existing || existing.status === 'DEFERRED_QUIET_HOURS') {
+              const row = {
+                id: existing?.id ?? `deliv-${deliveries.size + 1}`,
+                campaign_id: String(params[1]),
+                customer_id: String(params[3]),
+                status: nextStatus,
+                rendered_body: String(params[11]),
+              };
+              deliveries.set(dedupKey, row);
+              return { rows: [{ id: row.id, status: row.status }] };
+            }
+            return { rows: [] };
+          }
+          if (sql.includes("WHERE d.shop_id = $1 AND d.status = 'DEFERRED_QUIET_HOURS'")) {
+            return {
+              rows: Array.from(deliveries.values())
+                .filter((d) => d.status === 'DEFERRED_QUIET_HOURS')
+                .map((d) => ({
+                  id: d.id,
+                  campaign_id: d.campaign_id,
+                  ro_id: null,
+                  customer_id: d.customer_id,
+                  message_class: 'MARKETING',
+                  channel: 'SMS',
+                  rendered_body: d.rendered_body,
+                  subject_line: null,
+                  phone_e164: '+14155550101',
+                  email: 'elena@example.com',
+                  sms_opt_in: true,
+                  marketing_sms_opt_in: true,
+                  marketing_email_opt_in: true,
+                  unsubscribe_token_hash: Buffer.from('abc'),
+                })),
+            };
+          }
+          if (sql.includes('UPDATE public.campaign_deliveries')) {
+            const id = String(params[7] ?? params[3]);
+            const nextStatus = String(params[0]);
+            for (const [k, v] of deliveries.entries()) {
+              if (v.id === id) {
+                deliveries.set(k, { ...v, status: nextStatus });
+              }
+            }
+            return { rows: [] };
+          }
+          if (sql.includes('INSERT INTO public.customer_messages')) {
+            return { rows: [] };
+          }
+          if (sql.includes('GROUP BY status')) {
+            const grouped = new Map<string, number>();
+            for (const d of deliveries.values()) {
+              grouped.set(d.status, (grouped.get(d.status) ?? 0) + 1);
+            }
+            return {
+              rows: Array.from(grouped.entries()).map(([status, cnt]) => ({ status, cnt })),
+            };
+          }
+          if (sql.includes('UPDATE public.campaigns')) {
+            sentCount = Number(params[1]);
+            suppressedCount = Number(params[3]);
+            campaignStatus = String(params[4]);
+            return { rows: [] };
+          }
+          if (sql.includes("status = 'DEFERRED_QUIET_HOURS'") && sql.includes('COUNT(*)')) {
+            const cnt = Array.from(deliveries.values()).filter(
+              (d) => d.status === 'DEFERRED_QUIET_HOURS',
+            ).length;
+            return { rows: [{ cnt }] };
+          }
+          if (sql.includes('SET unsubscribe_token_hash')) {
+            unsubscribeCount += 1;
+            return { rows: [] };
+          }
+          return { rows: [] };
+        }),
+      } as unknown as PoolClient;
+
+      // Step 1: Launch at 21:30 PT -> custOptIn deferred, custOptOut skipped, campaign SCHEDULED
+      const sendDelivery = vi.fn(async (_req: { body: string }) => ({
+        status: 'SENT' as const,
+        providerMessageId: 'SM_mock_123',
+        smsShareUri: null,
+        errorMessage: null,
+      }));
+      const quietLaunch = await dispatchShopCampaignOrRules(
+        mockClient,
+        { sendDelivery },
+        shopId,
+        { campaignId, now: new Date('2026-11-27T05:30:00Z') },
+      );
+
+      expect(quietLaunch.status).toBe('SCHEDULED');
+      expect(quietLaunch.deferred_count).toBe(1);
+      expect(quietLaunch.suppressed_count).toBe(1);
+      expect(quietLaunch.sent_count).toBe(0);
+      expect(sendDelivery).not.toHaveBeenCalled();
+
+      // Step 2: Drain at 10:30 PT next morning -> deferred row promotes to SENT, campaign promotes to SENT
+      const drained = await dispatchDeferredQuietHoursDeliveries(
+        mockClient,
+        { sendDelivery },
+        shopId,
+        new Date('2026-11-27T18:30:00Z'),
+      );
+
+      expect(drained.checked_count).toBe(1);
+      expect(drained.sent_count).toBe(1);
+      expect(drained.deferred_remaining).toBe(0);
+      expect(campaignStatus).toBe('SENT');
+      expect(sentCount).toBe(1);
+      expect(suppressedCount).toBe(1);
+      expect(sendDelivery).toHaveBeenCalledTimes(1);
+      expect(sendDelivery.mock.calls[0]?.[0]?.body).toContain('Reply STOP to opt out.');
+      expect(unsubscribeCount).toBe(0);
+    });
+
+    it('runs enabled automation rules without leaking marketing messages to unconsented customers', async () => {
+      const mockClient = {
+        query: vi.fn(async (sql: string) => {
+          if (sql.includes('SELECT name, timezone FROM public.shops')) {
+            return { rows: [{ name: 'Bayshore Service', timezone: 'America/Los_Angeles' }] };
+          }
+          if (sql.includes("status = 'DEFERRED_QUIET_HOURS'") && sql.includes('COUNT(*)')) {
+            return { rows: [{ cnt: 0 }] };
+          }
+          if (sql.includes("WHERE d.shop_id = $1 AND d.status = 'DEFERRED_QUIET_HOURS'")) {
+            return { rows: [] };
+          }
+          if (sql.includes('FROM public.automation_rules r')) {
+            return {
+              rows: [
+                {
+                  id: '00000000-0000-0000-0000-000000000a01',
+                  rule_type: 'APPT_REMINDER_48H',
+                  name: '48-Hour Appt Reminder',
+                  channel: 'SMS',
+                  delay_hours: 48,
+                  delay_days: 0,
+                  cadence_days: 0,
+                  message_template: 'Reminder from {{shop_name}} at {{appointment_window}}',
+                  promo_coupon_id: null,
+                  promo_code: null,
+                },
+              ],
+            };
+          }
+          if (sql.includes('FROM public.appointments a')) {
+            return {
+              rows: [
+                {
+                  id: '00000000-0000-0000-0000-000000000c01',
+                  first_name: 'Elena',
+                  last_name: 'Vance',
+                  phone_e164: '+14155550101',
+                  email: null,
+                  sms_opt_in: true,
+                  marketing_sms_opt_in: false,
+                  marketing_email_opt_in: false,
+                  unsubscribe_token_hash: null,
+                  appointment_id: '00000000-0000-0000-0000-000000000b01',
+                  vehicle_id: null,
+                  ro_id: null,
+                  scheduled_start: '2026-11-28T17:00:00Z',
+                  year: 2019,
+                  make: 'Honda',
+                  model: 'Accord',
+                },
+              ],
+            };
+          }
+          if (sql.includes('INSERT INTO public.campaign_deliveries')) {
+            return { rows: [{ id: 'deliv-auto-1', status: 'MANUAL_URI' }] };
+          }
+          return { rows: [] };
+        }),
+      } as unknown as PoolClient;
+
+      const sweep = await runShopAutomationSweep(
+        mockClient,
+        {},
+        '00000000-0000-0000-0000-00000000000a',
+        new Date('2026-11-27T18:30:00Z'),
+      );
+
+      expect(sweep.rules_evaluated).toBe(1);
+      expect(sweep.sent_count).toBe(1);
+      expect(sweep.suppressed_count).toBe(0);
     });
   });
 });

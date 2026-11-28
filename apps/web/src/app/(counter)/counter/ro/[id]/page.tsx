@@ -24,17 +24,20 @@ import type {
   RoLaneStatus,
   TeardownMeta,
 } from '@openmechanic/contracts';
-import { Badge, Button, Card } from '@/components/ui';
+import { Badge, Button, Card, Input, ModalSheet } from '@/components/ui';
 import {
   ApiConflictError,
   ApiError,
   apiFetch,
+  campaignsApi,
+  formatCents,
   getEventsStreamUrl,
   roApi,
   settingsApi,
   type CannedJobSummary,
   type CreateRevisionResponse,
   type InventoryItemSummary,
+  type PromoCouponDto,
 } from '@/lib/api-client';
 import { VehicleQuickSpecsCard } from '@/components/counter/VehicleQuickSpecsCard';
 import { useCounterShell } from '@/components/counter/CounterShell';
@@ -78,6 +81,9 @@ export default function RoBuilderPage() {
   const [latestRevisionResult, setLatestRevisionResult] =
     useState<CreateRevisionResponse | null>(null);
   const [finalizeModalOpen, setFinalizeModalOpen] = useState(false);
+  const [promoModalOpen, setPromoModalOpen] = useState(false);
+  const [promoCodeInput, setPromoCodeInput] = useState('');
+  const [activePromos, setActivePromos] = useState<PromoCouponDto[]>([]);
   const [repairDataTemplate, setRepairDataTemplate] = useState<string | null>(
     null,
   );
@@ -117,6 +123,10 @@ export default function RoBuilderPage() {
       .then((res) =>
         setRepairDataTemplate(res.shop.repair_data_url_template ?? null),
       )
+      .catch(() => undefined);
+    campaignsApi
+      .listPromos()
+      .then((res) => setActivePromos(res.promos.filter((p) => p.is_active)))
       .catch(() => undefined);
   }, [loadRo]);
 
@@ -283,6 +293,24 @@ export default function RoBuilderPage() {
     await runRoMutation(() =>
       roApi.recordManualAuthorization(detail.ro.id, input),
     );
+  }
+
+  async function handleApplyPromoCode(codeOverride?: string) {
+    if (!detail) return;
+    const code = (codeOverride ?? promoCodeInput).trim().toUpperCase();
+    if (!code) {
+      setErrorMsg('Enter a promo coupon code.');
+      return;
+    }
+    await runRoMutation(async () => {
+      const res = await roApi.applyPromo(detail.ro.id, {
+        promo_code: code,
+        job_id: selectedJobId || detail.jobs[0]?.id,
+        expected_version: detail.ro.version,
+      });
+      setPromoModalOpen(false);
+      return res;
+    });
   }
 
   async function handleCreateJob(input: {
@@ -541,6 +569,31 @@ export default function RoBuilderPage() {
               Oil Sticker
             </Button>
           </Link>
+
+          <Button
+            type="button"
+            variant={detail.promo_coupon_id ? 'pass' : 'secondary'}
+            size="compact"
+            disabled={
+              busy ||
+              Boolean(detail.promo_coupon_id) ||
+              ['INVOICED', 'CLOSED', 'VOIDED'].includes(ro.lane_status)
+            }
+            onClick={() => {
+              setPromoCodeInput(
+                (prev) => prev || detail.booked_promo_code || '',
+              );
+              setPromoModalOpen(true);
+            }}
+            leftIcon={<Tag className="h-3.5 w-3.5" aria-hidden="true" />}
+            data-testid="ro-apply-promo-btn"
+          >
+            {detail.promo_coupon_id
+              ? `Promo: ${detail.applied_promo?.code ?? 'Applied'}`
+              : detail.booked_promo_code
+                ? `Apply ${detail.booked_promo_code}`
+                : 'Apply Promo'}
+          </Button>
 
           <Button
             type="button"
@@ -809,6 +862,96 @@ export default function RoBuilderPage() {
         onRefreshRo={() => loadRo(true)}
         onDownloadExport={triggerExport}
       />
+
+      {/* V1.10 Apply Promo Coupon Modal */}
+      <ModalSheet
+        open={promoModalOpen}
+        onClose={() => setPromoModalOpen(false)}
+        title={`Apply Promo Coupon · RO #${ro.ro_number}`}
+        description="Applies one trackable shop special discount line (BigInt tax-scoped) and logs campaign ROI attribution."
+        size="sm"
+      >
+        <div data-testid="apply-promo-modal" className="flex flex-col gap-3">
+          {detail.booked_promo_code && (
+            <div className="rounded-lg border border-[var(--accent-solid)] bg-[var(--bg-surface-alt)] px-3 py-2 text-xs flex items-center justify-between gap-2">
+              <span>
+                Customer booked with promo:{' '}
+                <strong className="mono-code">{detail.booked_promo_code}</strong>
+              </span>
+              <Button
+                type="button"
+                variant="primary"
+                size="compact"
+                loading={busy}
+                onClick={() => void handleApplyPromoCode(detail.booked_promo_code!)}
+              >
+                Apply {detail.booked_promo_code}
+              </Button>
+            </div>
+          )}
+
+          {activePromos.length > 0 && (
+            <div className="flex flex-col gap-1.5">
+              <div className="text-[11px] font-bold uppercase text-[var(--text-muted)]">
+                Active Shop Coupons
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {activePromos.map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => setPromoCodeInput(p.code)}
+                    data-testid={`ro-promo-chip-${p.code}`}
+                    className={[
+                      'min-h-[34px] px-2.5 rounded-md border text-xs font-semibold cursor-pointer flex items-center gap-1.5',
+                      promoCodeInput.trim().toUpperCase() === p.code
+                        ? 'border-[var(--accent-solid)] bg-[var(--bg-surface-alt)] text-[var(--accent-primary)]'
+                        : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-primary)]',
+                    ].join(' ')}
+                  >
+                    <span className="mono-code font-bold">{p.code}</span>
+                    <span className="text-[11px] text-[var(--text-secondary)]">
+                      {p.discount_type === 'FIXED_CENTS'
+                        ? `${formatCents(p.discount_value)} off`
+                        : `${(p.discount_value / 100).toFixed(0)}% off`}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <Input
+            label="Promo Code"
+            mono
+            value={promoCodeInput}
+            onChange={(e) => setPromoCodeInput(e.target.value.toUpperCase())}
+            placeholder="BRAKE25"
+            data-testid="apply-promo-code-input"
+          />
+
+          <div className="flex justify-end gap-2 pt-1">
+            <Button
+              type="button"
+              variant="secondary"
+              size="compact"
+              onClick={() => setPromoModalOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="primary"
+              size="compact"
+              loading={busy}
+              onClick={() => void handleApplyPromoCode()}
+              data-testid="apply-promo-confirm-btn"
+            >
+              Apply Coupon to RO
+            </Button>
+          </div>
+        </div>
+      </ModalSheet>
     </div>
   );
 }

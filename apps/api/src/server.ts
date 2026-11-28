@@ -19,6 +19,7 @@ import { registerAuthRoutes } from './routes/auth.js';
 import { registerBackupRoutes } from './routes/backups.js';
 import { registerBayTimecardRoutes } from './routes/bay-timecard.js';
 import { registerPublicBookingRoutes } from './routes/booking.js';
+import { registerCampaignRoutes } from './routes/campaigns.js';
 import { registerCatalogRoutes } from './routes/catalog.js';
 import { registerCrmRoutes } from './routes/crm.js';
 import { registerDriverRoutes } from './routes/drivers.js';
@@ -37,6 +38,7 @@ import { registerRepairOrderRoutes } from './routes/repair-orders.js';
 import { registerReportsRoutes } from './routes/reports.js';
 import { registerRetentionRoutes } from './routes/retention.js';
 import { registerScheduleCommsRoutes } from './routes/schedule-comms.js';
+import { registerSchedulerRoutes } from './routes/scheduler.js';
 import { registerSettingsRoutes } from './routes/settings.js';
 import { registerSetupRoutes } from './routes/setup.js';
 import { registerVehicleSpecsRoutes } from './routes/vehicle-specs.js';
@@ -259,6 +261,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<{
   registerBackupRoutes(app, ctx);
   registerMarketplaceRoutes(app, ctx);
   registerJobIntelRoutes(app, ctx, options.nhtsaProvider, options.complaintsFetcher);
+  registerSchedulerRoutes(app, ctx);
+  registerCampaignRoutes(app, ctx);
 
   app.addHook('onClose', async () => {
     await events.close();

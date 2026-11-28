@@ -531,6 +531,93 @@ Audited [06-customer-companion-app.md](file:///Users/zacharyzell/OpenMechanic/do
 ### 3. Non-Negotiable Guardrails Confirmed Satisfied
 All Part XV V1.9 guardrails (`0010` RLS/REVOKE boundaries, BigInt Good/Better/Best math without cost leaks, `toPublicVirtualDiagnosisDTO` forbidden-key stripping, `409`/`422` booking & RO-review uniqueness invariants, CA BAR non-binding disclosures, `DEBRAND_CLEAN`, and Daylight/Under-Lift responsive + `axe-core` cleanliness) are verified in place. **V1.9 (`v0.9.0`) is cleared for release.**
 
+---
+
+## Part XVII: V1.10 Business Scheduler App, Lifecycle Retention & Campaigns — Gate 1 (Pre-Build) Audit
+
+**Audit Date:** 2026-11-27  
+**Reviewed Documents:** `docs/research/07-scheduler-campaigns-retention.md` (339 lines), `docs/plan/04-v110-scheduler-and-campaigns-plan.md` (726 lines)  
+**Round 1 Verdict:** **`[V1.10 GATE 1: BLOCK]`**
+
+### Strong Foundations Verified
+- `0011` correctly avoids auto-backfilling `marketing_sms_opt_in` / `marketing_email_opt_in` from transactional `sms_opt_in` (both default `false`).
+- `idempotency_keys.scope` preserves all 5 existing scopes (`'PO_SUBMIT'`, `'MARKETPLACE_ORDER'`, `'PAYMENT'`, `'PORTAL_AUTH'`, `'BATCH_PAYMENT'`) alongside `'CAMPAIGN_SEND'` and `'PROMO_REDEEM'`; `shop_integrations.provider` preserves all 6 existing providers plus `'smtp'`.
+- All 7 new tables enforce `ENABLE + FORCE ROW LEVEL SECURITY` with `om_app` policy and `REVOKE ALL FROM om_portal`; `public.resolve_unsubscribe_token(BYTEA)` is `SECURITY DEFINER SET search_path = pg_catalog, public` with zero customer PII returned.
+- `seedTwoShops()` stays untouched (`1` customer invariant in `tests/rls/rls-penetration.test.ts:80`), and the seeded demo holiday exception is `> 30` days out (`+45d`) inside `seedGenuineMotorsDemoExtras()`.
+- Zero-config `buildDriverSlotsForShop()` fallback keeps employees with `0` shift rows inheriting shop hours.
+
+### Actionable Gate 1 Blockers (Fixable in Plan Revision — Round 1)
+
+1. **Blocker 1 — Quiet-Hours Deferral Deadlock in `campaign_deliveries` (`04-v110-scheduler-and-campaigns-plan.md` §2.5 L328, §3.4 L556, §4.2 L605):**
+   - `campaign_deliveries` has `UNIQUE (shop_id, dedup_key)` (`L328`), and §3.4 (`L556`) specifies inserting via `ON CONFLICT (shop_id, dedup_key) DO NOTHING`. When an automated rule or scheduled campaign runs outside `08:00`–`20:00` shop-local time and records `status = 'DEFERRED_QUIET_HOURS'` (`L553`), every later retry after `08:00` hits `ON CONFLICT DO NOTHING` and silently drops the deferred message forever.
+   - **Required Fix:** Define explicit retry/promotion semantics so `DEFERRED_QUIET_HOURS` rows are retried and promoted when quiet hours open (e.g., `ON CONFLICT (shop_id, dedup_key) DO UPDATE ... WHERE campaign_deliveries.status = 'DEFERRED_QUIET_HOURS'` plus a drain query for pending `'DEFERRED_QUIET_HOURS'` rows, never re-sending `'SENT'`/`'MANUAL_URI'`/`'SKIPPED_*'`), and update campaign counters (`sent_count` / `suppressed_count`) accurately without double-counting. Also enforce `409 CAMPAIGN_ALREADY_SENT` on `POST /v1/campaigns/:id/send` when `status IN ('SENT', 'CANCELLED')`.
+
+2. **Blocker 2 — Promo Double-Application & Existing-Discount Negative-Total Gap (`04-v110-scheduler-and-campaigns-plan.md` §3.3 L504–L515, §4.3 L622):**
+   - `calculatePromoDiscountCents` (`L506–L515`) computes `eligibleSubtotalCents` across `lineType !== 'DISCOUNT' && lineType !== 'CORE_DEPOSIT'` without subtracting already-present `DISCOUNT` lines on the RO. Meanwhile `POST /v1/repair-orders/:id/apply-promo` (`L622`) neither checks `ro.promo_coupon_id !== null` (`409 PROMO_ALREADY_APPLIED`) nor checks `body.expected_version` (`409 VERSION_CONFLICT` + `SET version = version + 1`), even though `ApplyRoPromoBodySchema` (`L475`) includes `expected_version`.
+   - **Required Fix:** (a) Account for existing `DISCOUNT` line items in `calculatePromoDiscountCents` (`existingDiscountCents >= 0n` subtracted before clamping so `finalDiscountCents <= max(0n, eligibleSubtotalCents - existingDiscountCents)`, throwing `FinanceMathError` if remaining discountable balance is `<= 0n`); (b) reject `ro.promo_coupon_id !== null` with `409 PROMO_ALREADY_APPLIED`; and (c) enforce `expected_version` -> `409 VERSION_CONFLICT` and increment `repair_orders.version` on promo application.
+
+3. **Blocker 3 — Seeded Lunch Overlap Breaks `v19.test.ts:266` Slot Coverage Between `11:01 AM` and `12:30 PM` PT (`04-v110-scheduler-and-campaigns-plan.md` §2.9 L429):**
+   - §2.9 (`L429`) proposes seeding `seed.techAId` with `lunch 12:00-13:00` AND `marcusTechId` with `lunch 12:30-13:30`. Because `buildDriverSlotsForShop` (`apps/api/src/routes/drivers.ts:244`) emits `08:30–10:00`, `10:30–12:00`, `12:30–14:00`, and `14:30–16:00` slots, **both** mechanics overlap `12:30–14:00`. Running `apps/api/tests/v19.test.ts` between `11:01 AM` and `12:30 PM` PT (`minStartMs = now + 90m`) makes `detail.slots[0]` the `12:30–14:00` slot with `available_tech_user_ids = []`, failing `v19.test.ts:266` (`expect(detail.slots[0]!.available_tech_user_ids.length).toBeGreaterThanOrEqual(1)`).
+   - **Required Fix:** Stagger the seeded demo lunches in `seedGenuineMotorsDemoExtras()` (e.g., `techAId` `12:00–13:00` and `marcusTechId` `11:30–12:30` or `14:00–14:30`) so at least 1 accepting mechanic remains available on every generated slot window across the day.
+
+4. **Blocker 4 — Twilio Webhook `LIMIT 1` Shared-Phone Opt-Out Gap (`04-v110-scheduler-and-campaigns-plan.md` §4.3 L626–L631 & `apps/api/src/routes/webhooks.ts:227–232`):**
+   - `apps/api/src/routes/webhooks.ts:227–232` currently executes `SELECT id FROM customers WHERE ... LIKE '%' || $1 LIMIT 1`. Leaving `LIMIT 1` or 7-digit suffix `LIKE` would leave secondary household/fleet customer records sharing the same phone number opted IN after `STOP`.
+   - **Required Fix:** Explicitly mandate removing `LIMIT 1` for Twilio keyword opt-out/opt-in updates, matching normalized 10-digit suffix (`right(regexp_replace(COALESCE(phone_e164, ''), '\D', '', 'g'), 10) = $1` when `digits.length === 10`), updating **all** matching shop customer rows (`WHERE id = ANY(...)`), and testing shared-phone multi-customer `STOP` opt-out in `apps/api/tests/v110.test.ts`.
+
+### Round 2 Resolution & Final Verdict: **`[V1.10 GATE 1: APPROVED]`**
+
+Verified all 4 blockers cleanly resolved in `docs/plan/04-v110-scheduler-and-campaigns-plan.md` (756 lines):
+1. `idx_campaign_deliveries_deferred_quiet_hours` + `ON CONFLICT (shop_id, dedup_key) DO UPDATE ... WHERE status = 'DEFERRED_QUIET_HOURS'` + `dispatchDeferredQuietHoursDeliveries` with opt-in/`14d`-cap re-check and `GROUP BY status` counter reconciliation; `409 CAMPAIGN_ALREADY_SENT` enforced when `campaign.status IN ('SENT', 'CANCELLED', 'SENDING')`.
+2. `calculatePromoDiscountCents` subtracts existing RO `DISCOUNT` line items (`remainingEligibleCents`) before computing/clamping; `POST /v1/repair-orders/:id/apply-promo` enforces `expected_version` (`409 VERSION_CONFLICT`), `ro.promo_coupon_id !== null` (`409 PROMO_ALREADY_APPLIED`), and `version = version + 1`.
+3. `seedGenuineMotorsDemoExtras()` staggers demo lunches (`techAId` `12:00–13:00` vs. `marcusTechId` `14:00–15:00`, Sat `08:30–14:00` no lunch), keeping `>= 1` available tech on every slot window for `v19.test.ts:266`.
+4. `webhooks.ts` removes `LIMIT 1`, matches normalized 10-digit suffix (`right(regexp_replace(...), 10)`), and updates **all** matching shop customers (`WHERE id = ANY($1::uuid[])`) with per-row `audit_logs`.
+
+**Non-Negotiable V1.10 Stage 2 Engineering Guardrails:**
+- Never backfill `marketing_sms_opt_in` or `marketing_email_opt_in` from `customers.sms_opt_in`; both default `false`.
+- Keep `seedTwoShops()` 100% untouched (`customers.rows.length === 1` invariant for `tests/rls/rls-penetration.test.ts:80`); keep seeded future holiday `> 30d` out (`+45d`) inside `seedGenuineMotorsDemoExtras()`.
+- Enforce `ENABLE + FORCE ROW LEVEL SECURITY`, `om_app` symmetric policy, and `REVOKE ALL FROM om_portal` on all 7 new tables; expose unsubscribe lookup solely through zero-PII `SECURITY DEFINER public.resolve_unsubscribe_token(BYTEA)`.
+- Preserve all 5 existing `idempotency_keys.scope` values (`PO_SUBMIT`, `MARKETPLACE_ORDER`, `PAYMENT`, `PORTAL_AUTH`, `BATCH_PAYMENT`) alongside `CAMPAIGN_SEND` & `PROMO_REDEEM`, and all 6 existing `shop_integrations.provider` values alongside `'smtp'`.
+- Keep all Stage 2 file writes strictly disjoint per §6.1 and verify `stage12-v110.spec.ts` (`Z47`–`Z50`) at `1440px`/`720px`/`344px` in Daylight & Under-Lift with `0px` overflow, `0` `axe-core` violations, and `DEBRAND_CLEAN`.
+
+---
+
+## Part XVIII: V1.10 (`v0.10.0`) Business Scheduler App, Lifecycle Retention, Campaigns & TCPA Compliance — Gate 2 Ship Audit
+
+**Audit Date:** 2026-11-27  
+**Verdict:** **`[V1.10 SHIP: APPROVED]`**
+
+### 1. Security, Multi-Tenant RLS & TCPA/CAN-SPAM Firewall Verification
+- **Migration `packages/db/migrations/0011_scheduler_campaigns_and_retention.sql`:**
+  - `customers.{marketing_sms_opt_in, marketing_email_opt_in}` default strictly `false` (`L10-L11`) and are never backfilled from transactional `sms_opt_in`.
+  - `idempotency_keys_scope_check` (`L40-L49`) preserves all 5 existing scopes (`'PO_SUBMIT'`, `'MARKETPLACE_ORDER'`, `'PAYMENT'`, `'PORTAL_AUTH'`, `'BATCH_PAYMENT'`) alongside `'CAMPAIGN_SEND'` and `'PROMO_REDEEM'`; `shop_integrations_provider_check` (`L72-L73`) preserves all 6 existing providers alongside `'smtp'`.
+  - All 7 new V1.10 tables enforce `ENABLE` + `FORCE ROW LEVEL SECURITY` (`L344-L345`), `om_app` tenant isolation, and `REVOKE ALL ... FROM om_portal` (`L353`).
+  - `public.resolve_unsubscribe_token(BYTEA)` (`L372-L387`) runs `SECURITY DEFINER SET search_path = pg_catalog, public` (`GRANT EXECUTE` to `om_portal, om_app`, `REVOKE ALL FROM PUBLIC`) returning only non-PII routing/preference columns (`shop_id`, `customer_id`, `shop_name`, `marketing_sms_opt_in`, `marketing_email_opt_in`).
+- **Quiet-Hours Deferral Drain, Promo Clamping & Shared-Phone Webhook Guardrails:**
+  - `apps/worker/src/jobs/campaign-dispatcher.ts` and `apps/api/src/routes/campaigns.ts` enforce `08:00`–`20:00` shop-local quiet hours, `14d` marketing frequency cap, `ON CONFLICT (shop_id, dedup_key) DO UPDATE ... WHERE campaign_deliveries.status = 'DEFERRED_QUIET_HOURS'`, `dispatchDeferredQuietHoursDeliveries`, `reconcileCampaignCounters` (`GROUP BY status`), and `409 CAMPAIGN_ALREADY_SENT` on finalized campaigns.
+  - `packages/finance/src/promotions.ts` (`calculatePromoDiscountCents`, `L98-L160`) subtracts existing scope-matching `DISCOUNT` line items (`remainingEligibleCents`) before computing/clamping `discountCents` strictly in `BigInt`. `POST /v1/repair-orders/:id/apply-promo` (`apps/api/src/routes/repair-orders.ts:1866-2107`) enforces `PROMO_REDEEM` idempotency, `VERSION_CONFLICT` (`409`), and `PROMO_ALREADY_APPLIED` (`409`).
+  - `apps/api/src/routes/webhooks.ts` (`L234-L285`) matches normalized 10-digit suffix (`right(regexp_replace(COALESCE(phone_e164, ''), '\D', '', 'g'), 10)`) without `LIMIT 1` and updates all matching customer rows (`WHERE id = ANY($1::uuid[])`) with `TWILIO_SMS_OPT_OUT` / `TWILIO_SMS_OPT_IN` audit logs.
+
+### 2. Directly Verified Checks, Docs & Visual Inspection
+- **Directly Executed Suites & Hygiene Scans:**
+  - `pnpm typecheck`: `9/9` workspace packages passed.
+  - `@openmechanic/contracts`: `1/1` file, `16/16` passed.
+  - `@openmechanic/finance`: `2/2` files, `24/24` passed.
+  - `@openmechanic/worker`: `1/1` file, `9/9` passed (quiet-hours deferral & drain, `14d` cap, marketing firewall).
+  - `@openmechanic/db`: `1/1` file, `5/5` passed.
+  - `@openmechanic/api`: `11/11` files, `37/37` passed (`v110.test.ts` `3/3`, `v19.test.ts` `4/4`).
+  - `@openmechanic/rls-tests`: `4/4` files, `16/16` passed (`EXPLAIN ANALYZE`: Dispatch Board `0.040 ms` via `idx_repair_orders_dispatch_board`, 50-Line RO `0.045 ms` via `idx_line_items_shop_ro_sort`).
+  - Hygiene & Docs: `ZERO_GENUINE_MATCHES` (`rg -rn -i "genuine" apps/web/src apps/api/src`), `NO_SECRET_LITERALS`, `20` curated PNGs verified on disk in `docs/screenshots/`, and `README.md` (`v0.10.0`) + `docs/CROSS-PLATFORM.md` (Section 10) verified.
+  - QA & Release cross-verification (`#197` / `#198`): `pnpm build` (`9/9`, `next build` `21/21` routes), `@openmechanic/adapters` (`8/8`), and Playwright E2E (`11/11` files, `38/38` tests across `stage3`–`stage12`, `0` `axe-core` `color-contrast` violations, `0px` horizontal overflow across `1440px`/`720px`/`344px` Daylight & Under-Lift).
+- **1:1 Visual Screenshot Inspection (12 V1.10 captures):**
+  - Inspected `Z47-BUSINESS-SCHEDULER.png`, `Z48-CAMPAIGNS-HUB.png`, `Z49-DRIVER-SPECIALS.png`, `Z50-PUBLIC-UNSUBSCRIBE.png`, plus full-page Daylight & Under-Lift pairs (`full-scheduler-*`, `full-campaigns-*`, `full-driver-specials-*`, `full-unsubscribe-*`).
+  - Clean layout hierarchy, `tabular-nums`, crisp Daylight/Under-Lift contrast, clear `Transactional Notice` vs `Marketing Opt-In Required` badges, storefront `BRAKE25` pre-fill with unchecked-by-default TCPA consent checkbox, and zero-PII 1-click `/unsubscribe/[token]` verified with zero overlap or occlusion.
+
+### 3. Final Release Clearance
+All Part XVII Gate 1 guardrails and V1.10 Gate 2 checks are satisfied. **OpenMechanic V1.10 (`v0.10.0`) is cleared for release.**
+
+
+
+
 
 
 

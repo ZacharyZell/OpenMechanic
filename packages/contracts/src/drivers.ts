@@ -1,6 +1,8 @@
 import { z } from 'zod';
-import { ComplianceProfileSchema, StateRegLabelSchema } from './enums.js';
+import { PublicShopSpecialDTOSchema } from './campaigns.js';
 import { IsoDateTimeSchema, UuidSchema } from './entities.js';
+import { ComplianceProfileSchema, ScheduleExceptionTypeSchema, StateRegLabelSchema } from './enums.js';
+import { IsoDateOnlySchema } from './scheduler.js';
 
 export const AseCertificationCodeValues = [
   'A1',
@@ -211,6 +213,17 @@ export const PublicDriverSlotSchema = z
   .strict();
 export type PublicDriverSlot = z.infer<typeof PublicDriverSlotSchema>;
 
+export const PublicUpcomingClosureSchema = z
+  .object({
+    exception_date: IsoDateOnlySchema,
+    exception_type: ScheduleExceptionTypeSchema,
+    label: z.string(),
+    open_time: z.string().nullable(),
+    close_time: z.string().nullable(),
+  })
+  .strict();
+export type PublicUpcomingClosure = z.infer<typeof PublicUpcomingClosureSchema>;
+
 export const PublicShopDetailDTOSchema = z
   .object({
     shop: PublicShopDirectoryItemDTOSchema,
@@ -218,6 +231,8 @@ export const PublicShopDetailDTOSchema = z
     review_breakdown: ShopReviewBreakdownSchema,
     reviews: z.array(PublicCustomerReviewDTOSchema),
     slots: z.array(PublicDriverSlotSchema),
+    specials: z.array(PublicShopSpecialDTOSchema).optional().default([]),
+    upcoming_closures: z.array(PublicUpcomingClosureSchema).optional().default([]),
   })
   .strict();
 export type PublicShopDetailDTO = z.infer<typeof PublicShopDetailDTOSchema>;

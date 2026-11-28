@@ -1,23 +1,40 @@
 import type {
+  ApplyRoPromoBody,
   AseCertificationCode,
   AuthorizationChannel,
   AuthorizationEvent,
+  AutomationChannel,
+  AutomationRuleDto,
+  AutomationRuleType,
   BatteryHealthStatus,
   BrandTier,
   BusinessHoursMap,
+  CampaignChannel,
+  CampaignDeliveryDto,
+  CampaignDto,
+  CampaignReachabilityPreview,
+  CampaignSegmentFilter,
+  CampaignSegmentType,
+  CampaignStatus,
   CompanionPartHint,
   ComplianceProfile,
   CoreCustomerStatus,
   CoreReturn,
   CoreVendorStatus,
+  CreateCampaignBody,
   CreateJobIntelPlaybookBody,
   CreateMarketplaceOrderBody,
   CreatePartInterchangeBody,
   CreatePortalReviewBody,
+  CreatePromoCouponBody,
   CreateSupplierBranchBody,
   CreateSupplierPartReviewBody,
+  CreateTimeOffBody,
   Customer,
+  DailyCapacityBar,
   DeliveryMethod,
+  DeliveryMessageClass,
+  DeliveryStatus,
   DiagnosticTroubleCode,
   DiscountTaxScope,
   DispatchPartsEtaSummary,
@@ -26,6 +43,9 @@ import type {
   DtcSeverity,
   DtcStatus,
   DtcSystem,
+  EmployeeDayScheduleInput,
+  EmployeeTimeOff,
+  EmployeeWeeklyShift,
   Inspection,
   InspectionItem,
   InspectionMedia,
@@ -49,34 +69,52 @@ import type {
   PoSlaStatus,
   PoSource,
   PortalApprovalDTO,
+  PromoAppliesToScope,
+  PromoCouponDto,
+  PromoDiscountType,
   PublicCustomerReviewDTO,
   PublicDriverSlot,
   PublicMechanicProfileDTO,
   PublicShopDetailDTO,
   PublicShopDirectoryItemDTO,
+  PublicShopSpecialDTO,
+  PublicUnsubscribeActionBody,
+  PublicUnsubscribeStatusDTO,
+  PublicUpcomingClosure,
   PublicVinDecodeResponseDTO,
   PublicVirtualDiagnosisDTO,
   PublicVirtualDiagnosisPartTier,
   PurchaseOrder,
   RepairOrder,
+  ReviewTimeOffBody,
   RoLaneStatus,
   RoRevision,
   RoleCode,
   RoRevisionType,
   SaeJ2012Classification,
   SafetyTriageLevel,
+  ScheduleExceptionType,
+  SchedulerWorkspaceResponse,
   ShopAmenity,
   ShopReviewBreakdown,
+  ShopScheduleException,
   SparseInspectionItemPatch,
   StateRegLabel,
   SymptomCategoryId,
   TaxCategory,
+  TeamMemberScheduleDto,
   TechTimeEntry,
   TenderType,
   TeardownMeta,
+  TimeOffStatus,
+  TimeOffType,
   TriageCode,
   UpdatePoDeliveryBody,
+  UpdatePromoCouponBody,
+  UpsertAutomationRuleBody,
+  UpsertEmployeeWeeklyScheduleBody,
   UpsertMechanicProfileBody,
+  UpsertScheduleExceptionBody,
   Vehicle,
   VehicleDecodeResult,
   VehicleHealthMeasurements,
@@ -86,25 +124,63 @@ import type {
 } from '@openmechanic/contracts';
 
 export type {
+  ApplyRoPromoBody,
   AseCertificationCode,
+  AutomationChannel,
+  AutomationRuleDto,
+  AutomationRuleType,
   BusinessHoursMap,
+  CampaignChannel,
+  CampaignDeliveryDto,
+  CampaignDto,
+  CampaignReachabilityPreview,
+  CampaignSegmentFilter,
+  CampaignSegmentType,
+  CampaignStatus,
+  CreateCampaignBody,
   CreatePortalReviewBody,
+  CreatePromoCouponBody,
+  CreateTimeOffBody,
+  DailyCapacityBar,
+  DeliveryMessageClass,
+  DeliveryStatus,
+  EmployeeDayScheduleInput,
+  EmployeeTimeOff,
+  EmployeeWeeklyShift,
   MechanicRatingSummary,
   ModerateCustomerReviewBody,
+  PromoAppliesToScope,
+  PromoCouponDto,
+  PromoDiscountType,
   PublicCustomerReviewDTO,
   PublicDriverSlot,
   PublicMechanicProfileDTO,
   PublicShopDetailDTO,
   PublicShopDirectoryItemDTO,
+  PublicShopSpecialDTO,
+  PublicUnsubscribeActionBody,
+  PublicUnsubscribeStatusDTO,
+  PublicUpcomingClosure,
   PublicVinDecodeResponseDTO,
   PublicVirtualDiagnosisDTO,
   PublicVirtualDiagnosisPartTier,
+  ReviewTimeOffBody,
   SafetyTriageLevel,
+  ScheduleExceptionType,
+  SchedulerWorkspaceResponse,
   ShopAmenity,
   ShopReviewBreakdown,
+  ShopScheduleException,
   SymptomCategoryId,
+  TeamMemberScheduleDto,
+  TimeOffStatus,
+  TimeOffType,
   TriageCode,
+  UpdatePromoCouponBody,
+  UpsertAutomationRuleBody,
+  UpsertEmployeeWeeklyScheduleBody,
   UpsertMechanicProfileBody,
+  UpsertScheduleExceptionBody,
 };
 
 export const API_BASE = (
@@ -359,6 +435,11 @@ export interface RepairOrderDetailResponse {
   financials: RoFinancialSummary;
   invoice?: Invoice | null;
   inspection?: (Inspection & { items: InspectionItem[]; media?: InspectionMedia[] }) | null;
+  promo_coupon_id?: string | null;
+  attributed_campaign_id?: string | null;
+  applied_promo?: PromoCouponDto | PublicShopSpecialDTO | null;
+  booked_promo_code?: string | null;
+  promo_discount_cents?: number;
 }
 
 export interface CannedJobSummary {
@@ -557,7 +638,8 @@ export type IntegrationProvider =
   | 'partstech'
   | 'worldpac'
   | 'nexpart'
-  | 'carfax';
+  | 'carfax'
+  | 'smtp';
 
 export interface ShopIntegrationSummary {
   id?: string;
@@ -1022,6 +1104,7 @@ export interface AppointmentRecord {
   preferred_tech_name?: string | null;
   safety_triage_level?: SafetyTriageLevel | null;
   virtual_diagnosis_jsonb?: PublicVirtualDiagnosisDTO | null;
+  promo_code?: string | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -1145,6 +1228,9 @@ export interface PublicBookingRequestInput {
   notes?: string | null;
   preferred_tech_user_id?: string | null;
   virtual_diagnosis_jsonb?: PublicVirtualDiagnosisDTO | null;
+  promo_code?: string | null;
+  marketing_sms_opt_in?: boolean;
+  marketing_email_opt_in?: boolean;
 }
 
 export interface PublicDriverDiagnosisInput {
@@ -1766,7 +1852,25 @@ export const roApi = {
       `/v1/repair-orders/${roId}/authorizations`,
       { method: 'POST', body: input },
     ),
+  applyPromo: (
+    roId: string,
+    input: ApplyRoPromoBody,
+    idempotencyKey = generateIdempotencyKey(),
+  ) =>
+    apiFetch<
+      RepairOrderDetailResponse & {
+        applied_promo?: PromoCouponDto | null;
+        promo_discount_cents?: number;
+        idempotent_replay?: boolean;
+      }
+    >(`/v1/repair-orders/${encodeURIComponent(roId)}/apply-promo`, {
+      method: 'POST',
+      body: input,
+      idempotencyKey,
+    }),
 };
+
+export const repairOrdersApi = roApi;
 
 export const dviApi = {
   getOrCreateForRo: (roId: string) =>
@@ -3125,6 +3229,155 @@ export const driversApi = {
     }),
 };
 
+export interface CampaignRoiSummaryDTO {
+  sent_count: number;
+  promo_redemptions?: number;
+  attributed_ro_count: number;
+  attributed_gross_revenue_cents: number;
+  attributed_discount_cents: number;
+  conversion_rate_bps: number;
+  revenue_per_sent_cents: number;
+}
+
+export interface CampaignsListResponse {
+  campaigns: CampaignDto[];
+  roi: CampaignRoiSummaryDTO;
+}
+
+export interface AutomationRunSummary {
+  evaluated_rules?: number;
+  deliveries: CampaignDeliveryDto[];
+  sent_count: number;
+  deferred_count: number;
+  skipped_count: number;
+  failed_count: number;
+}
+
+export const schedulerApi = {
+  getWorkspace: (params?: { from?: string; days?: number }) => {
+    const qs = new URLSearchParams();
+    if (params?.from) qs.set('from', params.from);
+    if (params?.days !== undefined) qs.set('days', String(params.days));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return apiFetch<SchedulerWorkspaceResponse>(
+      `/v1/scheduler/workspace${suffix}`,
+    );
+  },
+  updateBusinessHours: (businessHours: BusinessHoursMap) =>
+    apiFetch<{ business_hours: Record<string, string | null> }>(
+      '/v1/scheduler/business-hours',
+      {
+        method: 'PUT',
+        body: { business_hours: businessHours },
+      },
+    ),
+  upsertException: (input: UpsertScheduleExceptionBody) =>
+    apiFetch<{ exception: ShopScheduleException }>(
+      '/v1/scheduler/exceptions',
+      { method: 'POST', body: input },
+    ),
+  deleteException: (id: string) =>
+    apiFetch<{ ok: boolean }>(
+      `/v1/scheduler/exceptions/${encodeURIComponent(id)}`,
+      { method: 'DELETE' },
+    ),
+  updateEmployeeWeeklySchedule: (
+    userId: string,
+    input: UpsertEmployeeWeeklyScheduleBody,
+  ) =>
+    apiFetch<{ user_id: string; days: EmployeeWeeklyShift[] }>(
+      `/v1/scheduler/employees/${encodeURIComponent(userId)}/weekly-schedule`,
+      { method: 'PUT', body: input },
+    ),
+  requestTimeOff: (input: CreateTimeOffBody) =>
+    apiFetch<{ time_off: EmployeeTimeOff }>('/v1/scheduler/time-off', {
+      method: 'POST',
+      body: input,
+    }),
+  reviewTimeOff: (id: string, input: ReviewTimeOffBody) =>
+    apiFetch<{ time_off: EmployeeTimeOff }>(
+      `/v1/scheduler/time-off/${encodeURIComponent(id)}/review`,
+      { method: 'PATCH', body: input },
+    ),
+};
+
+export const campaignsApi = {
+  listPromos: () =>
+    apiFetch<{ promos: PromoCouponDto[] }>('/v1/campaigns/promos'),
+  createPromo: (input: CreatePromoCouponBody) =>
+    apiFetch<{ promo: PromoCouponDto }>('/v1/campaigns/promos', {
+      method: 'POST',
+      body: input,
+    }),
+  updatePromo: (id: string, input: UpdatePromoCouponBody) =>
+    apiFetch<{ promo: PromoCouponDto }>(
+      `/v1/campaigns/promos/${encodeURIComponent(id)}`,
+      { method: 'PATCH', body: input },
+    ),
+  listAutomations: () =>
+    apiFetch<{ rules: AutomationRuleDto[] }>('/v1/campaigns/automations'),
+  updateAutomation: (
+    ruleType: AutomationRuleType,
+    input: UpsertAutomationRuleBody,
+  ) =>
+    apiFetch<{ rule: AutomationRuleDto }>(
+      `/v1/campaigns/automations/${encodeURIComponent(ruleType)}`,
+      { method: 'PUT', body: input },
+    ),
+  runAutomations: (input?: { now_override_iso?: string }) =>
+    apiFetch<AutomationRunSummary>('/v1/campaigns/automations/run', {
+      method: 'POST',
+      body: input ?? {},
+    }),
+  listCampaigns: () => apiFetch<CampaignsListResponse>('/v1/campaigns'),
+  createCampaign: (input: CreateCampaignBody) =>
+    apiFetch<{ campaign: CampaignDto }>('/v1/campaigns', {
+      method: 'POST',
+      body: input,
+    }),
+  previewAudience: (input: {
+    segment_type: CampaignSegmentType;
+    channel: CampaignChannel;
+    segment_filter_jsonb?: CampaignSegmentFilter;
+  }) =>
+    apiFetch<CampaignReachabilityPreview>('/v1/campaigns/preview-audience', {
+      method: 'POST',
+      body: input,
+    }),
+  sendCampaign: (id: string, idempotencyKey = generateIdempotencyKey()) =>
+    apiFetch<{
+      campaign: CampaignDto;
+      deliveries: CampaignDeliveryDto[];
+      idempotent_replay?: boolean;
+    }>(`/v1/campaigns/${encodeURIComponent(id)}/send`, {
+      method: 'POST',
+      body: { idempotency_key: idempotencyKey },
+      idempotencyKey,
+    }),
+  drainDeferred: () =>
+    apiFetch<AutomationRunSummary>('/v1/campaigns/drain-deferred', {
+      method: 'POST',
+      body: {},
+    }),
+};
+
+export const unsubscribeApi = {
+  getStatus: (token: string) =>
+    apiFetch<PublicUnsubscribeStatusDTO>(
+      `/v1/public/unsubscribe/${encodeURIComponent(token)}`,
+    ),
+  unsubscribe: (token: string, input?: PublicUnsubscribeActionBody) =>
+    apiFetch<{
+      unsubscribed: boolean;
+      shop_name: string;
+      marketing_sms_opt_in: boolean;
+      marketing_email_opt_in: boolean;
+    }>(`/v1/public/unsubscribe/${encodeURIComponent(token)}`, {
+      method: 'POST',
+      body: input ?? { channel: 'ALL' },
+    }),
+};
+
 export const bootstrapStatus = setupApi.bootstrapStatus;
 export const bootstrapShop = setupApi.bootstrapShop;
 export const createShop = setupApi.createShop;
@@ -3168,4 +3421,8 @@ export const apiClient = {
   setup: setupApi,
   vehicleSpecs: vehicleSpecsApi,
   drivers: driversApi,
+  scheduler: schedulerApi,
+  campaigns: campaignsApi,
+  unsubscribe: unsubscribeApi,
+  repairOrders: roApi,
 };

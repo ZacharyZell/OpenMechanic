@@ -36,6 +36,7 @@ const CreateAppointmentBodySchema = z.object({
   status: AppointmentStatusSchema.optional().default('BOOKED'),
   concern_summary: z.string().trim().nullable().optional(),
   notes: z.string().trim().nullable().optional(),
+  promo_code: z.string().trim().max(32).nullable().optional(),
 });
 
 const PatchAppointmentBodySchema = z.object({
@@ -50,6 +51,7 @@ const PatchAppointmentBodySchema = z.object({
   tech_user_id: z.string().uuid().nullable().optional(),
   concern_summary: z.string().trim().nullable().optional(),
   notes: z.string().trim().nullable().optional(),
+  promo_code: z.string().trim().max(32).nullable().optional(),
 });
 
 const CheckInAppointmentBodySchema = z.object({
@@ -124,8 +126,18 @@ export function registerScheduleCommsRoutes(app: FastifyInstance, ctx: AppContex
         params,
       );
 
+      const shopRes = await client.query<{ bay_labels_jsonb: unknown }>(
+        'SELECT bay_labels_jsonb FROM shops WHERE id = $1',
+        [session.shopId],
+      );
+      const rawBays = shopRes.rows[0]?.bay_labels_jsonb;
+      const configuredBays =
+        Array.isArray(rawBays) && rawBays.length > 0
+          ? rawBays.map((b) => String(b).trim()).filter(Boolean)
+          : ['Bay 1', 'Bay 2', 'Bay 3', 'Bay 4'];
+
       const bayHours = new Map<string, { booked_hours: number; count: number }>();
-      for (const bay of ['Bay 1', 'Bay 2', 'Bay 3', 'Bay 4']) {
+      for (const bay of configuredBays) {
         bayHours.set(bay, { booked_hours: 0, count: 0 });
       }
       for (const row of res.rows) {
@@ -181,8 +193,8 @@ export function registerScheduleCommsRoutes(app: FastifyInstance, ctx: AppContex
         `INSERT INTO appointments (
            shop_id, customer_id, vehicle_id, advisor_user_id, tech_user_id,
            bay_label, scheduled_start, scheduled_end, estimated_hours,
-           is_waiter, status, concern_summary, notes
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7::timestamptz, $8::timestamptz, $9, $10, $11, $12, $13)
+           is_waiter, status, concern_summary, notes, promo_code
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7::timestamptz, $8::timestamptz, $9, $10, $11, $12, $13, $14)
          RETURNING *`,
         [
           session.shopId,
@@ -198,6 +210,7 @@ export function registerScheduleCommsRoutes(app: FastifyInstance, ctx: AppContex
           body.status,
           body.concern_summary ?? null,
           body.notes ?? null,
+          body.promo_code ? body.promo_code.trim().toUpperCase() : null,
         ],
       );
 

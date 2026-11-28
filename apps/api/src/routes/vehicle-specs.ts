@@ -21,6 +21,9 @@ const UpsertVehicleSpecBodySchema = z.object({
   tire_psi_front: z.number().int().min(0).max(200).nullable().optional(),
   tire_psi_rear: z.number().int().min(0).max(200).nullable().optional(),
   coolant_spec: z.string().trim().max(120).nullable().optional(),
+  transmission_fluid_spec: z.string().trim().max(120).nullable().optional(),
+  brake_fluid_spec: z.string().trim().max(120).nullable().optional(),
+  fuel_type: z.string().trim().max(80).nullable().optional(),
   spark_plug_gap_in: z.string().trim().max(40).nullable().optional(),
   battery_bci_group: z.string().trim().max(40).nullable().optional(),
   notes: z.string().trim().max(600).nullable().optional(),
@@ -126,6 +129,9 @@ export function registerVehicleSpecsRoutes(app: FastifyInstance, ctx: AppContext
         tire_psi_front: number | null;
         tire_psi_rear: number | null;
         coolant_spec: string | null;
+        transmission_fluid_spec: string | null;
+        brake_fluid_spec: string | null;
+        fuel_type: string | null;
         spark_plug_gap_in: string | null;
         battery_bci_group: string | null;
         notes: string | null;
@@ -196,13 +202,15 @@ export function registerVehicleSpecsRoutes(app: FastifyInstance, ctx: AppContext
            oil_viscosity, oil_capacity_quarts, oil_filter_part,
            drain_plug_torque_ft_lb, lug_nut_torque_ft_lb,
            tire_psi_front, tire_psi_rear, coolant_spec,
+           transmission_fluid_spec, brake_fluid_spec, fuel_type,
            spark_plug_gap_in, battery_bci_group, notes
          ) VALUES (
            $1, $2, $3, $4, $5,
            $6, $7, $8,
            $9, $10,
            $11, $12, $13,
-           $14, $15, $16
+           $14, $15, $16,
+           $17, $18, $19
          )
          ON CONFLICT (lower(make), lower(model), year_from, year_to, coalesce(lower(engine), ''))
          DO UPDATE SET
@@ -214,6 +222,9 @@ export function registerVehicleSpecsRoutes(app: FastifyInstance, ctx: AppContext
            tire_psi_front = COALESCE(EXCLUDED.tire_psi_front, vehicle_service_specs.tire_psi_front),
            tire_psi_rear = COALESCE(EXCLUDED.tire_psi_rear, vehicle_service_specs.tire_psi_rear),
            coolant_spec = COALESCE(EXCLUDED.coolant_spec, vehicle_service_specs.coolant_spec),
+           transmission_fluid_spec = COALESCE(EXCLUDED.transmission_fluid_spec, vehicle_service_specs.transmission_fluid_spec),
+           brake_fluid_spec = COALESCE(EXCLUDED.brake_fluid_spec, vehicle_service_specs.brake_fluid_spec),
+           fuel_type = COALESCE(EXCLUDED.fuel_type, vehicle_service_specs.fuel_type),
            spark_plug_gap_in = COALESCE(EXCLUDED.spark_plug_gap_in, vehicle_service_specs.spark_plug_gap_in),
            battery_bci_group = COALESCE(EXCLUDED.battery_bci_group, vehicle_service_specs.battery_bci_group),
            notes = COALESCE(EXCLUDED.notes, vehicle_service_specs.notes),
@@ -235,6 +246,9 @@ export function registerVehicleSpecsRoutes(app: FastifyInstance, ctx: AppContext
           body.tire_psi_front ?? null,
           body.tire_psi_rear ?? null,
           body.coolant_spec ?? null,
+          body.transmission_fluid_spec ?? null,
+          body.brake_fluid_spec ?? null,
+          body.fuel_type ?? null,
           body.spark_plug_gap_in ?? null,
           body.battery_bci_group ?? null,
           body.notes ?? null,

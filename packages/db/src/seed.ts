@@ -1,5 +1,8 @@
 import { createHash } from 'node:crypto';
-import type { Pool } from 'pg';
+import type { Pool, PoolClient } from 'pg';
+import { NHTSA_ODI_TSB_SAMPLES } from './data/nhtsa-tsb-sample.js';
+import { US_MAINTENANCE_SCHEDULES } from './data/maintenance-schedules.js';
+import { US_VEHICLE_SERVICE_SPECS_ALL } from './data/us-vehicle-specs.js';
 
 export interface SeedResult {
   orgAId: string;
@@ -3089,5 +3092,176 @@ export async function seedGenuineMotorsDemoExtras(pool: Pool, seed: SeedResult):
     throw err;
   } finally {
     client.release();
+  }
+
+  // V1.12 Objective Automotive Data Hub Catalogs (125+ specs, 45+ intervals, 28+ NHTSA TSBs)
+  await seedObjectiveCatalogs(pool);
+}
+
+export interface SeedObjectiveCatalogsResult {
+  specsUpserted: number;
+  maintenanceSchedulesInserted: number;
+  tsbsUpserted: number;
+}
+
+/**
+ * Idempotently populates objective North American vehicle service specs (125+ trims),
+ * maintenance intervals (45+ schedules), and public-domain NHTSA ODI TSB summaries (28+ rows).
+ * Leaves seedTwoShops() completely untouched.
+ */
+export async function seedObjectiveCatalogs(
+  poolOrClient: Pool | PoolClient,
+  options: { shopId?: string | null } = {},
+): Promise<SeedObjectiveCatalogsResult> {
+  const isPool = !('release' in poolOrClient && typeof (poolOrClient as PoolClient).release === 'function');
+  const client: PoolClient = isPool
+    ? await (poolOrClient as Pool).connect()
+    : (poolOrClient as PoolClient);
+  const shopId = options.shopId ?? null;
+
+  try {
+    if (isPool) {
+      await client.query('BEGIN');
+    }
+
+    let specsUpserted = 0;
+    for (const s of US_VEHICLE_SERVICE_SPECS_ALL) {
+      await client.query(
+        `INSERT INTO public.vehicle_service_specs (
+           year_from, year_to, make, model, engine, fuel_type,
+           oil_viscosity, oil_capacity_quarts, oil_filter_part,
+           drain_plug_torque_ft_lb, lug_nut_torque_ft_lb,
+           tire_psi_front, tire_psi_rear, coolant_spec,
+           transmission_fluid_spec, brake_fluid_spec,
+           spark_plug_gap_in, battery_bci_group, notes
+         ) VALUES (
+           $1, $2, $3, $4, $5, $6,
+           $7, $8, $9,
+           $10, $11,
+           $12, $13, $14,
+           $15, $16,
+           $17, $18, $19
+         )
+         ON CONFLICT (lower(make), lower(model), year_from, year_to, coalesce(lower(engine), ''))
+         DO UPDATE SET
+           fuel_type = COALESCE(vehicle_service_specs.fuel_type, EXCLUDED.fuel_type),
+           transmission_fluid_spec = COALESCE(vehicle_service_specs.transmission_fluid_spec, EXCLUDED.transmission_fluid_spec),
+           brake_fluid_spec = COALESCE(vehicle_service_specs.brake_fluid_spec, EXCLUDED.brake_fluid_spec),
+           updated_at = now()`,
+        [
+          s.yearFrom,
+          s.yearTo,
+          s.make,
+          s.model,
+          s.engine,
+          s.fuelType,
+          s.oilViscosity,
+          s.oilCapacityQuarts,
+          s.oilFilterPart,
+          s.drainPlugTorqueFtLb,
+          s.lugNutTorqueFtLb,
+          s.tirePsiFront,
+          s.tirePsiRear,
+          s.coolantSpec,
+          s.transmissionFluidSpec,
+          s.brakeFluidSpec,
+          s.sparkPlugGapIn,
+          s.batteryBciGroup,
+          s.notes,
+        ],
+      );
+      specsUpserted += 1;
+    }
+
+    let maintenanceSchedulesInserted = 0;
+    for (const m of US_MAINTENANCE_SCHEDULES) {
+      const res = await client.query(
+        `INSERT INTO public.vehicle_maintenance_schedules (
+           shop_id, year_from, year_to, make, model, engine, fuel_type,
+           service_code, title, category, interval_miles, interval_months,
+           is_severe_duty, notes
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+         ON CONFLICT (
+           coalesce(shop_id, '00000000-0000-0000-0000-000000000000'::uuid),
+           lower(make),
+           lower(model),
+           coalesce(year_from, 0),
+           coalesce(year_to, 0),
+           coalesce(lower(fuel_type), ''),
+           coalesce(lower(engine), ''),
+           service_code,
+           is_severe_duty
+         ) DO NOTHING`,
+        [
+          shopId,
+          m.yearFrom,
+          m.yearTo,
+          m.make,
+          m.model,
+          m.engine,
+          m.fuelType,
+          m.serviceCode,
+          m.title,
+          m.category,
+          m.intervalMiles,
+          m.intervalMonths,
+          m.isSevereDuty,
+          m.notes,
+        ],
+      );
+      maintenanceSchedulesInserted += res.rowCount ?? 0;
+    }
+
+    let tsbsUpserted = 0;
+    for (const t of NHTSA_ODI_TSB_SAMPLES) {
+      await client.query(
+        `INSERT INTO public.nhtsa_tsb_records (
+           tsb_id, nhtsa_id, document_id, make, model, model_year,
+           component, summary, issue_date, mfr_comm_type, source_url
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+         ON CONFLICT (lower(make), lower(model), coalesce(model_year, 0), tsb_id, coalesce(nhtsa_id, ''))
+         DO UPDATE SET
+           document_id = COALESCE(EXCLUDED.document_id, nhtsa_tsb_records.document_id),
+           component = COALESCE(EXCLUDED.component, nhtsa_tsb_records.component),
+           summary = EXCLUDED.summary,
+           issue_date = COALESCE(EXCLUDED.issue_date, nhtsa_tsb_records.issue_date),
+           mfr_comm_type = COALESCE(EXCLUDED.mfr_comm_type, nhtsa_tsb_records.mfr_comm_type),
+           source_url = EXCLUDED.source_url,
+           updated_at = now()`,
+        [
+          t.tsbId,
+          t.nhtsaId,
+          t.documentId,
+          t.make,
+          t.model,
+          t.modelYear,
+          t.component,
+          t.summary,
+          t.issueDate,
+          t.mfrCommType,
+          t.sourceUrl,
+        ],
+      );
+      tsbsUpserted += 1;
+    }
+
+    if (isPool) {
+      await client.query('COMMIT');
+    }
+
+    return { specsUpserted, maintenanceSchedulesInserted, tsbsUpserted };
+  } catch (err) {
+    if (isPool) {
+      try {
+        await client.query('ROLLBACK');
+      } catch {
+        // ignore rollback error
+      }
+    }
+    throw err;
+  } finally {
+    if (isPool) {
+      client.release();
+    }
   }
 }

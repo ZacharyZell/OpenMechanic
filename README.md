@@ -2,7 +2,7 @@
 
 An all-in-one, self-hostable and cloud-ready open-source **Shop Management System (SMS)**, **Bay Digital Vehicle Inspection (DVI) PWA**, **Customer Approval & Payment Portal**, and **Parts Procurement & Core-Return Ledger** for independent automotive repair shops.
 
-> **Release V1.11 (`v0.11.0`) — Unified Login Mode Toggle + Foldable-Ready Native Android APK** — Adds a Boomer-proof **Unified Entry Mode Toggle** on `/` (`Shop Staff` <-> `Customer / Driver` via `?mode=staff` / `?mode=driver`, role-aware `TECH` -> `/bay` and Counter -> `/counter`, isolated consumer discovery/diagnosis/booking/approval-code lookup, and bidirectional `Shop Staff Sign-In` in `DriverAppShell`) plus a **Foldable-Ready Native Kotlin/Gradle Android APK** (`apps/android/`, `com.openmechanic.app`, `minSdk 26` / `targetSdk 35`, Android 15 edge-to-edge `WindowInsetsCompat`, Galaxy Z Fold `344dp` <-> `720dp+` continuity, runtime `CAMERA` + `FileProvider`, `ServerUrlValidator` same-origin firewall, and `scripts/build-android-apk.sh`) — building on V1.10 Business Scheduler & TCPA Campaigns, V1.9 `/drivers` PWA, V1.8 `/setup` & Fleet AR, V1.7 Local Parts Marketplace, V1.6 Boomer-Proof UX, and V1.5 installers.
+> **Release V1.12 (`v0.12.0`) — Automotive Data Hub, NHTSA Bulk TSBs, Wholesaler Punchout & Commercial Labor-Guide Adapters** — Adds **Automotive Data Hub** (`/counter/data-hub` with 190+ bundled US objective vehicle specs including `transmission_fluid_spec` / `brake_fluid_spec` / `fuel_type`, mileage maintenance evaluation, SSRF-allowlisted `static.nhtsa.gov` NHTSA ODI TSB flat-file sync & 24h cached recalls, and Unified Labor Guide pairing shop `P50`/`P75` actuals with `428`-gated `MOTOR DaaS` / `Autodata` / `HaynesPro` adapters) and **Official Wholesaler Punchout & Commission Ledger** (`/counter/parts` supporting `PartsTech` / `WHI Nexpart` / `Worldpac` `LIVE` API vs badged `SANDBOX` cart preview, `WHOLESALER_CART_IMPORT` idempotency, and zero-markup core pass-through) — building on V1.11 Unified Entry Toggle & Android APK, V1.10 Business Scheduler & TCPA Campaigns, V1.9 `/drivers` PWA, V1.8 `/setup` & Fleet AR, and V1.7 Local Parts Marketplace.
 
 ---
 
@@ -79,6 +79,12 @@ An all-in-one, self-hostable and cloud-ready open-source **Shop Management Syste
 | Current Shop Specials (`/drivers/[slug]`) | Zero-PII TCPA Unsubscribe (`/unsubscribe/[token]`) |
 | --- | --- |
 | ![Driver Storefront Specials](docs/screenshots/Z49-DRIVER-SPECIALS.png) | ![Public TCPA Unsubscribe](docs/screenshots/Z50-PUBLIC-UNSUBSCRIBE.png) |
+
+### Automotive Data Hub & Official Wholesaler Punchout
+
+| Automotive Data Hub, NHTSA TSBs & Labor Guide (`/counter/data-hub`) | Official Wholesaler Punchout & Core Pass-Through (`/counter/parts`) |
+| --- | --- |
+| ![Automotive Data Hub](docs/screenshots/full-datahub-daylight.png) | ![Wholesaler Punchout](docs/screenshots/full-punchout-daylight.png) |
 
 ---
 

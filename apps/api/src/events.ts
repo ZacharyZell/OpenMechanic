@@ -22,7 +22,9 @@ export type DomainEventType =
   | 'appointment.updated'
   | 'schedule.request_created'
   | 'scheduler.updated'
-  | 'campaign.updated';
+  | 'campaign.updated'
+  | 'data_hub.updated'
+  | 'wholesaler.updated';
 
 export interface DomainEvent {
   id: string;

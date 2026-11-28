@@ -22,6 +22,7 @@ import { registerPublicBookingRoutes } from './routes/booking.js';
 import { registerCampaignRoutes } from './routes/campaigns.js';
 import { registerCatalogRoutes } from './routes/catalog.js';
 import { registerCrmRoutes } from './routes/crm.js';
+import { registerDataHubRoutes } from './routes/data-hub.js';
 import { registerDriverRoutes } from './routes/drivers.js';
 import { registerDviMediaRoutes } from './routes/dvi-media.js';
 import { registerImportRoutes } from './routes/import.js';
@@ -43,6 +44,7 @@ import { registerSettingsRoutes } from './routes/settings.js';
 import { registerSetupRoutes } from './routes/setup.js';
 import { registerVehicleSpecsRoutes } from './routes/vehicle-specs.js';
 import { registerWebhookRoutes } from './routes/webhooks.js';
+import { registerWholesalerPunchoutRoutes } from './routes/wholesaler-punchout.js';
 
 export interface BuildAppOptions {
   config?: ApiConfig;
@@ -52,6 +54,7 @@ export interface BuildAppOptions {
   events?: ShopEventBus;
   nhtsaProvider?: NhtsaVehicleProvider;
   complaintsFetcher?: NhtsaComplaintsFetcher;
+  tsbFeedFetcher?: typeof fetch;
   logger?: boolean;
 }
 
@@ -263,6 +266,14 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<{
   registerJobIntelRoutes(app, ctx, options.nhtsaProvider, options.complaintsFetcher);
   registerSchedulerRoutes(app, ctx);
   registerCampaignRoutes(app, ctx);
+  registerDataHubRoutes(
+    app,
+    ctx,
+    options.nhtsaProvider,
+    options.complaintsFetcher,
+    options.tsbFeedFetcher,
+  );
+  registerWholesalerPunchoutRoutes(app, ctx);
 
   app.addHook('onClose', async () => {
     await events.close();

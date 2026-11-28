@@ -220,3 +220,12 @@ In Docker deployments, **Caddy 2** automatically provisions LAN TLS (`tls intern
       --apk-name OpenMechanic-android.apk
     ```
     Keystores are stored outside git at `$HOME/.openmechanic/android-release.keystore` and verified with `apksigner verify --verbose` (APK Signature Scheme v2) and `aapt2 dump badging`.
+
+---
+
+## 12. Automotive Data Hub, NHTSA Bulk TSBs & Wholesaler Punchout (`v0.12.0`)
+
+- **Objective Vehicle Dossier & Legal IP Firewall (`/counter/data-hub`):** Bundles 190+ US objective mechanical specs (`oil_viscosity`, `transmission_fluid_spec`, `brake_fluid_spec`, `fuel_type`, torque, PSI, BCI battery — non-copyrightable facts under `17 U.S.C. § 102(b)`) and fuel-filtered mileage maintenance interval evaluation (`DUE_NOW` / `UPCOMING` / `OK`).
+- **SSRF-Allowlisted NHTSA ODI TSBs & Recalls:** Syncs official US public-domain flat files strictly from `https://static.nhtsa.gov/odi/ffdd/` (`redirect: 'manual'`, `400 INVALID_FEED_URL` on non-allowlisted hosts) and caches federal YMM safety recalls locally (`vin_specific_recall_verified: false` safety notice).
+- **BYO Commercial Labor-Guide Adapters (`apps/adapters`):** Combines closed-RO `P50`/`P75` actual labor benchmarks, shop playbooks, and canned jobs with `428 PARTNER_CREDENTIALS_REQUIRED`-gated BYO adapters for **MOTOR DaaS** (`motor_daas`), **Autodata** (`autodata`), and **HaynesPro** (`haynespro`) configured in **Shop Settings**.
+- **Official Wholesaler Punchout (`/counter/parts`):** Supports **PartsTech**, **WHI Nexpart**, and **Worldpac speedDIAL** via official API keys in `LIVE` mode (`428` when unconfigured) or clearly badged `SANDBOX PREVIEW — NOT A LIVE DISTRIBUTOR ORDER` mode, importing carts idempotently (`WHOLESALER_CART_IMPORT`, `409 PUNCHOUT_ALREADY_IMPORTED`) with `BigInt` Parts Matrix markup and zero-markup core pass-through.

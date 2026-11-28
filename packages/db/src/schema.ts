@@ -569,6 +569,7 @@ export const purchaseOrders = pgTable('purchase_orders', {
     .notNull()
     .default(0n),
   poSource: text('po_source').notNull().default('MANUAL'),
+  isSandbox: boolean('is_sandbox').notNull().default(false),
   version: integer('version').notNull().default(1),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
@@ -1206,6 +1207,9 @@ export const vehicleServiceSpecs = pgTable('vehicle_service_specs', {
   tirePsiFront: integer('tire_psi_front'),
   tirePsiRear: integer('tire_psi_rear'),
   coolantSpec: text('coolant_spec'),
+  transmissionFluidSpec: text('transmission_fluid_spec'),
+  brakeFluidSpec: text('brake_fluid_spec'),
+  fuelType: text('fuel_type'),
   sparkPlugGapIn: text('spark_plug_gap_in'),
   batteryBciGroup: text('battery_bci_group'),
   notes: text('notes'),
@@ -1413,4 +1417,105 @@ export const campaignDeliveries = pgTable('campaign_deliveries', {
   errorMessage: text('error_message'),
   sentAt: timestamp('sent_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+// ============================================================================
+// 19. Automotive Data Hub, NHTSA Catalogs & Wholesaler Punchout (V1.12)
+// ============================================================================
+
+export const vehicleMaintenanceSchedules = pgTable('vehicle_maintenance_schedules', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id').references(() => shops.id),
+  yearFrom: integer('year_from'),
+  yearTo: integer('year_to'),
+  make: text('make').notNull(),
+  model: text('model').notNull(),
+  engine: text('engine'),
+  fuelType: text('fuel_type'),
+  serviceCode: text('service_code').notNull(),
+  title: text('title').notNull(),
+  category: text('category').notNull().default('MAINTENANCE'),
+  intervalMiles: integer('interval_miles'),
+  intervalMonths: integer('interval_months'),
+  isSevereDuty: boolean('is_severe_duty').notNull().default(false),
+  notes: text('notes'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const nhtsaTsbRecords = pgTable('nhtsa_tsb_records', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tsbId: text('tsb_id').notNull(),
+  nhtsaId: text('nhtsa_id'),
+  documentId: text('document_id'),
+  make: text('make').notNull(),
+  model: text('model').notNull(),
+  modelYear: integer('model_year'),
+  component: text('component'),
+  summary: text('summary').notNull(),
+  issueDate: text('issue_date'),
+  mfrCommType: text('mfr_comm_type'),
+  sourceUrl: text('source_url'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const nhtsaRecallRecords = pgTable('nhtsa_recall_records', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  make: text('make').notNull(),
+  model: text('model').notNull(),
+  modelYear: integer('model_year').notNull(),
+  campaignNumber: text('campaign_number').notNull(),
+  component: text('component').notNull(),
+  summary: text('summary').notNull(),
+  consequence: text('consequence'),
+  remedy: text('remedy'),
+  reportReceivedDate: text('report_received_date'),
+  parkIt: boolean('park_it').notNull().default(false),
+  parkOutside: boolean('park_outside').notNull().default(false),
+  fetchedAt: timestamp('fetched_at', { withTimezone: true }).notNull().defaultNow(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const nhtsaSyncRuns = pgTable('nhtsa_sync_runs', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id').references(() => shops.id),
+  triggeredByUserId: uuid('triggered_by_user_id').references(() => users.id),
+  feedUrl: text('feed_url').notNull(),
+  status: text('status').notNull().default('RUNNING'),
+  totalLinesRead: integer('total_lines_read').notNull().default(0),
+  parsedCount: integer('parsed_count').notNull().default(0),
+  upsertedCount: integer('upserted_count').notNull().default(0),
+  skippedMalformedCount: integer('skipped_malformed_count').notNull().default(0),
+  errorMessage: text('error_message'),
+  startedAt: timestamp('started_at', { withTimezone: true }).notNull().defaultNow(),
+  finishedAt: timestamp('finished_at', { withTimezone: true }),
+});
+
+export const wholesalerPunchoutSessions = pgTable('wholesaler_punchout_sessions', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id),
+  roId: uuid('ro_id').references(() => repairOrders.id),
+  jobId: uuid('job_id').references(() => jobs.id),
+  provider: text('provider').notNull(),
+  mode: text('mode').notNull().default('LIVE'),
+  status: text('status').notNull().default('OPEN'),
+  sessionToken: text('session_token').notNull(),
+  launchUrl: text('launch_url'),
+  callbackUrl: text('callback_url'),
+  vin: varchar('vin', { length: 17 }),
+  year: integer('year'),
+  make: text('make'),
+  model: text('model'),
+  cartItemsJsonb: jsonb('cart_items_jsonb').notNull().default([]),
+  importedPoId: uuid('imported_po_id').references(() => purchaseOrders.id),
+  idempotencyKey: text('idempotency_key'),
+  createdByUserId: uuid('created_by_user_id').references(() => users.id),
+  importedAt: timestamp('imported_at', { withTimezone: true }),
+  expiresAt: timestamp('expires_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });

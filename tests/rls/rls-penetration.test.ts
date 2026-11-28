@@ -266,7 +266,7 @@ describe('Stage 2A Cross-Tenant RLS Penetration & Least-Privilege Role Enforceme
       ).rejects.toMatchObject({ code: '42501' });
     }
 
-    // om_portal has zero direct SELECT privileges on any domain table (including V1.10 tables)
+    // om_portal has zero direct SELECT privileges on any domain table (including V1.10 & V1.12 tables)
     for (const tbl of [
       'approval_tokens',
       'repair_orders',
@@ -281,6 +281,11 @@ describe('Stage 2A Cross-Tenant RLS Penetration & Least-Privilege Role Enforceme
       'automation_rules',
       'campaigns',
       'campaign_deliveries',
+      'vehicle_maintenance_schedules',
+      'nhtsa_tsb_records',
+      'nhtsa_recall_records',
+      'nhtsa_sync_runs',
+      'wholesaler_punchout_sessions',
     ]) {
       await expect(pg.portalPool.query(`SELECT count(*) FROM ${tbl}`)).rejects.toMatchObject({
         code: '42501',

@@ -6,6 +6,7 @@ import {
   FsmGuardrailError,
   InMemoryTenantFsmChunkStore,
   NhtsaSyncError,
+  assertAllowedNhtsaFeedUrl,
   buildDailyClearingAccountingBatch,
   chunkFsmText,
   dispatchDeferredQuietHoursDeliveries,
@@ -21,6 +22,8 @@ import {
   searchShopFsmSnippets,
   syncNhtsaRecallsAndTsbs,
   syncNhtsaTsbs,
+  upsertNhtsaRecallsBatch,
+  upsertNhtsaTsbBatch,
 } from '../src/index.js';
 
 describe('OpenMechanic @openmechanic/worker Stage 3 jobs', () => {
@@ -886,6 +889,121 @@ endstream endobj
       expect(sweep.rules_evaluated).toBe(1);
       expect(sweep.sent_count).toBe(1);
       expect(sweep.suppressed_count).toBe(0);
+    });
+  });
+
+  describe('V1.12 NHTSA ODI SSRF Allowlist & Batch UNNEST Upserts', () => {
+    it('enforces https://static.nhtsa.gov/odi/ffdd/ allowlist and blocks off-origin redirects without retry', async () => {
+      expect(() =>
+        assertAllowedNhtsaFeedUrl('https://static.nhtsa.gov/odi/ffdd/tsbs/TSBS_RECEIVED_2020-2024.txt'),
+      ).not.toThrow();
+
+      for (const bad of [
+        'http://static.nhtsa.gov/odi/ffdd/tsbs/x.txt',
+        'https://169.254.169.254/odi/ffdd/tsbs/x.txt',
+        'https://evil.example.com/odi/ffdd/tsbs/x.txt',
+        'https://static.nhtsa.gov/private/x.txt',
+      ]) {
+        expect(() => assertAllowedNhtsaFeedUrl(bad)).toThrow(NhtsaSyncError);
+      }
+
+      let fetchCalls = 0;
+      await expect(
+        syncNhtsaTsbs({
+          feedUrl: 'https://static.nhtsa.gov/odi/ffdd/tsbs/TSBS_RECEIVED_2020-2024.txt',
+          maxRetries: 2,
+          fetchFn: async () => {
+            fetchCalls += 1;
+            return new Response(null, {
+              status: 302,
+              headers: { Location: 'http://169.254.169.254/latest/meta-data' },
+            });
+          },
+        }),
+      ).rejects.toThrow(NhtsaSyncError);
+      expect(fetchCalls).toBe(1);
+    });
+
+    it('reports stream stats even on maxRecords early break and deduplicates UNNEST TSB & Recall batches', async () => {
+      const tsv = [
+        'NHTSA_ID\tMFR_COMM_ID\tMFR_COMMTYPE\tDATE_RECEIVED\tBULLETIN_NO\tMAKE\tMODEL\tMODEL_YR\tCOMPONENT\tSUMMARY',
+        '10174921\tA20-023\tTSB\t20200414\tA20-023\tHONDA\tACCORD\t2019\tFUEL SYSTEM\tCold start injector check',
+        '10174921\tA20-023\tTSB\t20200414\tA20-023\tHONDA\tACCORD\t2019\tFUEL SYSTEM\tDuplicate same batch row',
+        '10174922\tA20-024\tTSB\t20200415\tA20-024\tHONDA\tACCORD\t2019\tBRAKES\tSecond bulletin',
+      ].join('\n');
+
+      const syncRes = await syncNhtsaTsbs({
+        maxRecords: 1,
+        fetchFn: async () => new Response(tsv, { status: 200 }),
+      });
+      expect(syncRes.matchedCount).toBe(1);
+      expect(syncRes.totalLinesRead).toBeGreaterThanOrEqual(2);
+
+      const capturedQueries: Array<{ sql: string; params: unknown[] }> = [];
+      const mockClient = {
+        query: vi.fn(async (sql: string, params: unknown[] = []) => {
+          capturedQueries.push({ sql, params });
+          return { rowCount: Array.isArray(params[0]) ? params[0].length : 0, rows: [] };
+        }),
+      } as unknown as PoolClient;
+
+      const tsbCount = await upsertNhtsaTsbBatch(mockClient, [
+        {
+          tsbId: 'A20-023',
+          nhtsaId: '10174921',
+          documentId: 'A20-023',
+          make: 'HONDA',
+          model: 'ACCORD',
+          modelYear: 2019,
+          component: 'FUEL',
+          summary: 'First',
+          issueDate: '2020-04-14',
+          mfrCommType: 'TSB',
+        },
+        {
+          tsbId: 'A20-023',
+          nhtsaId: '10174921',
+          documentId: 'A20-023',
+          make: 'HONDA',
+          model: 'ACCORD',
+          modelYear: 2019,
+          component: 'FUEL',
+          summary: 'Updated within batch',
+          issueDate: '2020-04-14',
+          mfrCommType: 'TSB',
+        },
+      ]);
+      expect(tsbCount).toBe(1);
+      expect(capturedQueries[0]?.sql).toContain('UNNEST');
+      expect((capturedQueries[0]?.params[0] as unknown[]).length).toBe(1);
+
+      const recallCount = await upsertNhtsaRecallsBatch(
+        mockClient,
+        { year: 2019, make: 'Honda', model: 'Accord' },
+        [
+          {
+            campaignNumber: '23V123000',
+            component: 'FUEL PUMP',
+            summary: 'Fuel pump impeller swelling',
+            consequence: 'Stall',
+            remedy: 'Replace pump',
+            reportReceivedDate: '2023-03-01',
+            parkIt: false,
+            parkOutside: false,
+          },
+          {
+            campaignNumber: '23V123000',
+            component: 'FUEL PUMP',
+            summary: 'Duplicate campaign in batch',
+            consequence: null,
+            remedy: null,
+            reportReceivedDate: null,
+            parkIt: false,
+            parkOutside: false,
+          },
+        ],
+      );
+      expect(recallCount).toBe(1);
     });
   });
 });

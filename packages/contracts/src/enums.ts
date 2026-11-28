@@ -335,6 +335,7 @@ export const IdempotencyScopeValues = [
   'BATCH_PAYMENT',
   'CAMPAIGN_SEND',
   'PROMO_REDEEM',
+  'WHOLESALER_CART_IMPORT',
 ] as const;
 export const IdempotencyScopeSchema = z.enum(IdempotencyScopeValues);
 export type IdempotencyScope = z.infer<typeof IdempotencyScopeSchema>;
@@ -499,3 +500,56 @@ export const DeliveryStatusValues = [
 ] as const;
 export const DeliveryStatusSchema = z.enum(DeliveryStatusValues);
 export type DeliveryStatus = z.infer<typeof DeliveryStatusSchema>;
+
+// V1.12 Automotive Data Hub, Wholesaler Punchout & Commercial Labor Enums
+
+export const ShopIntegrationProviderValues = [
+  'twilio',
+  'stripe',
+  'partstech',
+  'worldpac',
+  'nexpart',
+  'carfax',
+  'smtp',
+  'motor_daas',
+  'autodata',
+  'haynespro',
+] as const;
+export const ShopIntegrationProviderSchema = z.enum(ShopIntegrationProviderValues);
+export type ShopIntegrationProvider = z.infer<typeof ShopIntegrationProviderSchema>;
+
+export const WholesalerProviderValues = ['partstech', 'nexpart', 'worldpac'] as const;
+export const WholesalerProviderSchema = z.enum(WholesalerProviderValues);
+export type WholesalerProvider = z.infer<typeof WholesalerProviderSchema>;
+
+export const CommercialLaborProviderValues = ['motor_daas', 'autodata', 'haynespro'] as const;
+export const CommercialLaborProviderSchema = z.enum(CommercialLaborProviderValues);
+export type CommercialLaborProvider = z.infer<typeof CommercialLaborProviderSchema>;
+
+export const PunchoutModeValues = ['LIVE', 'SANDBOX'] as const;
+export const PunchoutModeSchema = z.enum(PunchoutModeValues);
+export type PunchoutMode = z.infer<typeof PunchoutModeSchema>;
+
+export const PunchoutSessionStatusValues = ['OPEN', 'IMPORTED', 'EXPIRED', 'CANCELLED'] as const;
+export const PunchoutSessionStatusSchema = z.enum(PunchoutSessionStatusValues);
+export type PunchoutSessionStatus = z.infer<typeof PunchoutSessionStatusSchema>;
+
+export const MaintenanceDueStatusValues = ['DUE_NOW', 'UPCOMING', 'OK'] as const;
+export const MaintenanceDueStatusSchema = z.enum(MaintenanceDueStatusValues);
+export type MaintenanceDueStatus = z.infer<typeof MaintenanceDueStatusSchema>;
+
+export const UnifiedLaborSourceValues = [
+  'MOTOR_DAAS',
+  'AUTODATA',
+  'HAYNESPRO',
+  'HISTORICAL_P50',
+  'HISTORICAL_P75',
+  'PLAYBOOK',
+  'CANNED_JOB',
+] as const;
+export const UnifiedLaborSourceSchema = z.enum(UnifiedLaborSourceValues);
+export type UnifiedLaborSource = z.infer<typeof UnifiedLaborSourceSchema>;
+
+export const NhtsaSyncRunStatusValues = ['RUNNING', 'SUCCEEDED', 'FAILED'] as const;
+export const NhtsaSyncRunStatusSchema = z.enum(NhtsaSyncRunStatusValues);
+export type NhtsaSyncRunStatus = z.infer<typeof NhtsaSyncRunStatusSchema>;

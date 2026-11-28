@@ -2,8 +2,11 @@ import { createHmac } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
   AccountingAdapterError,
+  AutodataAdapter,
   ByoTwilioSmsNotifier,
+  HaynesProAdapter,
   HelcimPaymentProvider,
+  MotorDaasAdapter,
   NexpartAdapter,
   PartnerCredentialsRequiredError,
   PartsAdapterError,
@@ -13,6 +16,7 @@ import {
   SquarePaymentProvider,
   StripePaymentProvider,
   WorldpacAdapter,
+  assertOfficialLaborApiOnly,
   buildAdaptersServer,
   buildBalancedJournalPayload,
   buildHelcimCheckoutPayload,
@@ -507,7 +511,175 @@ describe('OpenMechanic @openmechanic/adapters (Apache-2.0 out-of-process runtime
       expect(csvRes.statusCode).toBe(200);
       expect(csvRes.json().offers[0].unitCostCents).toBe(3995);
 
+      const laborGateRes = await app.inject({
+        method: 'POST',
+        url: '/v1/adapters/labor/motor_daas/search',
+        headers: authHeaders,
+        payload: {
+          shopId: 'shop-1',
+          ymm: { year: 2019, make: 'Honda', model: 'Accord' },
+          keyword: 'brake',
+        },
+      });
+      expect(laborGateRes.statusCode).toBe(428);
+      expect(laborGateRes.json().code).toBe('PARTNER_CREDENTIALS_REQUIRED');
+
       await app.close();
+    });
+  });
+
+  describe('V1.12 Normalized Wholesaler Credentials & Commercial Labor Adapters', () => {
+    it('accepts snake_case credential aliases on PartsTech, Nexpart, and Worldpac', async () => {
+      const mockFetch = async (url: string | URL) => {
+        const u = url.toString();
+        if (u.includes('partstech.com')) {
+          return new Response(
+            JSON.stringify({ redirectUrl: 'https://app.partstech.com/s/1', sessionId: 'pt-1' }),
+            { status: 200 },
+          );
+        }
+        if (u.includes('nexpart.com')) {
+          return new Response(
+            JSON.stringify({ launchUrl: 'https://nexlink.nexpart.com/s/2', token: 'nx-2' }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify({ offers: [] }), { status: 200 });
+      };
+
+      const pt = new PartsTechAdapter({ fetchFn: mockFetch as typeof fetch });
+      const ptSession = await pt.createPunchoutSession({
+        shopId: 'shop-1',
+        roId: 'ro-1',
+        vin: '1HGCV1F30KA000001',
+        ymm: { year: 2019, make: 'Honda', model: 'Accord' },
+        callbackUrl: 'https://shop.local/cb',
+        vendorCreds: {
+          shopId: 'shop-1',
+          vendorId: 'v-pt',
+          encryptedCredentials: null,
+          plaintextCredentials: { api_key: 'k-1', partner_key: 'pk-1' },
+        },
+      });
+      expect(ptSession.sessionToken).toBe('pt-1');
+
+      const nx = new NexpartAdapter({ fetchFn: mockFetch as typeof fetch });
+      const nxSession = await nx.createPunchoutSession({
+        shopId: 'shop-1',
+        roId: 'ro-1',
+        vin: '1HGCV1F30KA000001',
+        ymm: { year: 2019, make: 'Honda', model: 'Accord' },
+        callbackUrl: 'https://shop.local/cb',
+        vendorCreds: {
+          shopId: 'shop-1',
+          vendorId: 'v-nx',
+          encryptedCredentials: null,
+          plaintextCredentials: { seller_id: 's-1', username: 'u-1', password: 'p-1' },
+        },
+      });
+      expect(nxSession.sessionToken).toBe('nx-2');
+
+      const wp = new WorldpacAdapter({ fetchFn: mockFetch as typeof fetch });
+      await expect(
+        wp.searchCatalog({
+          sku: 'BRK-1',
+          shopCreds: {
+            shopId: 'shop-1',
+            vendorId: 'v-wp',
+            encryptedCredentials: null,
+            plaintextCredentials: { api_token: 'wp-tok', account_number: 'acct-9' },
+          },
+        }),
+      ).resolves.toEqual([]);
+    });
+
+    it('gates MotorDaasAdapter, AutodataAdapter, and HaynesProAdapter behind 428 credentials and forbids scraping', async () => {
+      expect(() => assertOfficialLaborApiOnly('https://my.alldata.com/scrape')).toThrow(
+        PartsAdapterError,
+      );
+
+      const mockFetch = async (url: string | URL) => {
+        const u = url.toString();
+        if (u.includes('api.motor.com')) {
+          return new Response(
+            JSON.stringify({
+              operations: [
+                { operationCode: 'M-BRK-1', title: 'Front Brake Pads & Rotors', laborHours: 1.4 },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        if (u.includes('autodata-group.com')) {
+          return new Response(
+            JSON.stringify({
+              items: [{ operation_code: 'AD-10', description: 'Brake Fluid Flush', labor_hours: 0.7 }],
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            operations: [{ operationCode: 'HP-9', title: 'Front Pad Set', estimatedHours: 1.3 }],
+          }),
+          { status: 200 },
+        );
+      };
+
+      const motor = new MotorDaasAdapter({ fetchFn: mockFetch as typeof fetch });
+      const autodata = new AutodataAdapter({ fetchFn: mockFetch as typeof fetch });
+      const haynes = new HaynesProAdapter({ fetchFn: mockFetch as typeof fetch });
+
+      await expect(
+        motor.searchLaborTimes(
+          { ymm: { year: 2019, make: 'Honda', model: 'Accord' }, keyword: 'brake' },
+          { shopId: 's-1', userId: 'u-1' },
+        ),
+      ).rejects.toThrow(PartnerCredentialsRequiredError);
+
+      await expect(
+        autodata.searchLaborTimes(
+          { ymm: { year: 2019, make: 'Honda', model: 'Accord' }, keyword: 'brake' },
+          { shopId: 's-1', userId: 'u-1' },
+        ),
+      ).rejects.toThrow(PartnerCredentialsRequiredError);
+
+      await expect(
+        haynes.searchLaborTimes(
+          { ymm: { year: 2019, make: 'Honda', model: 'Accord' }, keyword: 'brake' },
+          { shopId: 's-1', userId: 'u-1' },
+        ),
+      ).rejects.toThrow(PartnerCredentialsRequiredError);
+
+      const motorEntries = await motor.searchLaborTimes(
+        { ymm: { year: 2019, make: 'Honda', model: 'Accord' }, keyword: 'brake' },
+        {
+          shopId: 's-1',
+          userId: 'u-1',
+          plaintextCredentials: { api_key: 'm-key', partner_id: 'm-partner' },
+        },
+      );
+      expect(motorEntries[0]).toMatchObject({ source: 'MOTOR_DAAS', laborHours: 1.4 });
+
+      const autodataEntries = await autodata.searchLaborTimes(
+        { ymm: { year: 2019, make: 'Honda', model: 'Accord' }, keyword: 'brake' },
+        {
+          shopId: 's-1',
+          userId: 'u-1',
+          plaintextCredentials: { client_id: 'cid', client_secret: 'csec' },
+        },
+      );
+      expect(autodataEntries[0]).toMatchObject({ source: 'AUTODATA', laborHours: 0.7 });
+
+      const haynesEntries = await haynes.searchLaborTimes(
+        { ymm: { year: 2019, make: 'Honda', model: 'Accord' }, keyword: 'brake' },
+        {
+          shopId: 's-1',
+          userId: 'u-1',
+          plaintextCredentials: { api_key: 'hp-key', distributor_id: 'dist-1' },
+        },
+      );
+      expect(haynesEntries[0]).toMatchObject({ source: 'HAYNESPRO', laborHours: 1.3 });
     });
   });
 });

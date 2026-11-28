@@ -4,6 +4,7 @@ import {
   type TsbSummary,
   type VehicleYmm,
 } from '@openmechanic/contracts';
+import type { Pool, PoolClient } from 'pg';
 
 export interface NhtsaTsbRecord extends TsbSummary {
   make: string;
@@ -52,6 +53,34 @@ export class NhtsaSyncError extends Error {
 export const DEFAULT_NHTSA_ODI_TSB_URL =
   'https://static.nhtsa.gov/odi/ffdd/tsbs/TSBS_RECEIVED_2020-2024.txt';
 
+/**
+ * Enforces strict SSRF allowlisting on NHTSA ODI flat-file sync URLs:
+ * only https://static.nhtsa.gov/odi/ffdd/... without embedded credentials or custom ports.
+ */
+export function assertAllowedNhtsaFeedUrl(rawUrl: string): URL {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new NhtsaSyncError('INVALID_FEED_URL', `Invalid NHTSA feed URL: ${rawUrl}`, 400);
+  }
+  if (
+    parsed.protocol !== 'https:' ||
+    parsed.hostname.toLowerCase() !== 'static.nhtsa.gov' ||
+    (parsed.port !== '' && parsed.port !== '443') ||
+    parsed.username !== '' ||
+    parsed.password !== '' ||
+    !parsed.pathname.startsWith('/odi/ffdd/')
+  ) {
+    throw new NhtsaSyncError(
+      'INVALID_FEED_URL',
+      'NHTSA feed URL must target https://static.nhtsa.gov/odi/ffdd/',
+      400,
+    );
+  }
+  return parsed;
+}
+
 const DEFAULT_HEADER_COLUMNS = [
   'NHTSA_ID',
   'MFR_COMM_ID',
@@ -75,7 +104,7 @@ function isRetryableStatus(status: number): boolean {
 
 function isRetryableError(err: unknown): boolean {
   if (err instanceof NhtsaSyncError) {
-    if (err.code === 'HTTP_CLIENT_ERROR') return false;
+    if (err.code === 'HTTP_CLIENT_ERROR' || err.code === 'INVALID_FEED_URL') return false;
     return true;
   }
   return true;
@@ -279,32 +308,34 @@ export async function* parseNhtsaTsbStream(
     return parsed;
   };
 
-  for await (const chunk of chunks) {
-    const textChunk =
-      typeof chunk === 'string' ? chunk : decoder.decode(chunk, { stream: true });
-    buffer += textChunk;
+  try {
+    for await (const chunk of chunks) {
+      const textChunk =
+        typeof chunk === 'string' ? chunk : decoder.decode(chunk, { stream: true });
+      buffer += textChunk;
 
-    let newlineIndex = buffer.indexOf('\n');
-    while (newlineIndex !== -1) {
-      const line = buffer.slice(0, newlineIndex);
-      buffer = buffer.slice(newlineIndex + 1);
-      const record = processLine(line);
+      let newlineIndex = buffer.indexOf('\n');
+      while (newlineIndex !== -1) {
+        const line = buffer.slice(0, newlineIndex);
+        buffer = buffer.slice(newlineIndex + 1);
+        const record = processLine(line);
+        if (record) {
+          yield record;
+        }
+        newlineIndex = buffer.indexOf('\n');
+      }
+    }
+
+    buffer += decoder.decode();
+    if (buffer.trim().length > 0) {
+      const record = processLine(buffer);
       if (record) {
         yield record;
       }
-      newlineIndex = buffer.indexOf('\n');
     }
+  } finally {
+    options.onStats?.({ totalLinesRead, skippedMalformedCount });
   }
-
-  buffer += decoder.decode();
-  if (buffer.trim().length > 0) {
-    const record = processLine(buffer);
-    if (record) {
-      yield record;
-    }
-  }
-
-  options.onStats?.({ totalLinesRead, skippedMalformedCount });
 }
 
 async function* bodyToAsyncChunks(body: ReadableStream<Uint8Array>): AsyncIterable<Uint8Array> {
@@ -328,10 +359,11 @@ export async function syncNhtsaTsbs(
   options: NhtsaTsbSyncOptions = {},
 ): Promise<NhtsaTsbSyncResult> {
   const feedUrl = options.feedUrl ?? DEFAULT_NHTSA_ODI_TSB_URL;
+  assertAllowedNhtsaFeedUrl(feedUrl);
   const timeoutMs = options.timeoutMs ?? 10_000;
   const maxRetries = options.maxRetries ?? 2;
   const retryBaseDelayMs = options.retryBaseDelayMs ?? 250;
-  const batchSize = options.batchSize ?? 100;
+  const batchSize = options.batchSize ?? 250;
   const fetchFn = options.fetchFn ?? fetch;
   const sleepFn = options.sleepFn ?? defaultSleep;
 
@@ -344,11 +376,37 @@ export async function syncNhtsaTsbs(
     const timer = setTimeout(() => controller.abort(), timeoutMs);
 
     try {
-      const response = await fetchFn(feedUrl, {
-        method: 'GET',
-        headers: { Accept: 'text/plain, text/csv, application/octet-stream' },
-        signal: controller.signal,
-      });
+      let currentUrl = feedUrl;
+      let response: Response | null = null;
+      for (let hop = 0; hop <= 2; hop += 1) {
+        assertAllowedNhtsaFeedUrl(currentUrl);
+        response = await fetchFn(currentUrl, {
+          method: 'GET',
+          headers: { Accept: 'text/plain, text/csv, application/octet-stream' },
+          redirect: 'manual',
+          signal: controller.signal,
+        });
+        if (response.status >= 300 && response.status < 400) {
+          const location = response.headers.get('location');
+          if (!location) {
+            throw new NhtsaSyncError(
+              'INVALID_FEED_URL',
+              'NHTSA feed redirect missing Location header',
+              400,
+            );
+          }
+          currentUrl = assertAllowedNhtsaFeedUrl(new URL(location, currentUrl).toString()).toString();
+          continue;
+        }
+        break;
+      }
+
+      if (!response) {
+        throw new NhtsaSyncError('SYNC_FAILED', 'NHTSA ODI feed returned no response');
+      }
+      if (response.status >= 300 && response.status < 400) {
+        throw new NhtsaSyncError('INVALID_FEED_URL', 'Too many NHTSA feed redirects', 400);
+      }
 
       if (!response.ok) {
         if (isRetryableStatus(response.status)) {
@@ -481,4 +539,262 @@ export async function syncNhtsaRecallsAndTsbs(input: {
     recallsDegraded: Boolean(alerts.degraded),
     recallsFallbackReason: alerts.fallbackReason,
   };
+}
+
+/**
+ * Deduplicates and batch-upserts NHTSA ODI TSB records via single UNNEST ON CONFLICT query.
+ */
+export async function upsertNhtsaTsbBatch(
+  client: PoolClient,
+  records: readonly NhtsaTsbRecord[],
+  sourceUrl: string = DEFAULT_NHTSA_ODI_TSB_URL,
+): Promise<number> {
+  if (records.length === 0) return 0;
+
+  const deduped = new Map<string, NhtsaTsbRecord>();
+  for (const r of records) {
+    const key = `${r.make.trim().toLowerCase()}|${r.model.trim().toLowerCase()}|${r.modelYear ?? 0}|${r.tsbId.trim()}|${(r.nhtsaId ?? '').trim()}`;
+    deduped.set(key, r);
+  }
+  const unique = Array.from(deduped.values());
+  let upserted = 0;
+
+  for (let i = 0; i < unique.length; i += 250) {
+    const chunk = unique.slice(i, i + 250);
+    const tsbIds = chunk.map((r) => r.tsbId);
+    const nhtsaIds = chunk.map((r) => r.nhtsaId);
+    const docIds = chunk.map((r) => r.documentId);
+    const makes = chunk.map((r) => r.make);
+    const models = chunk.map((r) => r.model);
+    const years = chunk.map((r) => r.modelYear);
+    const components = chunk.map((r) => r.component);
+    const summaries = chunk.map((r) => r.summary);
+    const issueDates = chunk.map((r) => r.issueDate);
+    const mfrTypes = chunk.map((r) => r.mfrCommType);
+    const sourceUrls = chunk.map(() => sourceUrl);
+
+    const res = await client.query(
+      `INSERT INTO public.nhtsa_tsb_records (
+         tsb_id, nhtsa_id, document_id, make, model, model_year,
+         component, summary, issue_date, mfr_comm_type, source_url
+       )
+       SELECT * FROM UNNEST(
+         $1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::int[],
+         $7::text[], $8::text[], $9::text[], $10::text[], $11::text[]
+       )
+       ON CONFLICT (lower(make), lower(model), coalesce(model_year, 0), tsb_id, coalesce(nhtsa_id, ''))
+       DO UPDATE SET
+         document_id = COALESCE(EXCLUDED.document_id, nhtsa_tsb_records.document_id),
+         component = COALESCE(EXCLUDED.component, nhtsa_tsb_records.component),
+         summary = EXCLUDED.summary,
+         issue_date = COALESCE(EXCLUDED.issue_date, nhtsa_tsb_records.issue_date),
+         mfr_comm_type = COALESCE(EXCLUDED.mfr_comm_type, nhtsa_tsb_records.mfr_comm_type),
+         source_url = EXCLUDED.source_url,
+         updated_at = now()`,
+      [
+        tsbIds,
+        nhtsaIds,
+        docIds,
+        makes,
+        models,
+        years,
+        components,
+        summaries,
+        issueDates,
+        mfrTypes,
+        sourceUrls,
+      ],
+    );
+    upserted += res.rowCount ?? chunk.length;
+  }
+
+  return upserted;
+}
+
+/**
+ * Deduplicates and batch-upserts public-domain NHTSA safety recalls (24h cache store).
+ */
+export async function upsertNhtsaRecallsBatch(
+  client: PoolClient,
+  ymm: VehicleYmm,
+  recalls: readonly RecallAlert[],
+): Promise<number> {
+  if (recalls.length === 0) return 0;
+
+  const deduped = new Map<string, RecallAlert>();
+  for (const r of recalls) {
+    const key = `${ymm.make.trim().toLowerCase()}|${ymm.model.trim().toLowerCase()}|${ymm.year}|${r.campaignNumber.trim()}`;
+    deduped.set(key, r);
+  }
+  const unique = Array.from(deduped.values());
+
+  const makes = unique.map(() => ymm.make.trim());
+  const models = unique.map(() => ymm.model.trim());
+  const years = unique.map(() => ymm.year);
+  const campaigns = unique.map((r) => r.campaignNumber.trim());
+  const components = unique.map((r) => r.component);
+  const summaries = unique.map((r) => r.summary);
+  const consequences = unique.map((r) => r.consequence ?? null);
+  const remedies = unique.map((r) => r.remedy ?? null);
+  const reportDates = unique.map((r) => r.reportReceivedDate ?? null);
+  const parkIts = unique.map((r) => Boolean(r.parkIt));
+  const parkOutsides = unique.map((r) => Boolean(r.parkOutside));
+
+  const res = await client.query(
+    `INSERT INTO public.nhtsa_recall_records (
+       make, model, model_year, campaign_number, component, summary,
+       consequence, remedy, report_received_date, park_it, park_outside, fetched_at
+     )
+     SELECT
+       make, model, model_year, campaign_number, component, summary,
+       consequence, remedy, report_received_date, park_it, park_outside, now()
+     FROM UNNEST(
+       $1::text[], $2::text[], $3::int[], $4::text[], $5::text[], $6::text[],
+       $7::text[], $8::text[], $9::text[], $10::boolean[], $11::boolean[]
+     ) AS t(
+       make, model, model_year, campaign_number, component, summary,
+       consequence, remedy, report_received_date, park_it, park_outside
+     )
+     ON CONFLICT (lower(make), lower(model), model_year, campaign_number)
+     DO UPDATE SET
+       component = EXCLUDED.component,
+       summary = EXCLUDED.summary,
+       consequence = EXCLUDED.consequence,
+       remedy = EXCLUDED.remedy,
+       report_received_date = EXCLUDED.report_received_date,
+       park_it = EXCLUDED.park_it,
+       park_outside = EXCLUDED.park_outside,
+       fetched_at = now(),
+       updated_at = now()`,
+    [
+      makes,
+      models,
+      years,
+      campaigns,
+      components,
+      summaries,
+      consequences,
+      remedies,
+      reportDates,
+      parkIts,
+      parkOutsides,
+    ],
+  );
+  return res.rowCount ?? unique.length;
+}
+
+export interface SyncNhtsaTsbsToDatabaseResult {
+  syncRun: {
+    id: string;
+    shop_id: string | null;
+    feed_url: string;
+    status: 'SUCCEEDED' | 'FAILED';
+    total_lines_read: number;
+    parsed_count: number;
+    upserted_count: number;
+    skipped_malformed_count: number;
+    error_message: string | null;
+    started_at: string;
+    finished_at: string;
+  };
+  syncResult: NhtsaTsbSyncResult;
+  upsertedCount: number;
+}
+
+/**
+ * Streams NHTSA ODI TSB flat-file records and persists them + nhtsa_sync_runs telemetry.
+ */
+export async function syncNhtsaTsbsToDatabase(
+  poolOrClient: Pool | PoolClient,
+  options: NhtsaTsbSyncOptions & {
+    shopId?: string | null;
+    triggeredByUserId?: string | null;
+  } = {},
+): Promise<SyncNhtsaTsbsToDatabaseResult> {
+  const feedUrl = options.feedUrl ?? DEFAULT_NHTSA_ODI_TSB_URL;
+  assertAllowedNhtsaFeedUrl(feedUrl);
+
+  const isPool = !('release' in poolOrClient && typeof (poolOrClient as PoolClient).release === 'function');
+  const client: PoolClient = isPool
+    ? await (poolOrClient as Pool).connect()
+    : (poolOrClient as PoolClient);
+  const shopId = options.shopId ?? null;
+  const triggeredByUserId = options.triggeredByUserId ?? null;
+
+  try {
+    const runRow = (
+      await client.query<{ id: string; started_at: string }>(
+        `INSERT INTO public.nhtsa_sync_runs (shop_id, triggered_by_user_id, feed_url, status)
+         VALUES ($1, $2, $3, 'RUNNING')
+         RETURNING id, started_at`,
+        [shopId, triggeredByUserId, feedUrl],
+      )
+    ).rows[0]!;
+
+    let upsertedCount = 0;
+    try {
+      const syncResult = await syncNhtsaTsbs({
+        ...options,
+        feedUrl,
+        onBatch: async (batch) => {
+          upsertedCount += await upsertNhtsaTsbBatch(client, batch, feedUrl);
+          if (options.onBatch) {
+            await options.onBatch(batch);
+          }
+        },
+      });
+
+      const finished = (
+        await client.query<{ finished_at: string }>(
+          `UPDATE public.nhtsa_sync_runs
+           SET status = 'SUCCEEDED',
+               total_lines_read = $1,
+               parsed_count = $2,
+               upserted_count = $3,
+               skipped_malformed_count = $4,
+               finished_at = now()
+           WHERE id = $5
+           RETURNING finished_at`,
+          [
+            syncResult.totalLinesRead,
+            syncResult.parsedCount,
+            upsertedCount,
+            syncResult.skippedMalformedCount,
+            runRow.id,
+          ],
+        )
+      ).rows[0]!;
+
+      return {
+        syncRun: {
+          id: runRow.id,
+          shop_id: shopId,
+          feed_url: feedUrl,
+          status: 'SUCCEEDED',
+          total_lines_read: syncResult.totalLinesRead,
+          parsed_count: syncResult.parsedCount,
+          upserted_count: upsertedCount,
+          skipped_malformed_count: syncResult.skippedMalformedCount,
+          error_message: null,
+          started_at: runRow.started_at,
+          finished_at: finished.finished_at,
+        },
+        syncResult,
+        upsertedCount,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'NHTSA sync failed';
+      await client.query(
+        `UPDATE public.nhtsa_sync_runs
+         SET status = 'FAILED', error_message = $1, upserted_count = $2, finished_at = now()
+         WHERE id = $3`,
+        [msg, upsertedCount, runRow.id],
+      );
+      throw err;
+    }
+  } finally {
+    if (isPool) {
+      client.release();
+    }
+  }
 }

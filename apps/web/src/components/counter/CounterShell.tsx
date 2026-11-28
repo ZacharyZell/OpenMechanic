@@ -20,6 +20,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Command,
+  Database,
   FileDown,
   FilePlus2,
   LayoutGrid,
@@ -330,7 +331,9 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
         ? 'Shop Hours & Staff Roster'
         : pathname.startsWith('/counter/campaigns')
           ? 'Specials, Retention & Campaigns'
-          : pathname.startsWith('/counter/schedule')
+          : pathname.startsWith('/counter/data-hub')
+            ? 'Automotive Data Hub'
+            : pathname.startsWith('/counter/schedule')
             ? 'Appointments & Messages'
         : pathname.startsWith('/counter/followups')
           ? 'Follow-Up Calls'
@@ -396,6 +399,14 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
       shortcut: null,
       active: pathname.startsWith('/counter/followups'),
       Icon: BellRing,
+    },
+    {
+      href: '/counter/data-hub',
+      label: 'Data Hub',
+      shortcut: null,
+      active: pathname.startsWith('/counter/data-hub'),
+      Icon: Database,
+      testId: 'nav-data-hub',
     },
   ];
 

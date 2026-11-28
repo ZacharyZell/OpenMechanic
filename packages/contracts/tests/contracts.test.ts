@@ -9,19 +9,24 @@ import {
   CreatePromoCouponBodySchema,
   CreateSupplierPartReviewBodySchema,
   CreateTimeOffBodySchema,
+  CreateWholesalerPunchoutBodySchema,
   EmployeeDayScheduleInputSchema,
   ExternalDeepLinkLauncher,
   IdempotencyScopeValues,
+  ImportWholesalerCartBodySchema,
   NhtsaVehicleProvider,
   PortalApprovalDTOSchema,
   PublicShopDetailDTOSchema,
   PublicShopSpecialDTOSchema,
   PublicUnsubscribeStatusDTOSchema,
   PublicVirtualDiagnosisDTOSchema,
+  SafeHttpUrlSchema,
   ShopComplianceProfileSchema,
+  ShopIntegrationProviderValues,
   SparseInspectionItemPatchSchema,
   TeardownMetaSchema,
   TenantSecretCryptoError,
+  TriggerNhtsaSyncBodySchema,
   UpsertScheduleExceptionBodySchema,
   buildApprovalCopyPayload,
   buildSmsShareUri,
@@ -31,6 +36,7 @@ import {
   computeEmployeeWeeklyScheduledMinutes,
   decryptTenantSecret,
   encryptTenantSecret,
+  evaluateMaintenanceIntervals,
   evaluateVirtualSymptomTriage,
   findDriverSymptomRule,
   formatMinutesWindow,
@@ -718,7 +724,7 @@ describe('@openmechanic/contracts', () => {
 
   describe('V1.10 Business Scheduler & Campaigns contracts', () => {
     it('preserves all 7 idempotency_keys scopes including BATCH_PAYMENT, CAMPAIGN_SEND, and PROMO_REDEEM', () => {
-      expect(IdempotencyScopeValues).toEqual([
+      for (const scope of [
         'PO_SUBMIT',
         'MARKETPLACE_ORDER',
         'PAYMENT',
@@ -726,7 +732,9 @@ describe('@openmechanic/contracts', () => {
         'BATCH_PAYMENT',
         'CAMPAIGN_SEND',
         'PROMO_REDEEM',
-      ]);
+      ] as const) {
+        expect(IdempotencyScopeValues).toContain(scope);
+      }
     });
 
     it('validates schedule exceptions, employee shifts/lunches, and computes weekly productive minutes', () => {
@@ -960,6 +968,152 @@ describe('@openmechanic/contracts', () => {
           message_body: 'Come in for brake check!',
         }).segment_filter_jsonb,
       ).toEqual({});
+    });
+  });
+
+  describe('V1.12 Automotive Data Hub, SSRF Guards & Maintenance Interval Evaluator', () => {
+    it('preserves all 8 idempotency_keys scopes and all 10 shop_integrations providers', () => {
+      expect(IdempotencyScopeValues).toEqual([
+        'PO_SUBMIT',
+        'MARKETPLACE_ORDER',
+        'PAYMENT',
+        'PORTAL_AUTH',
+        'BATCH_PAYMENT',
+        'CAMPAIGN_SEND',
+        'PROMO_REDEEM',
+        'WHOLESALER_CART_IMPORT',
+      ]);
+      expect(ShopIntegrationProviderValues).toEqual([
+        'twilio',
+        'stripe',
+        'partstech',
+        'worldpac',
+        'nexpart',
+        'carfax',
+        'smtp',
+        'motor_daas',
+        'autodata',
+        'haynespro',
+      ]);
+    });
+
+    it('blocks unsafe callback_url schemes/SSRF hosts and restricts NHTSA sync URLs to static.nhtsa.gov/odi/ffdd/', () => {
+      expect(SafeHttpUrlSchema.parse('https://app.openmechanic.local/counter/parts')).toBe(
+        'https://app.openmechanic.local/counter/parts',
+      );
+      for (const badUrl of [
+        'javascript:alert(1)',
+        'file:///etc/passwd',
+        'data:text/html,hi',
+        'https://user:pass@example.com/cb',
+        'http://169.254.169.254/latest/meta-data',
+        'http://0.0.0.0:8080/cb',
+        'https://metadata.google.internal/computeMetadata/v1/',
+      ]) {
+        expect(() => SafeHttpUrlSchema.parse(badUrl)).toThrow();
+        expect(() =>
+          CreateWholesalerPunchoutBodySchema.parse({
+            provider: 'partstech',
+            callback_url: badUrl,
+          }),
+        ).toThrow();
+      }
+
+      expect(
+        TriggerNhtsaSyncBodySchema.parse({
+          feed_url: 'https://static.nhtsa.gov/odi/ffdd/tsbs/TSBS_RECEIVED_2020-2024.txt',
+          make: 'Honda',
+        }).max_records,
+      ).toBe(5000);
+
+      for (const badFeed of [
+        'http://static.nhtsa.gov/odi/ffdd/tsbs/file.txt',
+        'https://evil.example.com/odi/ffdd/tsbs/file.txt',
+        'https://static.nhtsa.gov/other/path.txt',
+        'https://169.254.169.254/odi/ffdd/x.txt',
+      ]) {
+        expect(() => TriggerNhtsaSyncBodySchema.parse({ feed_url: badFeed })).toThrow();
+      }
+
+      expect(
+        ImportWholesalerCartBodySchema.parse({
+          ro_id: RO_ID,
+          job_id: JOB_ID,
+          items: [
+            {
+              sku: 'BRK-101',
+              description: 'Front Brake Pad Set',
+              qty: 1,
+              unit_cost_cents: 4500,
+              core_cost_cents: 1500,
+            },
+          ],
+        }).delivery_method,
+      ).toBe('HOTSHOT_VAN');
+    });
+
+    it('deterministically evaluates DUE_NOW, UPCOMING, OK, and missing-odometer maintenance intervals', () => {
+      const base = {
+        shop_id: null,
+        year_from: 2018,
+        year_to: 2024,
+        make: 'Honda',
+        model: 'Accord',
+        engine: '1.5L Turbo I4',
+        fuel_type: 'Gasoline',
+        is_severe_duty: false,
+        notes: null,
+      };
+      const intervals = [
+        {
+          ...base,
+          id: SHOP_ID,
+          service_code: 'OIL_FILTER',
+          title: 'Engine Oil & Filter Change',
+          category: 'MAINTENANCE',
+          interval_miles: 5000,
+          interval_months: 6,
+        },
+        {
+          ...base,
+          id: OTHER_SHOP_ID,
+          service_code: 'BRAKE_FLUID',
+          title: 'Brake Fluid Exchange',
+          category: 'BRAKES',
+          interval_miles: 30000,
+          interval_months: 24,
+        },
+        {
+          ...base,
+          id: VENDOR_ID,
+          service_code: 'SPARK_PLUGS',
+          title: 'Spark Plugs Replacement',
+          category: 'IGNITION',
+          interval_miles: 60000,
+          interval_months: 72,
+        },
+      ];
+
+      // At 60,400 miles: 60k spark plugs (grace window), 60k brake fluid, 60k oil are all DUE_NOW
+      const at60400 = evaluateMaintenanceIntervals(60400, intervals);
+      expect(at60400.every((item) => item.due_status === 'DUE_NOW')).toBe(true);
+
+      // At 58,200 miles: spark plugs (60k) & brake fluid (60k) are UPCOMING (1800 <= 3000), oil (next 60k, 1800) UPCOMING
+      // With explicit prior oil service at 52,000 -> oil is DUE_NOW (+1200 past 5000 interval)
+      const withHistory = evaluateMaintenanceIntervals(58200, [
+        { ...intervals[0]!, last_service_miles: 52000 },
+        intervals[1]!,
+        intervals[2]!,
+      ]);
+      expect(withHistory[0]!.service_code).toBe('OIL_FILTER');
+      expect(withHistory[0]!.due_status).toBe('DUE_NOW');
+      expect(withHistory[0]!.overdue_miles).toBe(1200);
+      expect(withHistory[1]!.due_status).toBe('UPCOMING');
+      expect(withHistory[1]!.miles_until_due).toBe(1800);
+
+      // Missing odometer -> safe OK fallback
+      const noOdo = evaluateMaintenanceIntervals(null, intervals);
+      expect(noOdo.every((i) => i.due_status === 'OK')).toBe(true);
     });
   });
 });

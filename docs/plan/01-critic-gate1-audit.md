@@ -676,6 +676,86 @@ All Part XVII Gate 1 guardrails and V1.10 Gate 2 checks are satisfied. **OpenMec
 ### 3. Final Release Clearance
 All Part XIX Gate 1 guardrails and V1.11 Gate 2 checks are satisfied. **OpenMechanic V1.11 (`v0.11.0`) is cleared for release** (ready for `@coordinator` private `gdrive` upload without `--type anyone` and `v0.11.0` GitHub release).
 
+---
+
+## Part XXI: V1.12 Automotive Data Hub, NHTSA Bulk TSBs, Wholesaler Punchout & Commercial Labor Guides — Gate 1 (Pre-Build) Audit
+
+**Audit Date:** 2026-11-28  
+**Reviewed Documents:** `docs/research/09-automotive-data-hub-and-wholesalers.md` (294 lines), `docs/plan/06-v112-automotive-data-hub-plan.md` (922 lines)  
+**Round 1 Verdict:** **`[V1.12 GATE 1: BLOCK]`**
+
+### Strong Foundations Verified
+- Strict four-zone IP/copyright firewall (`17 U.S.C. § 102(b)` objective fluid/torque/PSI/gap/BCI specs & maintenance intervals + `17 U.S.C. § 105` public-domain NHTSA ODI TSB/recall metadata + `428`-gated `MOTOR DaaS`/`Autodata`/`HaynesPro` adapters; zero OEM procedure redistribution or portal scraping).
+- Strict `https://static.nhtsa.gov/odi/ffdd/` SSRF allowlist (`assertAllowedNhtsaFeedUrl`, `redirect: 'manual'`), `finally`-guarded `onStats`, and intra-batch deduplication prior to `UNNEST` upsert.
+- `0012` preserves all 7 existing `idempotency_keys.scope` values (+ `'WHOLESALER_CART_IMPORT'`) and all 7 `shop_integrations.provider` values (+ `'motor_daas'`, `'autodata'`, `'haynespro'`), enforces `ENABLE + FORCE ROW LEVEL SECURITY` + `REVOKE ALL FROM om_portal` on all 5 new tables, keeps `seedTwoShops()` untouched (`1` customer invariant), and enforces `BigInt` `calculatePartSellPrice` (core excluded from markup) + `calculateMarketplaceFeeCents`.
+
+### Actionable Gate 1 Blockers (Fixable in Plan Revision — Round 1)
+
+1. **Blocker 1 — Wholesaler Double-Import & RO Taxability/Version Gap (`06-v112` §5.3 L836–L845):**
+   - `L836` locks `wholesaler_punchout_sessions` and rejects `CANCELLED`/`EXPIRED` (`422`), omitting `punchout.status === 'IMPORTED'`. A second `/import` call on an already-imported session with a different `Idempotency-Key` would create a duplicate Purchase Order and duplicate RO `line_items`.
+   - `L844` inserts `PART` `line_items` with hardcoded `tax_category: 'PARTS'` without computing `is_taxable` from `pricingCtx.taxProfile` (`resolveNewLineItemFinancials` / `isLineTypeTaxableByProfile`) and omits incrementing `repair_orders.version` (`version = version + 1`) + publishing `ro.updated`.
+   - **Required Fix:** Reject `punchout.status === 'IMPORTED'` with `409 PUNCHOUT_ALREADY_IMPORTED` (after idempotency replay check); compute RO line taxability/core/subtotal via `resolveNewLineItemFinancials` (passing `unitCostCents` and `unitPriceCents: Number(unitSellCents)` + `corePriceCents: item.core_cost_cents`); populate unique `po_number` + `purchase_orders.idempotency_key`; and increment `repair_orders.version` + publish `ro.updated` when lines are added.
+
+2. **Blocker 2 — Unsafe `callback_url` Scheme Injection / SSRF in `CreateWholesalerPunchoutBodySchema` (`06-v112` §2.3 L315):**
+   - `callback_url: z.string().trim().url().optional()` accepts `javascript:`, `file:`, `data:`, and metadata URLs (`169.254.169.254`) in Zod `.url()`.
+   - **Required Fix:** Restrict `callback_url` strictly to `http:` / `https:` with valid non-userinfo host (blocking `javascript:`, `file:`, `data:`, `169.254.x.x`, and `0.0.0.0`), and ensure any `launch_url` opened/rendered in `apps/web` is validated to `http:`/`https:`.
+
+3. **Blocker 3 — `vehicle_maintenance_schedules` Unique Index Collides Across Fuel Types (`06-v112` §3.4 L457–L466):**
+   - `uq_vehicle_maintenance_schedules_key` omits `fuel_type` and `engine`. Models with distinct Gasoline vs Diesel vs Hybrid schedules for the same `service_code` (e.g., `OIL_FILTER` on Ford F-150 / Silverado 1500) will collide on `ON CONFLICT DO NOTHING` and silently drop powertrain-specific intervals.
+   - **Required Fix:** Include `coalesce(lower(fuel_type), '')` and `coalesce(lower(engine), '')` in `uq_vehicle_maintenance_schedules_key`, and filter matching `fuel_type` cleanly in `GET /v1/data-hub/dossier`.
+
+### Round 2 Resolution & Final Verdict: **`[V1.12 GATE 1: APPROVED]`**
+
+Verified all 3 Round 1 blockers cleanly resolved in `docs/plan/06-v112-automotive-data-hub-plan.md` (954 lines):
+1. `POST /v1/wholesaler/punchout/sessions/:id/import` now rejects `punchout.status === 'IMPORTED'` with `409 PUNCHOUT_ALREADY_IMPORTED`, computes RO `PART` lines via `resolveNewLineItemFinancials` (`pricingCtx.taxProfile` + `customerTaxExempt` + `BigInt` `calculatePartSellPrice` with core excluded), generates explicit `po_number` + `purchase_orders.idempotency_key`, and increments `repair_orders.version` + publishes `ro.updated`.
+2. `CreateWholesalerPunchoutBodySchema.callback_url` enforces `SafeHttpUrlSchema` (`http:`/`https:` only, zero userinfo, blocking `169.254.169.254`/`169.254.*`/`0.0.0.0`/`metadata.google.internal`), and browser `launch_url` rendering/opening validates `http:`/`https:`.
+3. `uq_vehicle_maintenance_schedules_key` includes `coalesce(lower(fuel_type), '')` and `coalesce(lower(engine), '')`, with `fuel_type`-aware filtering in `GET /v1/data-hub/dossier`.
+
+**Non-Negotiable V1.12 Stage 2 Engineering Guardrails:**
+- Preserve all 7 existing `idempotency_keys.scope` values (`PO_SUBMIT`, `MARKETPLACE_ORDER`, `PAYMENT`, `PORTAL_AUTH`, `BATCH_PAYMENT`, `CAMPAIGN_SEND`, `PROMO_REDEEM`) + `'WHOLESALER_CART_IMPORT'`, and all 7 existing `shop_integrations.provider` values + `'motor_daas'`, `'autodata'`, `'haynespro'`.
+- Enforce `ENABLE + FORCE ROW LEVEL SECURITY` and `REVOKE ALL FROM om_portal` on all 5 new tables (`vehicle_maintenance_schedules`, `nhtsa_tsb_records`, `nhtsa_recall_records`, `nhtsa_sync_runs`, `wholesaler_punchout_sessions`).
+- Keep `seedTwoShops()` 100% untouched (`1` Shop A customer invariant in `tests/rls/rls-penetration.test.ts:80`); seed 120+ vehicle trims, 40+ maintenance intervals, and 25+ NHTSA ODI TSBs idempotently via `seedObjectiveCatalogs()` inside `seedGenuineMotorsDemoExtras()`.
+- Enforce strict `https://static.nhtsa.gov/odi/ffdd/` SSRF allowlist (`assertAllowedNhtsaFeedUrl`, `redirect: 'manual'`), `428 PARTNER_CREDENTIALS_REQUIRED` in `LIVE` mode without keys, explicit opt-in `SANDBOX` badging (`is_sandbox = true`), `BigInt` core-exclusion pricing (`calculatePartSellPrice` + `calculateMarketplaceFeeCents`), and `DEBRAND_CLEAN` across all source & seeded data files.
+
+---
+
+## Part XXII: V1.12 (`v0.12.0`) Automotive Data Hub, NHTSA Bulk TSBs, Wholesaler Punchout & Commercial Labor-Guide Adapters — Gate 2 Ship Audit
+
+**Audit Date:** 2026-11-28  
+**Verdict:** **`[V1.12 SHIP: APPROVED]`**
+
+### 1. Security, Legal/IP Firewall, SSRF & Financial Integrity Verification
+- **Migration `packages/db/migrations/0012_automotive_data_hub.sql`:**
+  - `idempotency_keys_scope_check` (`L37`) preserves all 7 prior scopes alongside `'WHOLESALER_CART_IMPORT'`; `shop_integrations_provider_check` (`L70`) preserves all 7 prior providers alongside `'motor_daas'`, `'autodata'`, and `'haynespro'`.
+  - `uq_vehicle_maintenance_schedules_key` includes `coalesce(lower(fuel_type), '')` (`L118`) for multi-powertrain separation.
+  - All 5 new V1.12 tables (`vehicle_maintenance_schedules`, `nhtsa_tsb_records`, `nhtsa_recall_records`, `nhtsa_sync_runs`, `wholesaler_punchout_sessions`) enforce `ENABLE + FORCE ROW LEVEL SECURITY` (`L242-L327`) and `REVOKE ALL ... FROM om_portal`.
+- **NHTSA SSRF Firewall (`apps/worker/src/jobs/nhtsa-tsb-sync.ts`):**
+  - Verified `assertAllowedNhtsaFeedUrl` (`L60`, `L362`, `L382`, `L715`) strictly allows `https://static.nhtsa.gov/odi/ffdd/...` and uses `redirect: 'manual'` (`L386`) with redirect target re-validation (`L398`).
+- **Wholesaler Punchout & Commercial Adapters (`apps/api/src/routes/wholesaler-punchout.ts`, `apps/adapters/src/providers/`):**
+  - Verified `428 PARTNER_CREDENTIALS_REQUIRED` (`L307`) in `LIVE` mode when unconfigured, `WHOLESALER_CART_IMPORT` idempotency (`L430`, `L769`), `409 PUNCHOUT_ALREADY_IMPORTED` (`L464`) single-import guard, `resolveNewLineItemFinancials` (`L618`) + `BigInt` `calculatePartSellPrice` (`L673`, zero markup on `core_cost_cents`) + `calculateMarketplaceFeeCents` (`L570`), and opt-in `SANDBOX` badging (`is_sandbox = true`).
+
+### 2. Directly Verified Checks, Docs & Visual Inspection
+- **Directly Executed Suites & Hygiene Scans:**
+  - `pnpm typecheck`: `9/9` workspace packages passed.
+  - `@openmechanic/contracts`: `1/1` file, `19/19` passed.
+  - `@openmechanic/finance`: `2/2` files, `24/24` passed.
+  - `@openmechanic/db`: `1/1` file, `5/5` passed.
+  - `@openmechanic/adapters`: `1/1` file, `10/10` passed.
+  - `@openmechanic/worker`: `1/1` file, `11/11` passed (NHTSA SSRF allowlist, manual redirects, UNNEST deduplication).
+  - `@openmechanic/api`: `12/12` files, `40/40` passed (`v112.test.ts` `3/3`).
+  - `@openmechanic/rls-tests`: `4/4` files, `16/16` passed (`EXPLAIN ANALYZE`: Dispatch Board `0.034 ms`, 50-Line RO `0.031 ms`).
+  - Hygiene & Docs: `ZERO_GENUINE_MATCHES`, `NO_SECRET_LITERALS`, `24` curated PNGs verified on disk in `docs/screenshots/`, and `README.md` (`v0.12.0`) + `docs/CROSS-PLATFORM.md` (Section 12) verified.
+  - QA & Release cross-verification (`#235` / `#236`): `pnpm build` (`9/9`, `next build` `22/22` routes) and Playwright E2E (`13/13` files `stage3`–`stage14`, `42/42` tests, `0` `axe-core` `color-contrast` violations, `0px` horizontal overflow across `1440px`/`720px`/`344px` Daylight & Under-Lift).
+- **1:1 Visual Screenshot Inspection (6 V1.12 captures):**
+  - Inspected `Z52-AUTOMOTIVE-DATA-HUB.png`, `Z53-WHOLESALER-PUNCHOUT.png`, `full-datahub-daylight.png`, `full-datahub-underlift.png`, `full-punchout-daylight.png`, and `full-punchout-underlift.png`.
+  - Clean `Zero Bundled OEM Copyright IP` banner, `194 Specs Indexed` + `DUE_NOW` mileage cards, `vin_specific_recall_verified: false` NHTSA disclaimer, `Shop Historical Median (P50)` / `P75` paired with `BYO Key Required` commercial cards, and `SANDBOX PREVIEW — NOT A LIVE DISTRIBUTOR ORDER` + `$40.00 (No Markup)` core pass-through badges verified in both Daylight and Under-Lift themes.
+
+### 3. Final Release Clearance
+All Part XXI Gate 1 guardrails and V1.12 Gate 2 checks are satisfied. **OpenMechanic V1.12 (`v0.12.0`) is cleared for release.**
+
+
+
+
 
 
 

@@ -20,9 +20,13 @@ import {
 import {
   DEFAULT_NHTSA_ODI_TSB_URL,
   NhtsaSyncError,
+  assertAllowedNhtsaFeedUrl,
   parseNhtsaTsbStream,
   syncNhtsaRecallsAndTsbs,
   syncNhtsaTsbs,
+  syncNhtsaTsbsToDatabase,
+  upsertNhtsaRecallsBatch,
+  upsertNhtsaTsbBatch,
 } from './jobs/nhtsa-tsb-sync.js';
 import {
   scanShopRetentionFollowups,
@@ -53,6 +57,7 @@ export {
   FsmGuardrailError,
   InMemoryTenantFsmChunkStore,
   NhtsaSyncError,
+  assertAllowedNhtsaFeedUrl,
   assertShopOwnedFsmSource,
   buildDailyClearingAccountingBatch,
   chunkFsmText,
@@ -71,7 +76,10 @@ export {
   searchShopFsmSnippets,
   syncNhtsaRecallsAndTsbs,
   syncNhtsaTsbs,
+  syncNhtsaTsbsToDatabase,
   tokenizeFsmText,
+  upsertNhtsaRecallsBatch,
+  upsertNhtsaTsbBatch,
   type AutomationSweepResult,
   type CampaignDeliverySendRequest,
   type CampaignDeliverySendResponse,

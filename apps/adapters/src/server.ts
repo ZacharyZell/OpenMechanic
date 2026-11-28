@@ -18,6 +18,11 @@ import {
   parseVendorPriceSheetCsv,
 } from './providers/parts.js';
 import {
+  AutodataAdapter,
+  HaynesProAdapter,
+  MotorDaasAdapter,
+} from './providers/labor-data.js';
+import {
   HelcimPaymentProvider,
   PaymentAdapterError,
   SquarePaymentProvider,
@@ -162,6 +167,34 @@ const CsvParseBodySchema = z.object({
   vendorId: z.string().min(1),
   vendorName: z.string().min(1),
   csvText: z.string().min(1),
+});
+
+const LaborSearchBodySchema = z.object({
+  shopId: z.string().min(1),
+  userId: z.string().optional().default('system'),
+  vin: z.string().optional(),
+  ymm: z.object({
+    year: z.number().int(),
+    make: z.string().min(1),
+    model: z.string().min(1),
+    engine: z.string().nullable().optional(),
+  }),
+  keyword: z.string().min(1),
+  plaintextCredentials: z.record(z.string(), z.string()).optional(),
+});
+
+const LaborDtcBodySchema = z.object({
+  shopId: z.string().min(1),
+  userId: z.string().optional().default('system'),
+  code: z.string().min(2),
+  ymm: z
+    .object({
+      year: z.number().int(),
+      make: z.string().min(1),
+      model: z.string().min(1),
+    })
+    .optional(),
+  plaintextCredentials: z.record(z.string(), z.string()).optional(),
 });
 
 export async function buildAdaptersServer(
@@ -497,6 +530,56 @@ export async function buildAdaptersServer(
         vendorName: body.vendorName,
       }),
     );
+  });
+
+  // -------------------------------------------------------------------------
+  // Commercial Labor-Guide & DTC Routes (428 Partner-Gated)
+  // -------------------------------------------------------------------------
+  const motorDaas = new MotorDaasAdapter({ fetchFn });
+  const autodata = new AutodataAdapter({ fetchFn });
+  const haynespro = new HaynesProAdapter({ fetchFn });
+
+  const resolveLaborAdapter = (provider: string) => {
+    const normalized = provider.toLowerCase();
+    if (normalized === 'motor_daas') return motorDaas;
+    if (normalized === 'autodata') return autodata;
+    if (normalized === 'haynespro') return haynespro;
+    throw new PartsAdapterError(
+      'UNSUPPORTED_LABOR_PROVIDER',
+      `Unsupported commercial labor provider "${provider}" (allowed: motor_daas, autodata, haynespro)`,
+      404,
+    );
+  };
+
+  app.post('/v1/adapters/labor/:provider/search', async (request, reply) => {
+    const { provider } = request.params as { provider: string };
+    const body = LaborSearchBodySchema.parse(request.body);
+    const adapter = resolveLaborAdapter(provider);
+    const entries = await adapter.searchLaborTimes(
+      { vin: body.vin, ymm: body.ymm, keyword: body.keyword },
+      {
+        shopId: body.shopId,
+        userId: body.userId,
+        plaintextCredentials: body.plaintextCredentials,
+      },
+    );
+    return reply.send({ provider: adapter.id, entries });
+  });
+
+  app.post('/v1/adapters/labor/:provider/dtc', async (request, reply) => {
+    const { provider } = request.params as { provider: string };
+    const body = LaborDtcBodySchema.parse(request.body);
+    const adapter = resolveLaborAdapter(provider);
+    const dtcs = await adapter.lookupDtc(
+      body.code,
+      body.ymm,
+      {
+        shopId: body.shopId,
+        userId: body.userId,
+        plaintextCredentials: body.plaintextCredentials,
+      },
+    );
+    return reply.send({ provider: adapter.id, dtcs });
   });
 
   return app;

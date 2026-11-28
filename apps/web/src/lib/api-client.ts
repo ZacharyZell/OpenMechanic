@@ -16,6 +16,8 @@ import type {
   CampaignSegmentFilter,
   CampaignSegmentType,
   CampaignStatus,
+  CommercialLaborProvider,
+  CommercialProviderStatus,
   CompanionPartHint,
   ComplianceProfile,
   CoreCustomerStatus,
@@ -30,6 +32,7 @@ import type {
   CreateSupplierBranchBody,
   CreateSupplierPartReviewBody,
   CreateTimeOffBody,
+  CreateWholesalerPunchoutBody,
   Customer,
   DailyCapacityBar,
   DeliveryMethod,
@@ -46,6 +49,10 @@ import type {
   EmployeeDayScheduleInput,
   EmployeeTimeOff,
   EmployeeWeeklyShift,
+  EvaluatedMaintenanceItem,
+  IdempotencyScope,
+  ImportWholesalerCartBody,
+  ImportWholesalerCartResponse,
   Inspection,
   InspectionItem,
   InspectionMedia,
@@ -58,8 +65,14 @@ import type {
   LegacySourceSystem,
   LineItem,
   LineType,
+  MaintenanceDueStatus,
+  MaintenanceIntervalRecord,
   MechanicRatingSummary,
   ModerateCustomerReviewBody,
+  NhtsaRecallRecordDto,
+  NhtsaSyncRunDto,
+  NhtsaSyncRunStatus,
+  NhtsaTsbRecordDto,
   OldPartsReturnPref,
   PartCondition,
   PartsMatrixMode,
@@ -84,6 +97,8 @@ import type {
   PublicVinDecodeResponseDTO,
   PublicVirtualDiagnosisDTO,
   PublicVirtualDiagnosisPartTier,
+  PunchoutMode,
+  PunchoutSessionStatus,
   PurchaseOrder,
   RepairOrder,
   ReviewTimeOffBody,
@@ -96,6 +111,7 @@ import type {
   ScheduleExceptionType,
   SchedulerWorkspaceResponse,
   ShopAmenity,
+  ShopIntegrationProvider,
   ShopReviewBreakdown,
   ShopScheduleException,
   SparseInspectionItemPatch,
@@ -109,6 +125,10 @@ import type {
   TimeOffStatus,
   TimeOffType,
   TriageCode,
+  TriggerNhtsaSyncBody,
+  UnifiedLaborEntry,
+  UnifiedLaborSearchResponse,
+  UnifiedLaborSource,
   UpdatePoDeliveryBody,
   UpdatePromoCouponBody,
   UpsertAutomationRuleBody,
@@ -117,10 +137,18 @@ import type {
   UpsertScheduleExceptionBody,
   Vehicle,
   VehicleDecodeResult,
+  VehicleDossierResponse,
   VehicleHealthMeasurements,
   VehicleSafetyAlertsResult,
   Vendor,
   VerifyJobIntelPlaybookBody,
+  WholesalerCartItem,
+  WholesalerCartItemInput,
+  WholesalerCommissionLedgerResponse,
+  WholesalerCommissionLedgerRow,
+  WholesalerCommissionLedgerSummary,
+  WholesalerProvider,
+  WholesalerPunchoutSessionDto,
 } from '@openmechanic/contracts';
 
 export type {
@@ -137,18 +165,31 @@ export type {
   CampaignSegmentFilter,
   CampaignSegmentType,
   CampaignStatus,
+  CommercialLaborProvider,
+  CommercialProviderStatus,
   CreateCampaignBody,
   CreatePortalReviewBody,
   CreatePromoCouponBody,
   CreateTimeOffBody,
+  CreateWholesalerPunchoutBody,
   DailyCapacityBar,
   DeliveryMessageClass,
   DeliveryStatus,
   EmployeeDayScheduleInput,
   EmployeeTimeOff,
   EmployeeWeeklyShift,
+  EvaluatedMaintenanceItem,
+  IdempotencyScope,
+  ImportWholesalerCartBody,
+  ImportWholesalerCartResponse,
+  MaintenanceDueStatus,
+  MaintenanceIntervalRecord,
   MechanicRatingSummary,
   ModerateCustomerReviewBody,
+  NhtsaRecallRecordDto,
+  NhtsaSyncRunDto,
+  NhtsaSyncRunStatus,
+  NhtsaTsbRecordDto,
   PromoAppliesToScope,
   PromoCouponDto,
   PromoDiscountType,
@@ -164,11 +205,14 @@ export type {
   PublicVinDecodeResponseDTO,
   PublicVirtualDiagnosisDTO,
   PublicVirtualDiagnosisPartTier,
+  PunchoutMode,
+  PunchoutSessionStatus,
   ReviewTimeOffBody,
   SafetyTriageLevel,
   ScheduleExceptionType,
   SchedulerWorkspaceResponse,
   ShopAmenity,
+  ShopIntegrationProvider,
   ShopReviewBreakdown,
   ShopScheduleException,
   SymptomCategoryId,
@@ -176,11 +220,23 @@ export type {
   TimeOffStatus,
   TimeOffType,
   TriageCode,
+  TriggerNhtsaSyncBody,
+  UnifiedLaborEntry,
+  UnifiedLaborSearchResponse,
+  UnifiedLaborSource,
   UpdatePromoCouponBody,
   UpsertAutomationRuleBody,
   UpsertEmployeeWeeklyScheduleBody,
   UpsertMechanicProfileBody,
   UpsertScheduleExceptionBody,
+  VehicleDossierResponse,
+  WholesalerCartItem,
+  WholesalerCartItemInput,
+  WholesalerCommissionLedgerResponse,
+  WholesalerCommissionLedgerRow,
+  WholesalerCommissionLedgerSummary,
+  WholesalerProvider,
+  WholesalerPunchoutSessionDto,
 };
 
 export const API_BASE = (
@@ -616,7 +672,13 @@ export interface TeamMemberSummary {
 export interface AdapterStatusSummary {
   id: string;
   name: string;
-  category: 'PARTS' | 'PAYMENTS' | 'ACCOUNTING' | 'SMS' | 'VEHICLE_DATA';
+  category:
+    | 'PARTS'
+    | 'PAYMENTS'
+    | 'ACCOUNTING'
+    | 'SMS'
+    | 'VEHICLE_DATA'
+    | 'LABOR_DATA';
   mode: 'BUILT_IN_FREE' | 'BYO_CREDENTIALS' | 'OUT_OF_PROCESS';
   configured: boolean;
   description: string;
@@ -632,14 +694,7 @@ export interface ShopSettingsResponse {
   integrations?: ShopIntegrationSummary[];
 }
 
-export type IntegrationProvider =
-  | 'twilio'
-  | 'stripe'
-  | 'partstech'
-  | 'worldpac'
-  | 'nexpart'
-  | 'carfax'
-  | 'smtp';
+export type IntegrationProvider = ShopIntegrationProvider;
 
 export interface ShopIntegrationSummary {
   id?: string;
@@ -1577,19 +1632,22 @@ export interface BatchPaymentResponse {
 
 export interface VehicleServiceSpecRecord {
   id: string;
-  year_from: number;
-  year_to: number;
+  year_from: number | null;
+  year_to: number | null;
   make: string;
   model: string;
   engine: string | null;
   oil_viscosity: string | null;
-  oil_capacity_quarts: number | null;
+  oil_capacity_quarts: number | string | null;
   oil_filter_part: string | null;
   drain_plug_torque_ft_lb: number | null;
   lug_nut_torque_ft_lb: number | null;
   tire_psi_front: number | null;
   tire_psi_rear: number | null;
   coolant_spec: string | null;
+  transmission_fluid_spec?: string | null;
+  brake_fluid_spec?: string | null;
+  fuel_type?: string | null;
   spark_plug_gap_in: string | null;
   battery_bci_group: string | null;
   notes: string | null;
@@ -1610,13 +1668,16 @@ export interface UpsertVehicleSpecsInput {
   model: string;
   engine?: string | null;
   oil_viscosity?: string | null;
-  oil_capacity_quarts?: number | null;
+  oil_capacity_quarts?: number | string | null;
   oil_filter_part?: string | null;
   drain_plug_torque_ft_lb?: number | null;
   lug_nut_torque_ft_lb?: number | null;
   tire_psi_front?: number | null;
   tire_psi_rear?: number | null;
   coolant_spec?: string | null;
+  transmission_fluid_spec?: string | null;
+  brake_fluid_spec?: string | null;
+  fuel_type?: string | null;
   spark_plug_gap_in?: string | null;
   battery_bci_group?: string | null;
   notes?: string | null;
@@ -3378,6 +3439,142 @@ export const unsubscribeApi = {
     }),
 };
 
+export interface WholesalerProviderStatusSummary {
+  provider: WholesalerProvider;
+  name?: string;
+  configured: boolean;
+  masked_preview: string | null;
+  scraping_forbidden: boolean;
+  sandbox_available: boolean;
+}
+
+export interface WholesalerStatusResponse {
+  providers: WholesalerProviderStatusSummary[];
+  recent_sessions: WholesalerPunchoutSessionDto[];
+}
+
+export const dataHubApi = {
+  getDossier: (params?: {
+    ro_id?: string;
+    vehicle_id?: string;
+    year?: number;
+    make?: string;
+    model?: string;
+    engine?: string;
+    vin?: string;
+    mileage?: number;
+    q?: string;
+    dtc?: string;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.ro_id) qs.set('ro_id', params.ro_id);
+    if (params?.vehicle_id) qs.set('vehicle_id', params.vehicle_id);
+    if (params?.year !== undefined) qs.set('year', String(params.year));
+    if (params?.make) qs.set('make', params.make);
+    if (params?.model) qs.set('model', params.model);
+    if (params?.engine) qs.set('engine', params.engine);
+    if (params?.vin) qs.set('vin', params.vin);
+    if (params?.mileage !== undefined) qs.set('mileage', String(params.mileage));
+    if (params?.q) qs.set('q', params.q);
+    if (params?.dtc) qs.set('dtc', params.dtc);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return apiFetch<VehicleDossierResponse>(`/v1/data-hub/dossier${suffix}`);
+  },
+  listSpecs: (params?: {
+    q?: string;
+    make?: string;
+    model?: string;
+    year?: number;
+    fuel_type?: string;
+    limit?: number;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.q) qs.set('q', params.q);
+    if (params?.make) qs.set('make', params.make);
+    if (params?.model) qs.set('model', params.model);
+    if (params?.year !== undefined) qs.set('year', String(params.year));
+    if (params?.fuel_type) qs.set('fuel_type', params.fuel_type);
+    if (params?.limit !== undefined) qs.set('limit', String(params.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return apiFetch<{ total: number; items: VehicleServiceSpecRecord[] }>(
+      `/v1/data-hub/specs${suffix}`,
+    );
+  },
+  listTsbs: (params?: {
+    make?: string;
+    model?: string;
+    year?: number;
+    component?: string;
+    q?: string;
+    limit?: number;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.make) qs.set('make', params.make);
+    if (params?.model) qs.set('model', params.model);
+    if (params?.year !== undefined) qs.set('year', String(params.year));
+    if (params?.component) qs.set('component', params.component);
+    if (params?.q) qs.set('q', params.q);
+    if (params?.limit !== undefined) qs.set('limit', String(params.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return apiFetch<{
+      items: NhtsaTsbRecordDto[];
+      last_sync_run: NhtsaSyncRunDto | null;
+    }>(`/v1/data-hub/tsbs${suffix}`);
+  },
+  syncNhtsa: (input?: TriggerNhtsaSyncBody) =>
+    apiFetch<{ sync_run: NhtsaSyncRunDto; recalls_refreshed: number }>(
+      '/v1/data-hub/nhtsa/sync',
+      { method: 'POST', body: input ?? {} },
+    ),
+  searchLabor: (params: {
+    year?: number;
+    make?: string;
+    model?: string;
+    engine?: string;
+    vin?: string;
+    q: string;
+    provider?: CommercialLaborProvider;
+  }) => {
+    const qs = new URLSearchParams({ q: params.q });
+    if (params.year !== undefined) qs.set('year', String(params.year));
+    if (params.make) qs.set('make', params.make);
+    if (params.model) qs.set('model', params.model);
+    if (params.engine) qs.set('engine', params.engine);
+    if (params.vin) qs.set('vin', params.vin);
+    if (params.provider) qs.set('provider', params.provider);
+    return apiFetch<UnifiedLaborSearchResponse>(
+      `/v1/data-hub/labor/search?${qs.toString()}`,
+    );
+  },
+};
+
+export const wholesalerApi = {
+  getStatus: () => apiFetch<WholesalerStatusResponse>('/v1/wholesaler/status'),
+  createSession: (input: CreateWholesalerPunchoutBody) =>
+    apiFetch<{ session: WholesalerPunchoutSessionDto; sandbox_warning?: string }>(
+      '/v1/wholesaler/punchout/sessions',
+      { method: 'POST', body: input },
+    ),
+  importCart: (
+    sessionId: string,
+    input: ImportWholesalerCartBody,
+    idempotencyKey = generateIdempotencyKey(),
+  ) =>
+    apiFetch<ImportWholesalerCartResponse>(
+      `/v1/wholesaler/punchout/sessions/${encodeURIComponent(sessionId)}/import`,
+      {
+        method: 'POST',
+        body: {
+          ...input,
+          idempotency_key: input.idempotency_key ?? idempotencyKey,
+        },
+        idempotencyKey,
+      },
+    ),
+  listCommissions: () =>
+    apiFetch<WholesalerCommissionLedgerResponse>('/v1/wholesaler/commissions'),
+};
+
 export const bootstrapStatus = setupApi.bootstrapStatus;
 export const bootstrapShop = setupApi.bootstrapShop;
 export const createShop = setupApi.createShop;
@@ -3425,4 +3622,6 @@ export const apiClient = {
   campaigns: campaignsApi,
   unsubscribe: unsubscribeApi,
   repairOrders: roApi,
+  dataHub: dataHubApi,
+  wholesaler: wholesalerApi,
 };

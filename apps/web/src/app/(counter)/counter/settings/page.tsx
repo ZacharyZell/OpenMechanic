@@ -135,6 +135,7 @@ const BYO_PROVIDER_SPECS: Array<{
     description: 'Direct PartsTech API punchout & wholesale quote lookup.',
     fields: [
       { key: 'api_key', label: 'API Key', secret: true, placeholder: 'Enter PartsTech API Key' },
+      { key: 'partner_key', label: 'Partner Key (optional)', secret: true, placeholder: 'Partner key override' },
       { key: 'account_number', label: 'Shop Account #', placeholder: 'Shop account number' },
     ],
   },
@@ -146,6 +147,7 @@ const BYO_PROVIDER_SPECS: Array<{
     fields: [
       { key: 'username', label: 'Username', placeholder: 'Worldpac username' },
       { key: 'password', label: 'Password / Token', secret: true, placeholder: 'Enter Worldpac password' },
+      { key: 'api_token', label: 'API Token (optional)', secret: true, placeholder: 'Optional speedDIAL token' },
       { key: 'account_number', label: 'Account #', placeholder: 'Worldpac account number' },
     ],
   },
@@ -157,6 +159,7 @@ const BYO_PROVIDER_SPECS: Array<{
     fields: [
       { key: 'username', label: 'Username', placeholder: 'Nexpart username' },
       { key: 'password', label: 'Password / API Key', secret: true, placeholder: 'Enter Nexpart credential' },
+      { key: 'partner_id', label: 'Partner ID (optional)', placeholder: 'WHI partner ID' },
       { key: 'seller_id', label: 'Seller / Store ID', placeholder: 'Optional seller ID' },
     ],
   },
@@ -168,6 +171,37 @@ const BYO_PROVIDER_SPECS: Array<{
     fields: [
       { key: 'api_key', label: 'Shop Key / Token', secret: true, placeholder: 'Enter CARFAX token' },
       { key: 'location_id', label: 'Location ID', placeholder: 'CARFAX location ID' },
+    ],
+  },
+  {
+    provider: 'motor_daas',
+    title: 'MOTOR DaaS (Estimated Work Times)',
+    category: 'Labor & Repair Data',
+    description: 'Licensed MOTOR DaaS API key & partner ID (428-gated; zero cached redistribution).',
+    fields: [
+      { key: 'api_key', label: 'MOTOR API Key', secret: true, placeholder: 'Enter MOTOR API Key' },
+      { key: 'partner_id', label: 'MOTOR Partner ID', placeholder: 'Enter MOTOR Partner ID' },
+    ],
+  },
+  {
+    provider: 'autodata',
+    title: 'Autodata Repair Times & Specs',
+    category: 'Labor & Repair Data',
+    description: 'Licensed Autodata BYO subscription API credentials.',
+    fields: [
+      { key: 'api_key', label: 'Autodata API Key', secret: true, placeholder: 'Enter Autodata API Key' },
+      { key: 'client_id', label: 'Client ID (optional)', placeholder: 'OAuth client ID' },
+      { key: 'client_secret', label: 'Client Secret (optional)', secret: true, placeholder: 'OAuth client secret' },
+    ],
+  },
+  {
+    provider: 'haynespro',
+    title: 'HaynesPro WorkshopData',
+    category: 'Labor & Repair Data',
+    description: 'Licensed HaynesPro WebService labor-time API credentials.',
+    fields: [
+      { key: 'api_key', label: 'HaynesPro API Key', secret: true, placeholder: 'Enter HaynesPro API Key' },
+      { key: 'distributor_id', label: 'Distributor ID', placeholder: 'Distributor ID' },
     ],
   },
 ];

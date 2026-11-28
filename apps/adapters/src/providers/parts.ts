@@ -5,6 +5,7 @@ import type {
   ShopVendorCreds,
   VehicleYmm,
   VendorPartOffer,
+  WholesalerCartResult,
 } from '@openmechanic/contracts';
 import { PartConditionSchema } from '@openmechanic/contracts';
 
@@ -65,17 +66,43 @@ export function assertOfficialPartsApiOnly(targetUrl?: string): void {
   }
 }
 
-function checkMissingCreds(
+function pickFirstCred(
+  plain: Record<string, string>,
+  aliases: readonly string[],
+  envFallback?: string,
+): string | undefined {
+  for (const key of aliases) {
+    const val = plain[key];
+    if (typeof val === 'string' && val.trim().length > 0) {
+      return val.trim();
+    }
+  }
+  if (typeof envFallback === 'string' && envFallback.trim().length > 0) {
+    return envFallback.trim();
+  }
+  return undefined;
+}
+
+function checkNormalizedCreds(
   providerId: string,
   creds: ShopVendorCreds,
-  requiredKeys: readonly string[],
+  spec: Record<string, { aliases: readonly string[]; envFallback?: string }>,
 ): Record<string, string> {
   const plain = creds.plaintextCredentials ?? {};
-  const missing = requiredKeys.filter((k) => !plain[k] || plain[k]!.trim().length === 0);
+  const resolved: Record<string, string> = {};
+  const missing: string[] = [];
+  for (const [canonical, rule] of Object.entries(spec)) {
+    const val = pickFirstCred(plain, [canonical, ...rule.aliases], rule.envFallback);
+    if (!val) {
+      missing.push(canonical);
+    } else {
+      resolved[canonical] = val;
+    }
+  }
   if (missing.length > 0) {
     throw new PartnerCredentialsRequiredError(providerId, missing);
   }
-  return plain;
+  return resolved;
 }
 
 // ---------------------------------------------------------------------------
@@ -102,7 +129,13 @@ export class PartsTechAdapter implements PartsProcurementProvider {
     callbackUrl: string;
     vendorCreds: ShopVendorCreds;
   }): Promise<{ sessionUrl: string; sessionToken: string }> {
-    const creds = checkMissingCreds('PartsTech', input.vendorCreds, ['apiKey', 'partnerKey']);
+    const creds = checkNormalizedCreds('PartsTech', input.vendorCreds, {
+      apiKey: { aliases: ['api_key'] },
+      partnerKey: {
+        aliases: ['partner_key', 'account_number', 'accountNumber'],
+        envFallback: process.env.PARTSTECH_PARTNER_KEY,
+      },
+    });
 
     const res = await this.fetchFn(`${this.baseUrl}/v1/punchout/sessions`, {
       method: 'POST',
@@ -146,7 +179,13 @@ export class PartsTechAdapter implements PartsProcurementProvider {
     etaIso?: string;
     backorderedLines: string[];
   }> {
-    const creds = checkMissingCreds('PartsTech', input.shopCreds, ['apiKey', 'partnerKey']);
+    const creds = checkNormalizedCreds('PartsTech', input.shopCreds, {
+      apiKey: { aliases: ['api_key'] },
+      partnerKey: {
+        aliases: ['partner_key', 'account_number', 'accountNumber'],
+        envFallback: process.env.PARTSTECH_PARTNER_KEY,
+      },
+    });
     const res = await this.fetchFn(`${this.baseUrl}/v1/orders`, {
       method: 'POST',
       headers: {
@@ -179,11 +218,46 @@ export class PartsTechAdapter implements PartsProcurementProvider {
     reason: string;
     shopCreds: ShopVendorCreds;
   }): Promise<{ rmaNumber: string; creditStatus: string }> {
-    checkMissingCreds('PartsTech', input.shopCreds, ['apiKey', 'partnerKey']);
+    checkNormalizedCreds('PartsTech', input.shopCreds, {
+      apiKey: { aliases: ['api_key'] },
+      partnerKey: {
+        aliases: ['partner_key', 'account_number', 'accountNumber'],
+        envFallback: process.env.PARTSTECH_PARTNER_KEY,
+      },
+    });
     return {
       rmaNumber: `PT-RMA-${input.poLineId.slice(0, 8)}`,
       creditStatus: 'SUBMITTED',
     };
+  }
+
+  async fetchPunchoutCart(
+    sessionToken: string,
+    vendorCreds: ShopVendorCreds,
+  ): Promise<WholesalerCartResult> {
+    const creds = checkNormalizedCreds('PartsTech', vendorCreds, {
+      apiKey: { aliases: ['api_key'] },
+      partnerKey: {
+        aliases: ['partner_key', 'account_number', 'accountNumber'],
+        envFallback: process.env.PARTSTECH_PARTNER_KEY,
+      },
+    });
+    const res = await this.fetchFn(
+      `${this.baseUrl}/v1/punchout/sessions/${encodeURIComponent(sessionToken)}/cart`,
+      {
+        method: 'GET',
+        headers: {
+          Accept: 'application/json',
+          'X-PartsTech-Api-Key': creds.apiKey!,
+          'X-PartsTech-Partner-Key': creds.partnerKey!,
+        },
+      },
+    );
+    if (!res.ok) {
+      throw new PartsAdapterError('PARTSTECH_API_ERROR', `PartsTech cart HTTP ${res.status}`, 502);
+    }
+    const json = (await res.json()) as { items?: WholesalerCartResult['items'] };
+    return { sessionToken, items: json.items ?? [] };
   }
 }
 
@@ -211,11 +285,14 @@ export class NexpartAdapter implements PartsProcurementProvider {
     callbackUrl: string;
     vendorCreds: ShopVendorCreds;
   }): Promise<{ sessionUrl: string; sessionToken: string }> {
-    const creds = checkMissingCreds('WHI Nexpart (NEXLINK)', input.vendorCreds, [
-      'partnerId',
-      'username',
-      'password',
-    ]);
+    const creds = checkNormalizedCreds('WHI Nexpart (NEXLINK)', input.vendorCreds, {
+      partnerId: {
+        aliases: ['partner_id', 'seller_id', 'sellerId'],
+        envFallback: process.env.NEXPART_PARTNER_ID,
+      },
+      username: { aliases: ['user_name'] },
+      password: { aliases: ['api_key', 'apiKey'] },
+    });
 
     const res = await this.fetchFn(`${this.baseUrl}/nexlink/v1/sessions`, {
       method: 'POST',
@@ -252,11 +329,14 @@ export class NexpartAdapter implements PartsProcurementProvider {
     etaIso?: string;
     backorderedLines: string[];
   }> {
-    const creds = checkMissingCreds('WHI Nexpart (ORDERLINK)', input.shopCreds, [
-      'partnerId',
-      'username',
-      'password',
-    ]);
+    const creds = checkNormalizedCreds('WHI Nexpart (ORDERLINK)', input.shopCreds, {
+      partnerId: {
+        aliases: ['partner_id', 'seller_id', 'sellerId'],
+        envFallback: process.env.NEXPART_PARTNER_ID,
+      },
+      username: { aliases: ['user_name'] },
+      password: { aliases: ['api_key', 'apiKey'] },
+    });
 
     const res = await this.fetchFn(`${this.baseUrl}/orderlink/v1/orders`, {
       method: 'POST',
@@ -290,11 +370,47 @@ export class NexpartAdapter implements PartsProcurementProvider {
     reason: string;
     shopCreds: ShopVendorCreds;
   }): Promise<{ rmaNumber: string; creditStatus: string }> {
-    checkMissingCreds('WHI Nexpart', input.shopCreds, ['partnerId', 'username', 'password']);
+    checkNormalizedCreds('WHI Nexpart', input.shopCreds, {
+      partnerId: {
+        aliases: ['partner_id', 'seller_id', 'sellerId'],
+        envFallback: process.env.NEXPART_PARTNER_ID,
+      },
+      username: { aliases: ['user_name'] },
+      password: { aliases: ['api_key', 'apiKey'] },
+    });
     return {
       rmaNumber: `NX-RMA-${input.poLineId.slice(0, 8)}`,
       creditStatus: 'SUBMITTED',
     };
+  }
+
+  async fetchPunchoutCart(
+    sessionToken: string,
+    vendorCreds: ShopVendorCreds,
+  ): Promise<WholesalerCartResult> {
+    const creds = checkNormalizedCreds('WHI Nexpart (NEXLINK)', vendorCreds, {
+      partnerId: {
+        aliases: ['partner_id', 'seller_id', 'sellerId'],
+        envFallback: process.env.NEXPART_PARTNER_ID,
+      },
+      username: { aliases: ['user_name'] },
+      password: { aliases: ['api_key', 'apiKey'] },
+    });
+    const res = await this.fetchFn(
+      `${this.baseUrl}/nexlink/v1/sessions/${encodeURIComponent(sessionToken)}/cart`,
+      {
+        method: 'GET',
+        headers: {
+          Accept: 'application/json',
+          'X-WHI-Partner-Id': creds.partnerId!,
+        },
+      },
+    );
+    if (!res.ok) {
+      throw new PartsAdapterError('NEXPART_API_ERROR', `Nexpart cart HTTP ${res.status}`, 502);
+    }
+    const json = (await res.json()) as { items?: WholesalerCartResult['items'] };
+    return { sessionToken, items: json.items ?? [] };
   }
 }
 
@@ -320,10 +436,10 @@ export class WorldpacAdapter implements PartsProcurementProvider {
     keyword?: string;
     shopCreds: ShopVendorCreds;
   }): Promise<VendorPartOffer[]> {
-    const creds = checkMissingCreds('Worldpac speedDIAL 2.0', query.shopCreds, [
-      'apiToken',
-      'accountNumber',
-    ]);
+    const creds = checkNormalizedCreds('Worldpac speedDIAL 2.0', query.shopCreds, {
+      apiToken: { aliases: ['api_token', 'api_key', 'apiKey', 'password'] },
+      accountNumber: { aliases: ['account_number'] },
+    });
 
     const params = new URLSearchParams({ accountNumber: creds.accountNumber! });
     if (query.vin) params.set('vin', query.vin);
@@ -359,10 +475,10 @@ export class WorldpacAdapter implements PartsProcurementProvider {
     etaIso?: string;
     backorderedLines: string[];
   }> {
-    const creds = checkMissingCreds('Worldpac speedDIAL 2.0', input.shopCreds, [
-      'apiToken',
-      'accountNumber',
-    ]);
+    const creds = checkNormalizedCreds('Worldpac speedDIAL 2.0', input.shopCreds, {
+      apiToken: { aliases: ['api_token', 'api_key', 'apiKey', 'password'] },
+      accountNumber: { aliases: ['account_number'] },
+    });
 
     const res = await this.fetchFn(`${this.baseUrl}/speeddial/v2/orders`, {
       method: 'POST',
@@ -395,10 +511,10 @@ export class WorldpacAdapter implements PartsProcurementProvider {
     reason: string;
     shopCreds: ShopVendorCreds;
   }): Promise<{ rmaNumber: string; creditStatus: string }> {
-    checkMissingCreds('Worldpac speedDIAL 2.0', input.shopCreds, [
-      'apiToken',
-      'accountNumber',
-    ]);
+    checkNormalizedCreds('Worldpac speedDIAL 2.0', input.shopCreds, {
+      apiToken: { aliases: ['api_token', 'api_key', 'apiKey', 'password'] },
+      accountNumber: { aliases: ['account_number'] },
+    });
     return {
       rmaNumber: `WP-RMA-${input.poLineId.slice(0, 8)}`,
       creditStatus: 'SUBMITTED',

@@ -16,6 +16,9 @@ export const INTEGRATION_PROVIDERS = [
   'nexpart',
   'carfax',
   'smtp',
+  'motor_daas',
+  'autodata',
+  'haynespro',
 ] as const;
 
 export type IntegrationProvider = (typeof INTEGRATION_PROVIDERS)[number];
@@ -43,6 +46,13 @@ const PutIntegrationBodySchema = z.object({
   from_email: z.string().trim().optional(),
   from_name: z.string().trim().optional(),
   secure: z.string().trim().optional(),
+  partner_key: z.string().trim().optional(),
+  partner_id: z.string().trim().optional(),
+  client_id: z.string().trim().optional(),
+  client_secret: z.string().trim().optional(),
+  distributor_id: z.string().trim().optional(),
+  api_token: z.string().trim().optional(),
+  seller_id: z.string().trim().optional(),
 });
 
 export function maskSecretValue(value: string | undefined | null): string {
@@ -80,6 +90,13 @@ function extractNormalizedCredentials(
     'from_email',
     'from_name',
     'secure',
+    'partner_key',
+    'partner_id',
+    'client_id',
+    'client_secret',
+    'distributor_id',
+    'api_token',
+    'seller_id',
   ] as const;
   for (const k of flatKeys) {
     const val = body[k];
@@ -111,7 +128,15 @@ function buildMaskedPreview(
     const parts = [host || null, fromEmail || null].filter(Boolean);
     return parts.join(' • ') || maskSecretValue(creds['password']);
   }
-  return maskSecretValue(creds['api_key'] || creds['account_number'] || creds['username']);
+  if (provider === 'motor_daas' || provider === 'autodata' || provider === 'haynespro') {
+    const key = creds['api_key'] || creds['client_id'];
+    const partner = creds['partner_id'] || creds['distributor_id'];
+    const parts = [key ? maskSecretValue(key) : null, partner ? maskSecretValue(partner) : null].filter(Boolean);
+    return parts.join(' • ') || 'Configured';
+  }
+  return maskSecretValue(
+    creds['api_key'] || creds['api_token'] || creds['account_number'] || creds['username'],
+  );
 }
 
 export async function loadDecryptedIntegrationCredentials(

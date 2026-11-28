@@ -173,6 +173,25 @@ export interface PoOrderLine {
   coreCostCents: number;
 }
 
+export interface WholesalerCartItem {
+  sku: string;
+  partNumber?: string | null;
+  brand: string | null;
+  description: string;
+  partCondition: z.infer<typeof PartConditionSchema>;
+  qty: number;
+  unitCostCents: number;
+  coreCostCents: number;
+  listPriceCents: number | null;
+  vendorName?: string | null;
+  binLocation?: string | null;
+}
+
+export interface WholesalerCartResult {
+  sessionToken: string;
+  items: WholesalerCartItem[];
+}
+
 export interface PartsProcurementProvider {
   readonly id: string;
   readonly capability: 'LOCAL' | 'DIRECT_API' | 'PUNCHOUT';
@@ -184,6 +203,10 @@ export interface PartsProcurementProvider {
     callbackUrl: string;
     vendorCreds: ShopVendorCreds;
   }): Promise<{ sessionUrl: string; sessionToken: string }>;
+  fetchPunchoutCart?(
+    sessionToken: string,
+    vendorCreds: ShopVendorCreds,
+  ): Promise<WholesalerCartResult>;
   searchCatalog?(query: {
     vin?: string;
     sku?: string;

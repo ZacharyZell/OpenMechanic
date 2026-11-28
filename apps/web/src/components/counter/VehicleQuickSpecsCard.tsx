@@ -1,9 +1,11 @@
 'use client';
 
 import React, { useCallback, useEffect, useState } from 'react';
+import Link from 'next/link';
 import {
   Check,
   Copy,
+  Database,
   Edit3,
   ExternalLink,
   Gauge,
@@ -90,6 +92,9 @@ export function VehicleQuickSpecsCard({
   const [formPsiFront, setFormPsiFront] = useState('');
   const [formPsiRear, setFormPsiRear] = useState('');
   const [formCoolant, setFormCoolant] = useState('');
+  const [formTransFluid, setFormTransFluid] = useState('');
+  const [formBrakeFluid, setFormBrakeFluid] = useState('');
+  const [formFuelType, setFormFuelType] = useState('');
   const [formPlugGap, setFormPlugGap] = useState('');
   const [formBatteryGroup, setFormBatteryGroup] = useState('');
   const [formNotes, setFormNotes] = useState('');
@@ -151,6 +156,9 @@ export function VehicleQuickSpecsCard({
         : '',
     );
     setFormCoolant(spec?.coolant_spec ?? '');
+    setFormTransFluid(spec?.transmission_fluid_spec ?? '');
+    setFormBrakeFluid(spec?.brake_fluid_spec ?? '');
+    setFormFuelType(spec?.fuel_type ?? '');
     setFormPlugGap(spec?.spark_plug_gap_in ?? '');
     setFormBatteryGroup(spec?.battery_bci_group ?? '');
     setFormNotes(spec?.notes ?? '');
@@ -192,6 +200,9 @@ export function VehicleQuickSpecsCard({
         tire_psi_front: optInt(formPsiFront),
         tire_psi_rear: optInt(formPsiRear),
         coolant_spec: formCoolant.trim() || null,
+        transmission_fluid_spec: formTransFluid.trim() || null,
+        brake_fluid_spec: formBrakeFluid.trim() || null,
+        fuel_type: formFuelType.trim() || null,
         spark_plug_gap_in: formPlugGap.trim() || null,
         battery_bci_group: formBatteryGroup.trim() || null,
         notes: formNotes.trim() || null,
@@ -264,6 +275,21 @@ export function VehicleQuickSpecsCard({
           label: 'Coolant',
           value: spec.coolant_spec,
         },
+        spec.transmission_fluid_spec && {
+          key: 'trans-fluid',
+          label: 'Transmission Fluid',
+          value: spec.transmission_fluid_spec,
+        },
+        spec.brake_fluid_spec && {
+          key: 'brake-fluid',
+          label: 'Brake Fluid',
+          value: spec.brake_fluid_spec,
+        },
+        spec.fuel_type && {
+          key: 'fuel-type',
+          label: 'Fuel Type',
+          value: spec.fuel_type,
+        },
         spec.spark_plug_gap_in && {
           key: 'plugs',
           label: 'Spark Plug Gap',
@@ -296,22 +322,34 @@ export function VehicleQuickSpecsCard({
               {make && model ? ` · ${year ?? ''} ${make} ${model}`.trim() : ''}
             </CardTitle>
           </div>
-          <Button
-            type="button"
-            variant="secondary"
-            size="compact"
-            onClick={openEditor}
-            leftIcon={
-              spec ? (
-                <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
-              ) : (
-                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-              )
-            }
-            data-testid="edit-vehicle-specs-btn"
-          >
-            {spec ? 'Edit Specs' : 'Add Quick Specs'}
-          </Button>
+          <div className="flex items-center gap-2 shrink-0">
+            {make && model && (
+              <Link
+                href={`/counter/data-hub?make=${encodeURIComponent(make)}&model=${encodeURIComponent(model)}${year ? `&year=${year}` : ''}${engine ? `&engine=${encodeURIComponent(engine)}` : ''}`}
+                data-testid="quick-spec-data-hub-link"
+                className="inline-flex items-center gap-1 min-h-[30px] px-2.5 rounded-md border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-xs font-semibold text-[var(--accent-primary)] hover:bg-[var(--bg-surface-alt)]"
+              >
+                <Database className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Data Hub</span>
+              </Link>
+            )}
+            <Button
+              type="button"
+              variant="secondary"
+              size="compact"
+              onClick={openEditor}
+              leftIcon={
+                spec ? (
+                  <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
+                ) : (
+                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                )
+              }
+              data-testid="edit-vehicle-specs-btn"
+            >
+              {spec ? 'Edit Specs' : 'Add Quick Specs'}
+            </Button>
+          </div>
         </CardHeader>
 
         {loading ? (
@@ -489,6 +527,30 @@ export function VehicleQuickSpecsCard({
               value={formCoolant}
               onChange={(e) => setFormCoolant(e.target.value)}
               placeholder="Honda Type 2 Blue"
+            />
+            <Input
+              label="Transmission Fluid Spec"
+              value={formTransFluid}
+              onChange={(e) => setFormTransFluid(e.target.value)}
+              placeholder="Honda HCF-2 CVT"
+              data-testid="spec-input-transmission-fluid"
+            />
+            <Input
+              label="Brake Fluid Spec"
+              value={formBrakeFluid}
+              onChange={(e) => setFormBrakeFluid(e.target.value)}
+              placeholder="DOT 3 / DOT 4 LV"
+              data-testid="spec-input-brake-fluid"
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <Input
+              label="Fuel Type"
+              value={formFuelType}
+              onChange={(e) => setFormFuelType(e.target.value)}
+              placeholder="Gasoline / Hybrid / Diesel"
+              data-testid="spec-input-fuel-type"
             />
             <Input
               label="Spark Plug Gap (in)"

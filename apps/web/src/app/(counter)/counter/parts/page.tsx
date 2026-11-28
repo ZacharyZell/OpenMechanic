@@ -5,7 +5,9 @@ import {
   Award,
   CheckCircle2,
   ClipboardCheck,
+  DollarSign,
   FileSpreadsheet,
+  Link2,
   Package,
   Plus,
   RefreshCw,
@@ -54,6 +56,8 @@ import {
   type VendorCatalogImportResult,
 } from '@/lib/api-client';
 import { MarketplacePartsTab } from '@/components/counter/MarketplacePartsTab';
+import { WholesalerPunchoutPanel } from '@/components/counter/WholesalerPunchoutPanel';
+import { CommissionLedgerCard } from '@/components/counter/CommissionLedgerCard';
 
 type HubTab =
   | 'to_order'
@@ -62,7 +66,9 @@ type HubTab =
   | 'cores'
   | 'catalogs'
   | 'marketplace'
-  | 'scorecards';
+  | 'scorecards'
+  | 'punchout'
+  | 'commissions';
 
 type ExtendedPurchaseOrder = PurchaseOrder & {
   lines?: PoLine[];
@@ -598,6 +604,16 @@ export default function PartsHubPage() {
             key: 'scorecards' as const,
             label: `Supplier Scorecards (${scorecards.length})`,
             Icon: Award,
+          },
+          {
+            key: 'punchout' as const,
+            label: 'Wholesaler Punchout',
+            Icon: Link2,
+          },
+          {
+            key: 'commissions' as const,
+            label: 'Commission Ledger',
+            Icon: DollarSign,
           },
         ].map(({ key, label, Icon }) => {
           const active = activeTab === key;
@@ -1769,6 +1785,14 @@ export default function PartsHubPage() {
           </Card>
         </div>
       )}
+
+      {/* TAB 8: WHOLESALER PUNCHOUT (V1.12 Z53) */}
+      {activeTab === 'punchout' && (
+        <WholesalerPunchoutPanel onImported={() => void loadAll()} />
+      )}
+
+      {/* TAB 9: COMMISSION & REBATE LEDGER (V1.12 Z53) */}
+      {activeTab === 'commissions' && <CommissionLedgerCard />}
 
       {/* Update PO Delivery SLA Modal */}
       <ModalSheet

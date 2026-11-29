@@ -41,6 +41,7 @@ import {
 } from '@/components/drivers/driver-constants';
 import { MechanicProfilesSettingsSection } from '@/components/drivers/MechanicProfilesSettingsSection';
 import { QboSettingsCard } from '@/components/counter/QboSettingsCard';
+import { useCounterShell } from '@/components/counter/CounterShell';
 import {
   Badge,
   Button,
@@ -60,6 +61,7 @@ import {
   integrationsApi,
   onboardingApi,
   resolveApiAssetUrl,
+  roleOnboardingApi,
   settingsApi,
   setupApi,
   type AdapterStatusSummary,
@@ -68,6 +70,7 @@ import {
   type CannedJobDetail,
   type IntegrationProvider,
   type OnboardingStateResponse,
+  type RoleOnboardingStateResponse,
   type ShopBackupSnapshotRecord,
   type ShopIntegrationSummary,
   type ShopNetworkInfoResponse,
@@ -265,9 +268,12 @@ interface ExtendedSettingsResponse extends ShopSettingsResponse {
 
 export default function ShopSettingsPage() {
   const router = useRouter();
+  const { session } = useCounterShell();
   const [activeTab, setActiveTab] = useState<SettingsTab>('profile');
   const [onboardingState, setOnboardingState] =
     useState<OnboardingStateResponse | null>(null);
+  const [roleOnboardingState, setRoleOnboardingState] =
+    useState<RoleOnboardingStateResponse | null>(null);
   const [resettingOnboarding, setResettingOnboarding] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -515,7 +521,7 @@ export default function ShopSettingsPage() {
     setLoading(true);
     setErrorMsg(null);
     try {
-      const [settingsRes, teamRes, integrationsRes, backupsRes, netRes, obRes] =
+      const [settingsRes, teamRes, integrationsRes, backupsRes, netRes] =
         await Promise.all([
           settingsApi.getSettings() as Promise<ExtendedSettingsResponse>,
           settingsApi.getTeam().catch(() => ({ team: [] })),
@@ -530,9 +536,7 @@ export default function ShopSettingsPage() {
               snapshots: [] as ShopBackupSnapshotRecord[],
             })),
           settingsApi.getNetworkInfo().catch(() => null),
-          onboardingApi.getState().catch(() => null),
         ]);
-      setOnboardingState(obRes);
       hydrateFromSettings(settingsRes);
       if (teamRes.team.length > 0) {
         setTeam(teamRes.team);
@@ -566,6 +570,36 @@ export default function ShopSettingsPage() {
   useEffect(() => {
     void loadSettings();
   }, [loadSettings]);
+
+  useEffect(() => {
+    const roleCode = session?.activeShop.role_code ?? '';
+    if (!roleCode) return undefined;
+    let cancelled = false;
+    if (
+      roleCode === 'SERVICE_ADVISOR' ||
+      roleCode === 'PARTS_MANAGER' ||
+      roleCode === 'BOOKKEEPER'
+    ) {
+      setOnboardingState(null);
+      roleOnboardingApi
+        .getMe()
+        .then((res) => {
+          if (!cancelled) setRoleOnboardingState(res);
+        })
+        .catch(() => undefined);
+    } else if (roleCode === 'OWNER' || roleCode === 'MANAGER') {
+      setRoleOnboardingState(null);
+      onboardingApi
+        .getState()
+        .then((res) => {
+          if (!cancelled) setOnboardingState(res);
+        })
+        .catch(() => undefined);
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [session?.activeShop.role_code]);
 
   async function handleSaveIntegration(provider: IntegrationProvider) {
     setErrorMsg(null);
@@ -999,8 +1033,11 @@ export default function ShopSettingsPage() {
           >
             Setup Wizard
           </Button>
-          {onboardingState &&
-            (onboardingState.is_complete || onboardingState.is_dismissed) && (
+          {(onboardingState &&
+            (onboardingState.is_complete || onboardingState.is_dismissed)) ||
+          (roleOnboardingState &&
+            (roleOnboardingState.is_complete ||
+              roleOnboardingState.is_dismissed)) ? (
               <Button
                 type="button"
                 variant="secondary"
@@ -1010,7 +1047,11 @@ export default function ShopSettingsPage() {
                   setResettingOnboarding(true);
                   setErrorMsg(null);
                   try {
-                    await onboardingApi.reset();
+                    if (roleOnboardingState) {
+                      await roleOnboardingApi.resetMe();
+                    } else {
+                      await onboardingApi.reset();
+                    }
                     router.push('/counter/onboarding');
                   } catch (err) {
                     setErrorMsg(
@@ -1026,7 +1067,7 @@ export default function ShopSettingsPage() {
               >
                 Re-open Setup Wizard
               </Button>
-            )}
+            ) : null}
           <Button
             type="button"
             variant="secondary"

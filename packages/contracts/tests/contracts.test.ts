@@ -54,6 +54,13 @@ import {
   OnboardingStepIdSchema,
   OnboardingStepIdValues,
   UpdateOnboardingStateRequestSchema,
+  DRIVER_ONBOARDING_STORAGE_KEY,
+  DriverOnboardingLocalStateSchema,
+  ROLE_ONBOARDING_STEPS_BY_ROLE,
+  RoleOnboardingStateResponseSchema,
+  TechRoleSignalsSchema,
+  UpdateRoleOnboardingRequestSchema,
+  isStepValidForRole,
   UpsertScheduleExceptionBodySchema,
   buildApprovalCopyPayload,
   buildSmsShareUri,
@@ -1535,6 +1542,151 @@ describe('@openmechanic/contracts', () => {
         expect(isValidQboReturnTo(bad)).toBe(false);
         expect(() => QboOAuthStartBodySchema.parse({ return_to: bad })).toThrow();
       }
+    });
+  });
+
+  describe('V1.17 Universal Role-Based & Multi-Device Onboarding Contracts', () => {
+    it('enforces role-specific step allowlists via ROLE_ONBOARDING_STEPS_BY_ROLE and isStepValidForRole', () => {
+      expect(ROLE_ONBOARDING_STEPS_BY_ROLE.OWNER).toHaveLength(7);
+      expect(ROLE_ONBOARDING_STEPS_BY_ROLE.MANAGER).toHaveLength(7);
+      expect(ROLE_ONBOARDING_STEPS_BY_ROLE.SERVICE_ADVISOR).toHaveLength(5);
+      expect(ROLE_ONBOARDING_STEPS_BY_ROLE.PARTS_MANAGER).toHaveLength(5);
+      expect(ROLE_ONBOARDING_STEPS_BY_ROLE.BOOKKEEPER).toHaveLength(5);
+      expect(ROLE_ONBOARDING_STEPS_BY_ROLE.TECH).toHaveLength(5);
+
+      expect(isStepValidForRole('TECH', 'tech_bay_queue')).toBe(true);
+      expect(isStepValidForRole('TECH', 'bookkeeper_tax_tenders')).toBe(false);
+      expect(isStepValidForRole('BOOKKEEPER', 'tech_bay_queue')).toBe(false);
+      expect(isStepValidForRole('SERVICE_ADVISOR', 'advisor_estimates_bar')).toBe(true);
+      expect(isStepValidForRole('PARTS_MANAGER', 'parts_cores_returns')).toBe(true);
+    });
+
+    it('enforces .strict(), <= 4096 bytes, <= 32 keys, and prototype-key rejection on UpdateRoleOnboardingRequestSchema', () => {
+      expect(
+        UpdateRoleOnboardingRequestSchema.parse({
+          current_step: 'tech_vin_camera',
+          mark_completed: ['tech_bay_queue'],
+          preferences: { camera_tested: true },
+        }).current_step,
+      ).toBe('tech_vin_camera');
+
+      expect(() =>
+        UpdateRoleOnboardingRequestSchema.parse({
+          current_step: 'tech_bay_queue',
+          extra_field: 'nope',
+        }),
+      ).toThrow();
+
+      expect(() =>
+        UpdateRoleOnboardingRequestSchema.parse({
+          preferences: { huge: 'a'.repeat(4200) },
+        }),
+      ).toThrow(/4096/);
+
+      const tooManyKeys: Record<string, number> = {};
+      for (let i = 0; i < 33; i += 1) tooManyKeys[`k${i}`] = i;
+      expect(() =>
+        UpdateRoleOnboardingRequestSchema.parse({ preferences: tooManyKeys }),
+      ).toThrow(/32/);
+
+      const protoPref = JSON.parse('{"preferences":{"__proto__":{"admin":true}}}');
+      expect(() => UpdateRoleOnboardingRequestSchema.parse(protoPref)).toThrow(/prototype/);
+      expect(() =>
+        UpdateRoleOnboardingRequestSchema.parse({
+          preferences: { nested: { prototype: {} } },
+        }),
+      ).toThrow(/prototype/);
+    });
+
+    it('strictly isolates TechRoleSignalsSchema from wholesale cost, margin, labor/tax rate, or integration secret keys', () => {
+      const validTech = TechRoleSignalsSchema.parse({
+        role_code: 'TECH',
+        bay_count: 4,
+        assigned_ro_count: 3,
+        active_timer_running: true,
+        dvi_count: 2,
+        fsm_documents_count: 1,
+      });
+      expect(validTech.role_code).toBe('TECH');
+
+      for (const forbiddenKey of [
+        'unit_cost_cents',
+        'avg_cost_cents',
+        'min_gp_floor_bps',
+        'labor_rate_cents',
+        'hourly_base_rate_cents',
+        'tax_rate_ppm',
+        'qbo_connected',
+      ]) {
+        expect(() =>
+          TechRoleSignalsSchema.parse({
+            ...validTech,
+            [forbiddenKey]: 100,
+          }),
+        ).toThrow();
+      }
+
+      const fullState = RoleOnboardingStateResponseSchema.parse({
+        shop_id: SHOP_ID,
+        user_id: SHOP_ID,
+        role_code: 'TECH',
+        current_step: 'tech_bay_queue',
+        completed_steps: [],
+        skipped_steps: [],
+        dismissed_at: null,
+        completed_at: null,
+        is_complete: false,
+        is_dismissed: false,
+        progress_done: 1,
+        progress_total: 5,
+        progress_pct: 20,
+        preferences: {},
+        steps: [
+          {
+            step_id: 'tech_bay_queue',
+            title: 'Bay Queue',
+            description: 'Open assigned work',
+            estimated_seconds: 30,
+            required: true,
+            status: 'IN_PROGRESS',
+            auto_detected: false,
+            auto_signals: [],
+            manually_completed: false,
+            skipped: false,
+          },
+        ],
+        signals: validTech,
+        updated_at: null,
+      });
+      expect(fullState.signals.role_code).toBe('TECH');
+    });
+
+    it('rejects PII or extra fields on DriverOnboardingLocalStateSchema.strict()', () => {
+      expect(DRIVER_ONBOARDING_STORAGE_KEY).toBe('om.driver.onboarding.v1');
+      const okDriver = DriverOnboardingLocalStateSchema.parse({
+        version: 1,
+        current_step: 'find_shop',
+        completed_steps: [],
+        skipped_steps: [],
+        dismissed_at: null,
+        completed_at: null,
+        preferences: { preferred_city_or_zip: '94107', preferred_amenities: ['LOANER_CARS'] },
+        updated_at: null,
+      });
+      expect(okDriver.version).toBe(1);
+
+      expect(() =>
+        DriverOnboardingLocalStateSchema.parse({
+          ...okDriver,
+          email: 'driver@example.com',
+        }),
+      ).toThrow();
+      expect(() =>
+        DriverOnboardingLocalStateSchema.parse({
+          ...okDriver,
+          preferences: { ...okDriver.preferences, phone: '555-0100' },
+        }),
+      ).toThrow();
     });
   });
 });

@@ -2,18 +2,18 @@
 
 An all-in-one, self-hostable and cloud-ready open-source **Shop Management System (SMS)**, **Bay Digital Vehicle Inspection (DVI) PWA**, **Customer Approval & Payment Portal**, and **Parts Procurement & Core-Return Ledger** for independent automotive repair shops.
 
-> **Release V1.16 (`v0.16.0`) — 7-Step Guided Shop Onboarding Wizard (`/counter/onboarding`)** — Adds a Boomer-proof **7-Step Guided Shop Onboarding Wizard** (`shop_profile`, `rates_and_jobs`, `team_and_schedule`, `accounting_and_payments`, `parts_and_repair_data`, `data_migration`, `launch_ready`) backed by PostgreSQL `shop_onboarding_state` (`0016`), **Idempotent 1-Click Starter Packs** (5-tier `COMPOUND_GRADUATED` industry parts markup curve with 40.00% GP floor + 6 essential canned jobs scaled to the shop's hourly labor rate), **OAuth `return_to` Resumption** (`state_hash` returning straight to `/counter/onboarding?step=accounting_and_payments`), and a **Dismissible `/counter` Onboarding Progress Banner** — building on V1.15 1-Click QBO OAuth, V1.14 ALLDATA Repair Info Engine, V1.13 R.O. Writer Parity, V1.12 Automotive Data Hub, and V1.11 Android APK.
+> **Release V1.17 (`v0.17.0`) — Universal Role-Based & Device Onboarding System (`Z62`)** — Tailors first-run quick-start checklists to every user role and device: **Role-Aware Counter Wizards** (`SERVICE_ADVISOR`, `PARTS_MANAGER`, `BOOKKEEPER` on `/counter/onboarding` backed by PG17 `0017_user_role_onboarding.sql`), **Glove-Friendly Bay Technician Quick-Start** (`/bay/onboarding` with zero wholesale cost, GP%, or secret leakage), **Zero-Login Driver Companion Quick-Start** (`/drivers/onboarding` persisted locally via `om.driver.onboarding.v1`), and **Native Android 3-Step First-Launch Device Setup Wizard** (`v1.17.0` / `versionCode 11700`, `DeviceSetupState.kt` for Server URL, Camera/Media, and Shop Staff vs. Driver mode) — building on V1.16 7-Step Shop Onboarding, V1.15 1-Click QBO OAuth, V1.14 ALLDATA Repair Info Engine, V1.13 R.O. Writer Parity, and V1.12 Automotive Data Hub.
 
 ---
 
 ## Clean First-Run Setup vs. Demo Seed
 
 - **Production Clean Install (`/setup`):** Run `bash scripts/setup-mac.sh --clean` (macOS) or `powershell -ExecutionPolicy Bypass -File scripts\install-windows-app.ps1 -CleanInstall` (Windows) — or boot an empty Docker database — to skip demo seeding and launch the **First-Run Shop Setup Wizard** (`/setup`), creating your organization, shop, rates/tax, bays, and Owner account in 60 seconds (`ENABLE_DEMO_LOGIN=false`).
-- **Interactive Demo Mode (`Genuine Motors`, Novato, CA):** Running `pnpm setup:mac` or `scripts\install-windows-app.ps1` without the clean flag seeds a realistic multi-role shop (**Genuine Motors**, `68 Hamilton Dr, Suite H, Novato, CA 94949` · CA BAR `ARD-00294812`) alongside an isolated second tenant (**Hudson Valley Motors**, `NY_82`) to verify `FORCE ROW LEVEL SECURITY` isolation:
+- **Interactive Demo Mode (`Shop A` CA BAR Demo):** Running `pnpm setup:mac` or `scripts\install-windows-app.ps1` without the clean flag seeds a realistic multi-role CA BAR shop (`Shop A`, `ARD-00294812`) alongside an isolated second tenant (**Hudson Valley Motors**, `NY_82`) to verify `FORCE ROW LEVEL SECURITY` isolation:
   - **100+ Realistic Repair Orders & Color-Coded Dispatch** spanning `INTAKE` -> `CLOSED` lanes with Shop Floor Summary Strip, `PARTS LATE` SLA alerts, drag-and-drop Kanban, 4-step guided RO builder, Objective Vehicle Quick-Specs (`0W-20`, torque, PSI, coolant, BCI battery), and Job-Bidding Intelligence.
-  - **Local Parts Marketplace & Supplier Accountability** with 4 Novato / North Bay supplier branches, OEM-to-aftermarket interchange cross-referencing, idempotent Marketplace PO ordering, hotshot ETA tracking, and PO-verified supplier reviews.
+  - **Local Parts Marketplace & Supplier Accountability** with 4 North Bay supplier branches, OEM-to-aftermarket interchange cross-referencing, idempotent Marketplace PO ordering, hotshot ETA tracking, and PO-verified supplier reviews.
   - **27-Point Safety & Electrical DVI + OBD-II DTCs** with tire/brake/battery matrix, scan-report DTC parser (`P0420`, `P0171`), offline IndexedDB media outbox, and live technician timeclock.
-  - **Multi-Shop Owner Rollup, Fleet AR Statements & Portal** (`/counter/reports` org rollup + tax CSV + advisor leaderboard, `/counter/customers/[id]/statement` Net-30 aging + FIFO batch payments, `/approve/:token` Customer Portal with RO-verified reviews, `/book/genuine-motors` public booking, and `/drivers` Customer Companion App).
+  - **Multi-Shop Owner Rollup, Fleet AR Statements & Portal** (`/counter/reports` org rollup + tax CSV + advisor leaderboard, `/counter/customers/[id]/statement` Net-30 aging + FIFO batch payments, `/approve/:token` Customer Portal with RO-verified reviews, `/book/<shop-slug>` public booking, and `/drivers` Customer Companion App).
 
 **Demo Credentials (when `ENABLE_DEMO_LOGIN=true`):**
 - **Owner (Multi-Shop):** `owner@multishop.local` / `demo1234`
@@ -125,6 +125,28 @@ An all-in-one, self-hostable and cloud-ready open-source **Shop Management Syste
 | Narrow Foldable Mobile Stepper (`344px`) | Counter Dispatch with Onboarding Progress Banner |
 | --- | --- |
 | ![Onboarding Mobile Stepper](docs/screenshots/Z61-ONBOARDING-MOBILE-STEPPER.png) | ![Counter Dispatch with Onboarding Banner](docs/screenshots/full-counter-banner-daylight.png) |
+
+### Universal Role-Based & Device Onboarding System (`Z62`)
+
+| Service Advisor 5-Step Wizard (`/counter/onboarding`) | Bookkeeper 5-Step Wizard (`/counter/onboarding`) |
+| --- | --- |
+| ![Service Advisor Role Wizard](docs/screenshots/Z62-ROLE-WIZARD-ADVISOR.png) | ![Bookkeeper Role Wizard](docs/screenshots/Z62-BOOKKEEPER-WIZARD.png) |
+
+| Bay Technician Quick-Start (`/bay/onboarding`) | Public Driver Quick-Start (`/drivers/onboarding`) |
+| --- | --- |
+| ![Bay Tech Onboarding](docs/screenshots/Z62-BAY-TECH-ONBOARDING.png) | ![Driver Onboarding](docs/screenshots/Z62-DRIVER-ONBOARDING.png) |
+
+| Mobile Role Stepper Drawer (`344px`) | Advisor Counter Onboarding Full View (`Daylight`) |
+| --- | --- |
+| ![Mobile Role Onboarding Stepper](docs/screenshots/Z62-MOBILE-ROLE-ONBOARDING.png) | ![Advisor Onboarding Daylight](docs/screenshots/full-advisor-onboarding-daylight.png) |
+
+| Bay Technician Onboarding (`Daylight`) | Bay Technician Onboarding (`Under-Lift Dark`) |
+| --- | --- |
+| ![Bay Onboarding Daylight](docs/screenshots/full-bay-onboarding-daylight.png) | ![Bay Onboarding Underlift](docs/screenshots/full-bay-onboarding-underlift.png) |
+
+| Public Driver Onboarding Full View (`Daylight`) |
+| --- |
+| ![Driver Onboarding Daylight](docs/screenshots/full-driver-onboarding-daylight.png) |
 
 ---
 

@@ -506,4 +506,87 @@ describe('Stage 2A EXPLAIN ANALYZE Composite Index & Latency Proofs (< 15 ms)', 
     }
     expect(failures).toEqual([]);
   });
+
+  it('executes V1.17 user_role_onboarding composite PK and idx_user_role_onboarding_incomplete index queries in < 15 ms without Seq Scan', async () => {
+    const { shopAId, advisorAId, techAId } = pg.seed;
+
+    await withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+      await client.query(
+        `INSERT INTO user_role_onboarding (
+           shop_id, user_id, role_code, current_step, completed_steps_jsonb
+         ) VALUES ($1, $2, 'SERVICE_ADVISOR', 'advisor_intake_vin', '["advisor_desk_setup"]'::jsonb)
+         ON CONFLICT (shop_id, user_id, role_code) DO UPDATE SET current_step = EXCLUDED.current_step`,
+        [shopAId, advisorAId],
+      );
+    });
+
+    await withTenantTx(pg.appPool, shopAId, techAId, async (client) => {
+      await client.query(
+        `INSERT INTO user_role_onboarding (
+           shop_id, user_id, role_code, current_step, completed_at
+         ) VALUES ($1, $2, 'TECH', 'tech_ready', now())
+         ON CONFLICT (shop_id, user_id, role_code) DO UPDATE SET completed_at = EXCLUDED.completed_at`,
+        [shopAId, techAId],
+      );
+    });
+
+    await pg.adminPool.query('ANALYZE user_role_onboarding');
+
+    const plans = await withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+      await client.query('SET LOCAL enable_seqscan = off');
+
+      const pkPlan = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT shop_id, user_id, role_code, current_step, completed_steps_jsonb, preferences_jsonb
+           FROM user_role_onboarding
+           WHERE shop_id = $1 AND user_id = $2 AND role_code = 'SERVICE_ADVISOR'`,
+          [shopAId, advisorAId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      const incompletePlan = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT shop_id, user_id, role_code, current_step, updated_at
+           FROM user_role_onboarding
+           WHERE shop_id = $1
+             AND user_id = $2
+             AND completed_at IS NULL
+             AND dismissed_at IS NULL
+           ORDER BY updated_at DESC
+           LIMIT 10`,
+          [shopAId, advisorAId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      return { pkPlan, incompletePlan };
+    });
+
+    const failures: string[] = [];
+    for (const [label, qPlan, expectedIdx] of [
+      ['user_role_onboarding PK lookup', plans.pkPlan, 'user_role_onboarding_pkey'],
+      ['user_role_onboarding incomplete scan', plans.incompletePlan, 'idx_user_role_onboarding_incomplete'],
+    ] as const) {
+      const nodes = collectPlanNodes(qPlan.Plan);
+      const seqScans = nodes.filter(
+        (n) => n['Node Type'] === 'Seq Scan' && n['Relation Name'] === 'user_role_onboarding',
+      );
+      const idxScans = nodes.filter(
+        (n) =>
+          (n['Node Type'] === 'Index Scan' ||
+            n['Node Type'] === 'Index Only Scan' ||
+            n['Node Type'] === 'Bitmap Index Scan') &&
+          n['Index Name'] === expectedIdx,
+      );
+      if (seqScans.length > 0 || idxScans.length === 0) {
+        failures.push(`${label} (expected ${expectedIdx}): ${JSON.stringify(qPlan.Plan)}`);
+      }
+      expect(qPlan['Execution Time']).toBeLessThan(15);
+      console.info(
+        `[EXPLAIN ANALYZE] ${label}: ${qPlan['Execution Time'].toFixed(3)} ms via ${idxScans[0]?.['Index Name'] ?? seqScans[0]?.['Node Type']}`,
+      );
+    }
+    expect(failures).toEqual([]);
+  });
 });

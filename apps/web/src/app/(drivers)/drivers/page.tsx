@@ -33,6 +33,7 @@ import {
   type PublicShopDirectoryItemDTO,
   type ShopAmenity,
 } from '@/lib/api-client';
+import { DriverOnboardingBanner } from '@/components/drivers/DriverOnboardingBanner';
 
 const FEATURED_AMENITIES: readonly ShopAmenity[] = [
   'WIFI',
@@ -129,6 +130,7 @@ export default function DriversDirectoryPage() {
         data-testid="z43-driver-directory"
         className="flex flex-col gap-5 min-w-0"
       >
+        <DriverOnboardingBanner />
         {/* Hero Card + Virtual Diagnosis Entry */}
         <Card
           density="portal"
@@ -159,6 +161,14 @@ export default function DriversDirectoryPage() {
               <Stethoscope className="h-4 w-4 shrink-0" aria-hidden="true" />
               <span>Virtual Pre-Diagnosis &amp; Ballpark</span>
               <ArrowRight className="h-4 w-4 shrink-0" aria-hidden="true" />
+            </Link>
+            <Link
+              href="/drivers/onboarding"
+              data-testid="driver-onboarding-launcher"
+              className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface-alt)] text-[var(--text-primary)] px-4 min-h-[44px] text-xs font-semibold hover:bg-[var(--bg-canvas)] whitespace-nowrap"
+            >
+              <Compass className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>Quick Guide (4 Steps)</span>
             </Link>
           </div>
         </Card>

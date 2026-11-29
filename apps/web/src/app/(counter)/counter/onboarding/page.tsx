@@ -59,6 +59,7 @@ import {
 } from '@/lib/api-client';
 import { useCounterShell } from '@/components/counter/CounterShell';
 import { QboSettingsCard } from '@/components/counter/QboSettingsCard';
+import { RoleOnboardingWizard } from '@/components/counter/RoleOnboardingWizard';
 import { copyToClipboard } from '@/lib/platform';
 
 const STEP_IDS = [
@@ -128,6 +129,32 @@ function stepStatusDisplay(status: OnboardingStepStatus): {
 }
 
 export default function CounterOnboardingWizardPage() {
+  const { session, authChecked } = useCounterShell();
+  const roleCode = session?.activeShop.role_code ?? '';
+
+  if (!authChecked) {
+    return (
+      <div
+        data-testid="z61-onboarding-wizard"
+        className="flex flex-col gap-4 min-w-0"
+      >
+        <div className="h-44 rounded-lg bg-[var(--bg-surface-alt)] animate-pulse" />
+      </div>
+    );
+  }
+
+  if (
+    roleCode === 'SERVICE_ADVISOR' ||
+    roleCode === 'PARTS_MANAGER' ||
+    roleCode === 'BOOKKEEPER'
+  ) {
+    return <RoleOnboardingWizard />;
+  }
+
+  return <OwnerManagerOnboardingWizard />;
+}
+
+function OwnerManagerOnboardingWizard() {
   const router = useRouter();
   const { session } = useCounterShell();
   const headingRef = useRef<HTMLHeadingElement | null>(null);
@@ -213,7 +240,14 @@ export default function CounterOnboardingWizardPage() {
     session.activeShop.role_code === 'OWNER' ||
     session.activeShop.role_code === 'MANAGER';
 
+  const roleCode = session?.activeShop.role_code ?? '';
+  const isTechRole = roleCode === 'TECH';
+
   const loadWizardData = useCallback(async (preserveStep = false) => {
+    if (isTechRole) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setErrorMsg(null);
     try {
@@ -333,7 +367,7 @@ export default function CounterOnboardingWizardPage() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [isTechRole]);
 
   useEffect(() => {
     void loadWizardData(false);
@@ -726,13 +760,25 @@ export default function CounterOnboardingWizardPage() {
         <div
           data-testid="onboarding-rbac-readonly"
           role="status"
-          className="rounded-lg border-2 border-[var(--monitor-solid)] bg-[var(--monitor-bg)] text-[var(--monitor-fg)] p-3 text-xs flex items-start gap-2"
+          className="rounded-lg border-2 border-[var(--monitor-solid)] bg-[var(--monitor-bg)] text-[var(--monitor-fg)] p-3 text-xs flex flex-wrap items-center justify-between gap-2"
         >
-          <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
-          <span>
-            Read-only preview: Only a Shop <strong>Owner</strong> or{' '}
-            <strong>Manager</strong> can modify onboarding configuration or install starter packs.
-          </span>
+          <div className="flex items-start gap-2 min-w-0">
+            <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
+            <span>
+              Read-only preview: Only a Shop <strong>Owner</strong> or{' '}
+              <strong>Manager</strong> can modify shop-wide onboarding configuration or install starter packs.
+            </span>
+          </div>
+          {isTechRole && (
+            <Link
+              href="/bay/onboarding"
+              data-testid="onboarding-go-bay-onboarding"
+              className="min-h-[36px] px-3 rounded-lg bg-[var(--accent-solid)] text-[var(--accent-solid-fg)] font-bold inline-flex items-center gap-1.5 hover:opacity-95 shrink-0"
+            >
+              <span>Open Technician Bay Setup Wizard</span>
+              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+            </Link>
+          )}
         </div>
       )}
 

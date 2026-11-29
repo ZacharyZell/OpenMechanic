@@ -996,6 +996,59 @@ All Part XXVII Gate 1 guardrails and V1.15 Gate 2 security, concurrency, schema,
 ### 3. Final Release Clearance
 All Part XXIX Gate 1 guardrails and V1.16 Gate 2 security, idempotency, schema, test, documentation, and visual checks are satisfied. **OpenMechanic V1.16 (`v0.16.0`) is cleared for release.**
 
+---
+
+## Part XXXI: V1.17 (`v0.17.0`) Universal Role-Based & Multi-Device Onboarding — Gate 1 (Pre-Build) Audit
+
+**Audit Date:** 2026-11-29  
+**Reviewed Documents:** `docs/research/14-universal-role-and-device-onboarding.md` (269 lines), `docs/plan/11-v117-universal-onboarding-plan.md` (771 lines)  
+**Verdict:** **`[V1.17 GATE 1: APPROVED]`**
+
+### 1. Gate 1 Rubric Verification Summary
+- **`0017_user_role_onboarding.sql` RLS, GUC & Seed Invariants:**
+  - Composite PK `(shop_id, user_id, role_code)` with partial index `idx_user_role_onboarding_incomplete` (`WHERE completed_at IS NULL AND dismissed_at IS NULL`), `ENABLE + FORCE ROW LEVEL SECURITY` for `om_app`, `REVOKE ALL` from `PUBLIC` and `om_portal`, and UUID-regex `CASE` guard on `app.current_user_id` so non-UUID actors (`'portal_guest'` inside `withTenantTx`) fail closed (`0` rows / `42501`) without `22P02` cast errors. `seedTwoShops()` stays 100% untouched.
+- **Role Secret, Margin & Cost Isolation:**
+  - `TechRoleSignalsSchema` (`.strict()`) and `loadTechSignals` strictly omit all wholesale `unit_cost_cents`, `avg_cost_cents`, `parts_matrices`, `min_gp_floor_bps`, `labor_rate_cents`, `tax_rate_ppm`, staff pay rates, and integration secrets/statuses; `/bay/onboarding` & `BayOnboardingBanner` exclusively call `/v1/onboarding/me` (never `/v1/shop/settings`, `/v1/shop/integrations`, or `/v1/onboarding/state`); `TECH`, `SERVICE_ADVISOR`, `PARTS_MANAGER`, and `BOOKKEEPER` remain `403` on `/v1/onboarding/starter-packs` and shop-level onboarding mutations.
+- **Public Driver `localStorage` & Non-Regression Safety:**
+  - `/drivers/onboarding` and `DriverOnboardingBanner` (`om.driver.onboarding.v1`, `DriverOnboardingLocalStateSchema.strict()`) run zero-PII and zero-wholesale entirely in `try/catch` client storage; `/counter/onboarding` for `TECH` preserves `onboarding-rbac-readonly` + disabled `onboarding-next-btn` (`stage18-v116.spec.ts` L645–649) while linking cleanly to `/bay/onboarding`.
+- **Native Android 3-Step Setup Wizard & Visual Matrix:**
+  - `DeviceSetupState.kt` (`SHOP_STAFF_BAY` -> `/?mode=staff`, `DRIVER_COMPANION` -> `/drivers`) enforces `ServerUrlValidator.normalizeServerUrl` before `/api/v1/health` probing and `WebView` navigation (`allowFileAccess = false`, `MIXED_CONTENT_NEVER_ALLOW`), includes `CAMERA` permission + skip hatch + header gear re-open, and pairs with `DeviceSetupStateTest.kt` + Stage 3 `Z62` 1:1 cropped & full Light/Dark captures (`1440px`/`720px`/`344px`, `DEBRAND_CLEAN`).
+
+### 2. Non-Negotiable V1.17 Stage 2 Engineering Guardrails
+1. **Post-Merge Re-Validation of `preferences` (`role-onboarding.ts`):** When shallow-merging `body.preferences` into existing `preferences_jsonb` in `PATCH /v1/onboarding/me`, omit prototype keys explicitly and re-run `RoleOnboardingPreferencesSchema.parse(merged)` on the combined object so incremental `PATCH` calls can never exceed `32` keys or `4096` bytes.
+2. **Strict `TECH` Boundary Enforcement in `apps/api` & `apps/web`:** `apps/api/tests/v117.test.ts` and `tests/e2e/stage19-v117.spec.ts` MUST assert zero cost/margin/rate/integration-status keys in `TECH` `/v1/onboarding/me` payloads, zero `/bay` calls to `/v1/shop/settings` / `/v1/shop/integrations` / `/v1/onboarding/state`, and `403` on `POST /v1/onboarding/starter-packs` across non-Owner/Manager roles.
+3. **Same-Shop Multi-User RLS & Visual Hygiene:** `tests/rls/rls-penetration.test.ts` MUST verify `user_role_onboarding` isolation across same-shop users (`techA` vs `advisorA`), cross-shop (`shopB`), `om_portal` (`42501`), and `'portal_guest'` non-UUID fail-closed behavior; Stage 3 MUST capture all `5` `Z62-*` 1:1 cropped close-ups + full Daylight/Under-Lift/`344px` captures with `0px` overflow, `0` `axe-core` contrast violations, `DEBRAND_CLEAN`, and green `./gradlew testDebugUnitTest assembleDebug`.
+
+---
+
+## Part XXXII: V1.17 (`v0.17.0`) Universal Role-Based & Multi-Device Onboarding — Gate 2 Ship Audit
+
+**Audit Date:** 2026-11-29  
+**Reviewed Artifacts:** Migration `0017_user_role_onboarding.sql`, `packages/contracts/src/v117.ts`, `apps/api/src/routes/role-onboarding.ts`, `apps/web/src/components/{counter/OnboardingBanner,counter/RoleOnboardingWizard,bay/BayOnboardingBanner,bay/BayWorkbench,drivers/DriverOnboardingBanner,ui/DriverAppShell}.tsx`, `apps/web/src/app/{(counter)/counter/onboarding,(bay)/bay/onboarding,(drivers)/drivers/onboarding}/page.tsx`, `apps/android/app/src/main/java/com/openmechanic/app/{DeviceSetupState,MainActivity}.kt`, `README.md`, `docs/CROSS-PLATFORM.md`, all 9 `docs/screenshots/` V1.17 PNGs, and post-edit verification runs  
+**Verdict:** **`[V1.17 SHIP: APPROVED]`**
+
+### 1. Gate 2 Guardrail & Security Verification
+- **`0017_user_role_onboarding.sql` RLS, GUC & Seed Isolation:** `public.user_role_onboarding` enforces `PRIMARY KEY (shop_id, user_id, role_code)`, partial index `idx_user_role_onboarding_incomplete`, `ENABLE + FORCE ROW LEVEL SECURITY` scoped to both `app.current_shop_id` and UUID-regex `CASE`-guarded `app.current_user_id` (`22P02`-safe for `'portal_guest'`), and `REVOKE ALL` from `PUBLIC` and `om_portal`. `git diff v0.16.0 -- packages/db/src/seed.ts` confirms zero changes to `seedTwoShops()`.
+- **Role Cost, Rate & Secret Isolation (`v117.ts`, `role-onboarding.ts`):** `TechRoleSignalsSchema` (`.strict()`) and `loadTechSignals` query only `shops.bay_labels_jsonb`, `repair_orders` count, `tech_time_entries` active boolean, `inspections` count, and `shop_fsm_documents` count — zero wholesale costs, parts matrices, margins, labor/tax rates, payroll rates, or BYO secrets. `PATCH /v1/onboarding/me` explicitly re-runs `RoleOnboardingPreferencesSchema.safeParse(mergedRaw)` post-merge (`<= 4096` bytes, `<= 32` keys, recursive `__proto__`/`constructor`/`prototype` rejection) and writes `audit_logs`.
+- **Native Android Wizard (`DeviceSetupState.kt`, `MainActivity.kt`):** Pure-Kotlin `DeviceSetupState` validates all origins via `ServerUrlValidator.normalizeServerUrl`, routes `SHOP_STAFF_BAY` -> `/?mode=staff` and `DRIVER_COMPANION` -> `/drivers`, builds `/api/v1/health` URLs safely, and passes `./gradlew testDebugUnitTest`.
+
+### 2. Independent Post-Edit Verification Results
+- `pnpm typecheck`: `9/9` packages passed (`exit 0`).
+- `@openmechanic/contracts`: `1/1` file, `34/34` passed.
+- `@openmechanic/adapters`: `1/1` file, `16/16` passed.
+- `@openmechanic/finance`: `2/2` files, `26/26` passed.
+- `@openmechanic/db`: `1/1` file, `7/7` passed (`seedTwoShops()` untouched).
+- `@openmechanic/worker`: `1/1` file, `14/14` passed.
+- `@openmechanic/api`: `17/17` files, `66/66` passed (incl. `v117.test.ts`).
+- `@openmechanic/rls-tests`: `4/4` files, `25/25` passed on live PG17 (`EXPLAIN ANALYZE < 15 ms`, zero `Seq Scan`: `user_role_onboarding_pkey` `0.010 ms`, `idx_user_role_onboarding_incomplete` `0.009 ms`; same-shop cross-user `techA`/`advisorA`, cross-shop, `om_portal` `42501`, and `'portal_guest'` fail-closed proven).
+- `./gradlew testDebugUnitTest`: `BUILD SUCCESSFUL` (`exit 0`).
+- Cross-verification (`#342`, `#344`): `pnpm build` (`9/9`, Next.js `28/28` pages), `pnpm --filter @openmechanic/e2e test:e2e` (`18/18` specs, `54/54` tests in `417.49s`, incl. `stage19-v117` `3/3` after `#339` `settings/page.tsx` race fix, `stage18-v116` `2/2`, `stage15-v113` `3/3`, `stage13-v111` `2/2`, `stage11-v19` `3/3`, `stage10-v18` `4/4`, `stage7-v15` `4/4`), `49/49` embedded `README.md` PNGs verified on disk (`missing: []`), `docs/CROSS-PLATFORM.md` Section 17 (`v0.17.0`), `DEBRAND_CLEAN`, and `NO_SECRET_LITERALS`.
+- **1:1 Visual Screenshot Inspection (all 9 V1.17 PNGs in `docs/screenshots/`):**
+  - Inspected `Z62-ROLE-WIZARD-ADVISOR.png`, `Z62-BOOKKEEPER-WIZARD.png`, `Z62-BAY-TECH-ONBOARDING.png`, `Z62-DRIVER-ONBOARDING.png`, `Z62-MOBILE-ROLE-ONBOARDING.png`, `full-advisor-onboarding-daylight.png`, `full-bay-onboarding-daylight.png`, `full-bay-onboarding-underlift.png`, and `full-driver-onboarding-daylight.png` 1:1 — clean role-specific checklists (`SERVICE_ADVISOR`, `BOOKKEEPER`, `TECH`, public `Driver`), zero cost/margin/secret leakage in `TECH` & `Driver` captures, crisp `344px` `All Steps` drawer, and strong Daylight & Under-Lift contrast with zero clipping or overlap.
+
+### 3. Final Release Clearance
+All Part XXXI Gate 1 guardrails and V1.17 Gate 2 security, cost-isolation, RLS, test, Android, documentation, and visual checks are satisfied. **OpenMechanic V1.17 (`v0.17.0`) is cleared for release.**
+
 
 
 

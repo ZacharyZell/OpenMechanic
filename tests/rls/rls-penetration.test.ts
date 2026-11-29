@@ -322,6 +322,7 @@ describe('Stage 2A Cross-Tenant RLS Penetration & Least-Privilege Role Enforceme
       'qbo_oauth_states',
       'qbo_sync_settings',
       'shop_onboarding_state',
+      'user_role_onboarding',
     ]) {
       await expect(pg.portalPool.query(`SELECT count(*) FROM ${tbl}`)).rejects.toMatchObject({
         code: '42501',
@@ -588,6 +589,120 @@ describe('Stage 2A Cross-Tenant RLS Penetration & Least-Privilege Role Enforceme
       withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
         await client.query('UPDATE shop_onboarding_state SET shop_id = $1 WHERE shop_id = $2', [shopBId, shopAId]);
       }),
+    ).rejects.toMatchObject({ code: '42501' });
+  });
+
+  it('enforces V1.17 0017 per-user + per-role isolation, same-shop cross-user 42501 guards, om_portal 42501, and non-UUID portal_guest fail-closed RLS on user_role_onboarding', async () => {
+    const { shopAId, shopBId, advisorAId, techAId, advisorBId } = pg.seed;
+
+    // Seed Shop A rows for advisorA and techA under their own actor contexts
+    await withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+      await client.query(
+        `INSERT INTO user_role_onboarding (
+           shop_id, user_id, role_code, current_step, completed_steps_jsonb, preferences_jsonb
+         ) VALUES ($1, $2, 'SERVICE_ADVISOR', 'advisor_intake_vin', '["advisor_desk_setup"]'::jsonb, '{"ui_mode":"pro"}'::jsonb)
+         ON CONFLICT (shop_id, user_id, role_code) DO UPDATE SET current_step = EXCLUDED.current_step`,
+        [shopAId, advisorAId],
+      );
+    });
+
+    await withTenantTx(pg.appPool, shopAId, techAId, async (client) => {
+      await client.query(
+        `INSERT INTO user_role_onboarding (
+           shop_id, user_id, role_code, current_step, completed_steps_jsonb, preferences_jsonb
+         ) VALUES ($1, $2, 'TECH', 'tech_dvi_offline', '["tech_bay_queue"]'::jsonb, '{"camera_tested":true}'::jsonb)
+         ON CONFLICT (shop_id, user_id, role_code) DO UPDATE SET current_step = EXCLUDED.current_step`,
+        [shopAId, techAId],
+      );
+    });
+
+    // 1. Same-shop cross-user isolation: techA sees only techA's row (0 rows for advisorA)
+    await withTenantTx(pg.appPool, shopAId, techAId, async (client) => {
+      const advisorRows = await client.query(
+        'SELECT user_id, role_code FROM user_role_onboarding WHERE shop_id = $1 AND user_id = $2',
+        [shopAId, advisorAId],
+      );
+      expect(advisorRows.rows).toHaveLength(0);
+
+      const allVisible = await client.query<{ user_id: string; role_code: string }>(
+        'SELECT user_id, role_code FROM user_role_onboarding',
+      );
+      expect(allVisible.rows).toEqual([{ user_id: techAId, role_code: 'TECH' }]);
+
+      const crossUserUpdate = await client.query(
+        `UPDATE user_role_onboarding SET current_step = 'advisor_ready' WHERE shop_id = $1 AND user_id = $2`,
+        [shopAId, advisorAId],
+      );
+      expect(crossUserUpdate.rowCount).toBe(0);
+    });
+
+    // Cross-user INSERT and WITH CHECK UPDATE targeting advisorA inside techA tx fail with 42501
+    await expect(
+      withTenantTx(pg.appPool, shopAId, techAId, async (client) => {
+        await client.query(
+          `INSERT INTO user_role_onboarding (shop_id, user_id, role_code, current_step)
+           VALUES ($1, $2, 'SERVICE_ADVISOR', 'advisor_desk_setup')`,
+          [shopAId, advisorAId],
+        );
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    await expect(
+      withTenantTx(pg.appPool, shopAId, techAId, async (client) => {
+        await client.query(
+          `UPDATE user_role_onboarding SET user_id = $1 WHERE shop_id = $2 AND user_id = $3`,
+          [advisorAId, shopAId, techAId],
+        );
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    // 2. Cross-shop isolation: Shop B sees 0 rows and gets 42501 on INSERT/UPDATE targeting Shop A
+    await withTenantTx(pg.appPool, shopBId, advisorBId, async (client) => {
+      const res = await client.query(
+        'SELECT user_id FROM user_role_onboarding WHERE shop_id = $1',
+        [shopAId],
+      );
+      expect(res.rows).toHaveLength(0);
+    });
+
+    await expect(
+      withTenantTx(pg.appPool, shopBId, advisorBId, async (client) => {
+        await client.query(
+          `INSERT INTO user_role_onboarding (shop_id, user_id, role_code, current_step)
+           VALUES ($1, $2, 'SERVICE_ADVISOR', 'advisor_desk_setup')`,
+          [shopAId, advisorAId],
+        );
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    await expect(
+      withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+        await client.query(
+          `UPDATE user_role_onboarding SET shop_id = $1 WHERE shop_id = $2 AND user_id = $3`,
+          [shopBId, shopAId, advisorAId],
+        );
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    // 3. Non-UUID actorId ('portal_guest') fails closed safely without raising 22P02
+    const guestSelect = await withTenantTx(pg.appPool, shopAId, 'portal_guest', async (client) => {
+      return client.query('SELECT user_id FROM user_role_onboarding');
+    });
+    expect(guestSelect.rows).toHaveLength(0);
+
+    await expect(
+      withTenantTx(pg.appPool, shopAId, 'portal_guest', async (client) => {
+        await client.query(
+          `INSERT INTO user_role_onboarding (shop_id, user_id, role_code, current_step)
+           VALUES ($1, $2, 'SERVICE_ADVISOR', 'advisor_desk_setup')`,
+          [shopAId, advisorAId],
+        );
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    // 4. om_portal has zero direct SELECT/INSERT privileges on user_role_onboarding (42501)
+    await expect(
+      pg.portalPool.query('SELECT count(*) FROM user_role_onboarding'),
     ).rejects.toMatchObject({ code: '42501' });
   });
 });

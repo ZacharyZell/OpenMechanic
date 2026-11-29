@@ -40,6 +40,7 @@ import {
   qboOauthStates,
   qboSyncSettings,
   shopOnboardingState,
+  userRoleOnboarding,
   US_VEHICLE_SERVICE_SPECS,
   US_MAINTENANCE_SCHEDULES,
   NHTSA_ODI_TSB_SAMPLES,
@@ -174,7 +175,8 @@ describe('Drizzle schema exports', () => {
     expect(getTableName(qboOauthStates)).toBe('qbo_oauth_states');
     expect(getTableName(qboSyncSettings)).toBe('qbo_sync_settings');
     expect(getTableName(shopOnboardingState)).toBe('shop_onboarding_state');
-    expect(Object.keys(schema).length).toBeGreaterThanOrEqual(53);
+    expect(getTableName(userRoleOnboarding)).toBe('user_role_onboarding');
+    expect(Object.keys(schema).length).toBeGreaterThanOrEqual(54);
   });
 
   it('exposes V1.14 built-in 5 safe SVGs, 12 generic SOPs, and 12 DTC trees (DEBRAND_CLEAN)', () => {

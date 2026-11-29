@@ -40,6 +40,7 @@ import {
   type BayQueueItem,
   type TechTimecardResponse,
 } from '@/lib/api-client';
+import { BayOnboardingBanner } from '@/components/bay/BayOnboardingBanner';
 
 function formatElapsed(startedAtIso: string, nowMs: number): string {
   const startMs = Date.parse(startedAtIso);
@@ -348,6 +349,7 @@ export function BayWorkbench() {
 
   return (
     <div className="flex flex-col gap-4 pb-8">
+      <BayOnboardingBanner />
       {/* Sticky Active Job Timer Bar & Summary (data-testid="z6-timecard") */}
       <section
         data-testid="z6-timecard"
@@ -500,6 +502,14 @@ export function BayWorkbench() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <Link
+            href="/bay/onboarding"
+            data-testid="bay-onboarding-launcher"
+            className="min-h-[48px] px-3.5 rounded-xl border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-alt)] text-sm font-bold text-[var(--text-primary)] inline-flex items-center gap-1.5"
+          >
+            <BookOpen className="h-4 w-4" aria-hidden="true" />
+            <span>Bay Guide</span>
+          </Link>
           <Button
             type="button"
             variant="secondary"

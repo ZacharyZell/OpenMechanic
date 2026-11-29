@@ -262,12 +262,21 @@ export function DriverAppShell({
               hands-on inspection and written estimate authorization.
             </span>
           </div>
-          <Link
-            href="/?mode=staff"
-            className="font-semibold text-[var(--accent-primary)] hover:underline whitespace-nowrap shrink-0"
-          >
-            Shop Staff Portal →
-          </Link>
+          <div className="flex flex-wrap items-center gap-3 shrink-0">
+            <Link
+              href="/drivers/onboarding"
+              data-testid="driver-footer-onboarding-launcher"
+              className="font-semibold text-[var(--text-primary)] hover:underline whitespace-nowrap"
+            >
+              Quick Guide
+            </Link>
+            <Link
+              href="/?mode=staff"
+              className="font-semibold text-[var(--accent-primary)] hover:underline whitespace-nowrap"
+            >
+              Shop Staff Portal →
+            </Link>
+          </div>
         </div>
       </footer>
 

@@ -265,3 +265,13 @@ In Docker deployments, **Caddy 2** automatically provisions LAN TLS (`tls intern
 - **Idempotent 1-Click Starter Packs:** Step 2 (`rates_and_jobs`) installs a 5-tier `COMPOUND_GRADUATED` industry parts markup curve (`40.00%` GP floor) and 6 essential canned jobs (`OIL-SYN`, `DIAG-CHK`, `BRK-FRT`, `TIRE-ROT`, `BATT-SVC`, `AC-SERV`) scaled to the shop's hourly labor rate—safe to re-run idempotently without duplicating matrices or jobs.
 - **OAuth `return_to` Wizard Resumption:** Starting QuickBooks OAuth from Step 4 (`accounting_and_payments`) preserves `return_to` inside the single-use SHA-256 `state_hash` record so Intuit redirects cleanly back to `/counter/onboarding?step=accounting_and_payments&qbo=connected`.
 - **Cross-Platform & Foldable Parity (`1440px`, `720px`, `344px`, Android APK):** Renders a master-detail step rail on desktop (`1440px`), responsive single-column forms on tablets (`720px`), and a compact `All Steps` drawer on narrow foldable covers (`344px`) and the native Android APK, paired with a dismissible `/counter` progress banner (`Continue Setup ->` / `Dismiss`).
+
+---
+
+## 17. Universal Role-Based & Device Onboarding System (`v0.17.0`)
+
+- **Role-Aware Staff Wizards (`0017_user_role_onboarding.sql`):** Stores per-user, per-shop checklist progress in `user_role_onboarding` (`ENABLE + FORCE ROW LEVEL SECURITY`, `om_app` policy, `REVOKE ALL FROM PUBLIC, om_portal`).
+  - **Counter Roles (`/counter/onboarding`):** Automatically renders a tailored 5-step quick-start for `SERVICE_ADVISOR`, `PARTS_MANAGER`, and `BOOKKEEPER` alongside the 7-step `OWNER` / `MANAGER` wizard.
+  - **Bay Technician (`/bay/onboarding`):** Glove-friendly 5-step onboarding covering Bay Queue job timers, lift-bay offline DVI, VIN barcode scanner, specs/FSM manuals, and parts readiness—strictly omitting wholesale part costs, GP%, and shop secrets.
+- **Zero-Login Driver Quick-Start (`/drivers/onboarding`):** Saves 4-step consumer preferences (`om.driver.onboarding.v1` in `localStorage`) completely client-side with zero account creation or PII/wholesale leakage, launching directly into `/drivers` or `/drivers/diagnose`.
+- **Desktop, Foldable (`344px`/`720px`) & Native Android First-Launch Wizard (`v1.17.0` / `11700`):** Responsive `All Steps` stepper drawer scales cleanly from `1440px` desktop monitors to `720px` unfolded tablets and `344px` narrow foldable cover screens; the native Android APK (`apps/android/`) adds `DeviceSetupState.kt` and a 3-step First-Launch Device Setup Wizard configuring Shop Server URL, Camera/Media readiness, and Shop Staff vs. Driver mode (`?mode=staff` / `?mode=driver`).

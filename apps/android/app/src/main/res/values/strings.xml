@@ -2,13 +2,50 @@
 <resources>
     <string name="app_name">OpenMechanic</string>
     <string name="header_reload_desc">Reload page</string>
-    <string name="header_settings_desc">Server settings</string>
-    <string name="settings_title">Server Settings</string>
+    <string name="header_settings_desc">Device setup and server settings</string>
+    <string name="header_setup_label">\u2699 Setup</string>
+    <string name="header_reload_label">Reload</string>
+
+    <string name="settings_title">Server &amp; Device Settings</string>
     <string name="settings_url_hint">https://shop.example.com or http://192.168.1.50:3000</string>
     <string name="settings_test_and_save">Test &amp; Save</string>
     <string name="settings_save_anyway">Save Anyway</string>
     <string name="settings_cancel">Cancel</string>
+    <string name="settings_open_wizard">Device Setup Wizard</string>
+
     <string name="error_title">Unable to Connect</string>
     <string name="error_retry">Retry</string>
-    <string name="error_open_settings">Server Settings</string>
+    <string name="error_open_settings">Device Setup Wizard</string>
+
+    <string name="setup_wizard_title">Device Setup Wizard</string>
+    <string name="setup_step_progress">Step %1$d of %2$d</string>
+    <string name="setup_cancel">Cancel</string>
+    <string name="setup_back">Back</string>
+    <string name="setup_continue">Continue</string>
+
+    <string name="setup_step1_title">How will this device be used?</string>
+    <string name="setup_step1_subtitle">Select the role for this phone or tablet. You can switch anytime from Setup.</string>
+    <string name="setup_mode_staff_title">Shop Staff / Bay Tablet</string>
+    <string name="setup_mode_staff_subtitle">Counter dispatch, Bay queue, DVI photos &amp; VIN barcode scans (/?mode=staff)</string>
+    <string name="setup_mode_driver_title">Driver Companion</string>
+    <string name="setup_mode_driver_subtitle">Find trusted local shops, virtual estimates &amp; online booking (/drivers)</string>
+
+    <string name="setup_step2_title">Connect to Shop Server</string>
+    <string name="setup_step2_subtitle">Enter your OpenMechanic server root URL (LAN IP or HTTPS domain), then verify the connection.</string>
+    <string name="setup_use_default_url">Use Default URL</string>
+    <string name="setup_test_connection">Test Connection &amp; Continue</string>
+    <string name="setup_continue_offline">Save URL &amp; Continue Anyway</string>
+    <string name="setup_url_invalid">Enter a valid http:// or https:// server root URL (no path, query, or credentials).</string>
+    <string name="setup_probe_checking">Checking %1$s/api/v1/health &#8230;</string>
+    <string name="setup_probe_ok">Connected to %1$s (/api/v1/health OK)</string>
+    <string name="setup_probe_failed">Could not reach /api/v1/health (%1$s). Check the URL or tap Save URL &amp; Continue Anyway.</string>
+
+    <string name="setup_step3_title">Enable Camera Access</string>
+    <string name="setup_step3_staff_desc">Camera access lets technicians scan vehicle VIN barcodes and capture Digital Vehicle Inspection (DVI) photos in the bay.</string>
+    <string name="setup_step3_driver_desc">Camera access lets drivers scan a VIN sticker for instant vehicle lookup and attach photos to shop estimate requests.</string>
+    <string name="setup_camera_granted">Camera Permission Granted</string>
+    <string name="setup_camera_not_granted">Camera Not Yet Granted (Optional)</string>
+    <string name="setup_grant_camera">Allow Camera</string>
+    <string name="setup_skip_and_launch">Skip for Now &amp; Launch</string>
+    <string name="setup_launch">Launch OpenMechanic</string>
 </resources>

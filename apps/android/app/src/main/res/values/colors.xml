@@ -3,9 +3,19 @@
     <color name="ic_launcher_background">#1D4ED8</color>
     <color name="om_primary">#1D4ED8</color>
     <color name="om_primary_dark">#1E40AF</color>
+    <color name="om_primary_soft">#EFF6FF</color>
     <color name="om_surface">#FFFFFF</color>
     <color name="om_surface_alt">#F8FAFC</color>
     <color name="om_text_primary">#0F172A</color>
     <color name="om_text_secondary">#475569</color>
     <color name="om_border">#CBD5E1</color>
+    <color name="om_pass_bg">#F0FDF4</color>
+    <color name="om_pass_fg">#166534</color>
+    <color name="om_pass_border">#86EFAC</color>
+    <color name="om_warn_bg">#FFFBEB</color>
+    <color name="om_warn_fg">#92400E</color>
+    <color name="om_warn_border">#FCD34D</color>
+    <color name="om_error_bg">#FEF2F2</color>
+    <color name="om_error_fg">#991B1B</color>
+    <color name="om_error_border">#FCA5A5</color>
 </resources>

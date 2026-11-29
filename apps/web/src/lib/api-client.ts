@@ -44,6 +44,18 @@ import type {
   OnboardingStepStatus,
   OnboardingStepSummary,
   UpdateOnboardingStateRequest,
+  BookkeeperStepId,
+  DriverOnboardingLocalState,
+  DriverOnboardingStepId,
+  OwnerManagerStepId,
+  PartsManagerStepId,
+  RoleOnboardingSignals,
+  RoleOnboardingStateResponse,
+  RoleOnboardingStepId,
+  RoleOnboardingStepSummary,
+  ServiceAdvisorStepId,
+  TechStepId,
+  UpdateRoleOnboardingRequest,
   RepairProcedureDto,
   RoCompletedStep,
   RoProcedureProgressDto,
@@ -294,6 +306,18 @@ export type {
   OnboardingStepStatus,
   OnboardingStepSummary,
   UpdateOnboardingStateRequest,
+  BookkeeperStepId,
+  DriverOnboardingLocalState,
+  DriverOnboardingStepId,
+  OwnerManagerStepId,
+  PartsManagerStepId,
+  RoleOnboardingSignals,
+  RoleOnboardingStateResponse,
+  RoleOnboardingStepId,
+  RoleOnboardingStepSummary,
+  ServiceAdvisorStepId,
+  TechStepId,
+  UpdateRoleOnboardingRequest,
   RepairProcedureDto,
   RoCompletedStep,
   RoProcedureProgressDto,
@@ -4232,6 +4256,25 @@ export const onboardingApi = {
     }),
 };
 
+export const roleOnboardingApi = {
+  getMe: () => apiFetch<RoleOnboardingStateResponse>('/v1/onboarding/me'),
+  updateMe: (body: UpdateRoleOnboardingRequest) =>
+    apiFetch<RoleOnboardingStateResponse>('/v1/onboarding/me', {
+      method: 'PATCH',
+      body,
+    }),
+  completeMe: () =>
+    apiFetch<RoleOnboardingStateResponse>('/v1/onboarding/me/complete', {
+      method: 'POST',
+      body: {},
+    }),
+  resetMe: () =>
+    apiFetch<RoleOnboardingStateResponse>('/v1/onboarding/me/reset', {
+      method: 'POST',
+      body: {},
+    }),
+};
+
 export const bootstrapStatus = setupApi.bootstrapStatus;
 export const bootstrapShop = setupApi.bootstrapShop;
 export const createShop = setupApi.createShop;
@@ -4288,4 +4331,5 @@ export const apiClient = {
   inbox: inboxApi,
   repairInfo: repairInfoApi,
   onboarding: onboardingApi,
+  roleOnboarding: roleOnboardingApi,
 };

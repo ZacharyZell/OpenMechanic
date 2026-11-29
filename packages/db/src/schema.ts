@@ -8,6 +8,7 @@ import {
   jsonb,
   numeric,
   pgTable,
+  primaryKey,
   smallint,
   text,
   time,
@@ -1794,3 +1795,31 @@ export const shopOnboardingState = pgTable('shop_onboarding_state', {
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
+
+// ============================================================================
+// 24. V1.17 Per-User + Per-Role Onboarding State
+// ============================================================================
+
+export const userRoleOnboarding = pgTable(
+  'user_role_onboarding',
+  {
+    shopId: uuid('shop_id')
+      .notNull()
+      .references(() => shops.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    roleCode: text('role_code').notNull(),
+    currentStep: text('current_step').notNull(),
+    completedStepsJsonb: jsonb('completed_steps_jsonb').notNull().default([]),
+    skippedStepsJsonb: jsonb('skipped_steps_jsonb').notNull().default([]),
+    preferencesJsonb: jsonb('preferences_jsonb').notNull().default({}),
+    dismissedAt: timestamp('dismissed_at', { withTimezone: true }),
+    completedAt: timestamp('completed_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.shopId, table.userId, table.roleCode] }),
+  ],
+);

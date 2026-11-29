@@ -39,6 +39,7 @@ import { registerPortalRoutes } from './routes/portal.js';
 import { registerPrintRoutes } from './routes/print.js';
 import { registerRepairInfoRoutes } from './routes/repair-info.js';
 import { registerRepairOrderRoutes } from './routes/repair-orders.js';
+import { registerRoleOnboardingRoutes } from './routes/role-onboarding.js';
 import { registerReportsRoutes } from './routes/reports.js';
 import { registerRetentionRoutes } from './routes/retention.js';
 import { registerScheduleCommsRoutes } from './routes/schedule-comms.js';
@@ -249,6 +250,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<{
   registerAuthRoutes(app, ctx);
   registerSetupRoutes(app, ctx);
   registerOnboardingRoutes(app, ctx);
+  registerRoleOnboardingRoutes(app, ctx);
   registerVehicleSpecsRoutes(app, ctx);
   registerIntakeRoutes(app, ctx, options.nhtsaProvider);
   registerRepairOrderRoutes(app, ctx);

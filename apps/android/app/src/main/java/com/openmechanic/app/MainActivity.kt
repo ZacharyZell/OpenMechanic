@@ -4,6 +4,7 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
@@ -32,6 +33,7 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
@@ -53,9 +55,12 @@ import java.util.concurrent.Executors
 class MainActivity : AppCompatActivity() {
 
     private companion object {
-        const val PREFS_NAME = "om_prefs"
-        const val KEY_SERVER_URL = "server_url"
         const val HEALTH_TIMEOUT_MS = 4000
+        const val STATE_WIZARD_VISIBLE = "wizard_visible"
+        const val STATE_WIZARD_STEP = "wizard_step"
+        const val STATE_DRAFT_DEVICE_MODE = "draft_device_mode"
+        const val STATE_DRAFT_SERVER_URL = "draft_server_url"
+        const val STATE_DRAFT_HEALTH_VERIFIED = "draft_health_verified"
     }
 
     private lateinit var rootLayout: LinearLayout
@@ -64,7 +69,44 @@ class MainActivity : AppCompatActivity() {
     private lateinit var errorOverlay: LinearLayout
     private lateinit var errorDetailView: TextView
 
-    private var activeServerUrl: String = "http://127.0.0.1:3000"
+    // 3-step Device Setup Wizard views
+    private lateinit var setupOverlay: ScrollView
+    private lateinit var wizardStepPill: TextView
+    private lateinit var wizardCancelBtn: Button
+
+    private lateinit var step1Container: LinearLayout
+    private lateinit var modeStaffCard: LinearLayout
+    private lateinit var modeStaffBadge: TextView
+    private lateinit var modeDriverCard: LinearLayout
+    private lateinit var modeDriverBadge: TextView
+
+    private lateinit var step2Container: LinearLayout
+    private lateinit var wizardUrlInput: EditText
+    private lateinit var step2StatusBanner: TextView
+    private lateinit var step2TestBtn: Button
+    private lateinit var step2ContinueAnywayBtn: Button
+    private lateinit var step2BackBtn: Button
+
+    private lateinit var step3Container: LinearLayout
+    private lateinit var step3DescView: TextView
+    private lateinit var step3SummaryView: TextView
+    private lateinit var step3CameraBadge: TextView
+    private lateinit var step3AllowCameraBtn: Button
+    private lateinit var step3LaunchBtn: Button
+    private lateinit var step3BackBtn: Button
+
+    private var activeSetupCompleted: Boolean = false
+    private var activeSetupVersion: Int = 0
+    private var activeDeviceMode: DeviceSetupMode = DeviceSetupMode.SHOP_STAFF_BAY
+    private var activeServerUrl: String = DeviceSetupState.FALLBACK_SERVER_URL
+
+    private var wizardVisible: Boolean = false
+    private var wizardStep: Int = DeviceSetupState.MIN_STEP
+    private var draftDeviceMode: DeviceSetupMode = DeviceSetupMode.SHOP_STAFF_BAY
+    private var draftServerUrl: String = DeviceSetupState.FALLBACK_SERVER_URL
+    private var draftHealthVerified: Boolean = false
+    private var probeGeneration: Int = 0
+
     private val probeExecutor = Executors.newSingleThreadExecutor()
 
     private var pendingWebPermissionRequest: PermissionRequest? = null
@@ -74,6 +116,22 @@ class MainActivity : AppCompatActivity() {
 
     private val backCallback = object : OnBackPressedCallback(true) {
         override fun handleOnBackPressed() {
+            if (wizardVisible) {
+                if (wizardStep > DeviceSetupState.MIN_STEP) {
+                    if (wizardStep == 2) {
+                        syncDraftUrlFromInput()
+                        probeGeneration++
+                    }
+                    wizardStep = DeviceSetupState.previousStep(wizardStep)
+                    renderWizardStep()
+                    return
+                }
+                if (activeSetupCompleted) {
+                    closeSetupWizard()
+                    return
+                }
+            }
+
             if (::webView.isInitialized && webView.canGoBack()) {
                 hideErrorOverlay()
                 webView.goBack()
@@ -81,6 +139,14 @@ class MainActivity : AppCompatActivity() {
                 isEnabled = false
                 onBackPressedDispatcher.onBackPressed()
             }
+        }
+    }
+
+    private val setupCameraPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { _ ->
+        if (wizardVisible && wizardStep == 3) {
+            renderWizardStep()
         }
     }
 
@@ -146,7 +212,12 @@ class MainActivity : AppCompatActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
 
-        activeServerUrl = loadSavedServerUrl()
+        val snapshot = DeviceSetupState.loadSnapshot(prefs(), BuildConfig.DEFAULT_SERVER_URL)
+        activeSetupCompleted = snapshot.setupCompleted
+        activeSetupVersion = snapshot.setupVersion
+        activeDeviceMode = snapshot.deviceMode
+        activeServerUrl = snapshot.serverUrl
+
         buildContentView()
         applyEdgeToEdgeInsets()
         configureWebView()
@@ -154,7 +225,28 @@ class MainActivity : AppCompatActivity() {
 
         if (savedInstanceState != null) {
             webView.restoreState(savedInstanceState)
+            wizardVisible = savedInstanceState.getBoolean(STATE_WIZARD_VISIBLE, false)
+            wizardStep = DeviceSetupState.clampWizardStep(
+                savedInstanceState.getInt(STATE_WIZARD_STEP, DeviceSetupState.MIN_STEP),
+            )
+            draftDeviceMode = DeviceSetupState.parseDeviceSetupMode(
+                savedInstanceState.getString(STATE_DRAFT_DEVICE_MODE),
+            )
+            draftServerUrl = savedInstanceState.getString(STATE_DRAFT_SERVER_URL) ?: activeServerUrl
+            draftHealthVerified = savedInstanceState.getBoolean(STATE_DRAFT_HEALTH_VERIFIED, false)
+
+            if (wizardVisible) {
+                showWizardOverlay()
+            } else {
+                setupOverlay.visibility = View.GONE
+                if (webView.url.isNullOrBlank()) {
+                    loadActiveServer()
+                }
+            }
+        } else if (DeviceSetupState.shouldShowWizardOnLaunch(activeSetupCompleted, activeSetupVersion)) {
+            openSetupWizard(startStep = DeviceSetupState.MIN_STEP)
         } else {
+            setupOverlay.visibility = View.GONE
             loadActiveServer()
         }
     }
@@ -162,6 +254,9 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         backCallback.isEnabled = true
+        if (wizardVisible && wizardStep == 3) {
+            renderWizardStep()
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -169,6 +264,14 @@ class MainActivity : AppCompatActivity() {
         if (::webView.isInitialized) {
             webView.saveState(outState)
         }
+        if (wizardVisible && wizardStep == 2 && ::wizardUrlInput.isInitialized) {
+            draftServerUrl = wizardUrlInput.text?.toString() ?: draftServerUrl
+        }
+        outState.putBoolean(STATE_WIZARD_VISIBLE, wizardVisible)
+        outState.putInt(STATE_WIZARD_STEP, wizardStep)
+        outState.putString(STATE_DRAFT_DEVICE_MODE, draftDeviceMode.storageValue)
+        outState.putString(STATE_DRAFT_SERVER_URL, draftServerUrl)
+        outState.putBoolean(STATE_DRAFT_HEALTH_VERIFIED, draftHealthVerified)
     }
 
     override fun onDestroy() {
@@ -185,20 +288,13 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
-    private fun loadSavedServerUrl(): String {
-        val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-        val saved = ServerUrlValidator.normalizeServerUrl(prefs.getString(KEY_SERVER_URL, null))
-        if (saved != null) return saved
-        return ServerUrlValidator.normalizeServerUrl(BuildConfig.DEFAULT_SERVER_URL)
-            ?: "http://127.0.0.1:3000"
+    private fun prefs(): SharedPreferences {
+        return getSharedPreferences(DeviceSetupState.PREFS_NAME, MODE_PRIVATE)
     }
 
-    private fun saveServerUrl(normalizedUrl: String) {
+    private fun saveServerUrlOnly(normalizedUrl: String) {
+        DeviceSetupState.saveServerUrl(prefs(), normalizedUrl)
         activeServerUrl = normalizedUrl
-        getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-            .edit()
-            .putString(KEY_SERVER_URL, normalizedUrl)
-            .apply()
         updateServerSubtitle()
     }
 
@@ -255,9 +351,10 @@ class MainActivity : AppCompatActivity() {
         titleStack.addView(serverSubtitleView)
 
         val reloadButton = createHeaderButton(
-            label = "Reload",
+            label = getString(R.string.header_reload_label),
             contentDesc = getString(R.string.header_reload_desc),
         ) {
+            if (wizardVisible) return@createHeaderButton
             hideErrorOverlay()
             if (webView.url.isNullOrBlank()) {
                 loadActiveServer()
@@ -267,10 +364,10 @@ class MainActivity : AppCompatActivity() {
         }
 
         val settingsButton = createHeaderButton(
-            label = "Server",
+            label = getString(R.string.header_setup_label),
             contentDesc = getString(R.string.header_settings_desc),
         ) {
-            showServerSettingsDialog()
+            openSetupWizard(startStep = DeviceSetupState.MIN_STEP)
         }
 
         headerBar.addView(titleStack)
@@ -362,13 +459,719 @@ class MainActivity : AppCompatActivity() {
         errorOverlay.addView(retryBtn)
         errorOverlay.addView(openSettingsBtn)
 
+        setupOverlay = buildSetupOverlay()
+
         contentFrame.addView(webView)
         contentFrame.addView(errorOverlay)
+        contentFrame.addView(setupOverlay)
 
         rootLayout.addView(headerBar)
         rootLayout.addView(contentFrame)
 
         setContentView(rootLayout)
+    }
+
+    private fun buildSetupOverlay(): ScrollView {
+        val primaryColor = ContextCompat.getColor(this, R.color.om_primary)
+        val primarySoft = ContextCompat.getColor(this, R.color.om_primary_soft)
+        val surfaceColor = ContextCompat.getColor(this, R.color.om_surface)
+        val surfaceAlt = ContextCompat.getColor(this, R.color.om_surface_alt)
+        val textPrimary = ContextCompat.getColor(this, R.color.om_text_primary)
+        val textSecondary = ContextCompat.getColor(this, R.color.om_text_secondary)
+        val borderColor = ContextCompat.getColor(this, R.color.om_border)
+
+        val scrollView = ScrollView(this).apply {
+            isFillViewport = true
+            setBackgroundColor(surfaceColor)
+            visibility = View.GONE
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            )
+        }
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(20), dp(20), dp(24))
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            )
+        }
+
+        // Wizard top bar (title + step badge + optional Cancel)
+        val topRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                bottomMargin = dp(16)
+            }
+        }
+
+        val topLeft = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+
+        val wizardTitle = TextView(this).apply {
+            text = getString(R.string.setup_wizard_title)
+            setTextColor(textPrimary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+            setTypeface(typeface, Typeface.BOLD)
+        }
+
+        wizardStepPill = TextView(this).apply {
+            setTextColor(primaryColor)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTypeface(typeface, Typeface.BOLD)
+            background = roundedDrawable(primarySoft, dp(999).toFloat(), strokeColor = primaryColor)
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                topMargin = dp(6)
+            }
+        }
+
+        topLeft.addView(wizardTitle)
+        topLeft.addView(wizardStepPill)
+
+        wizardCancelBtn = Button(this).apply {
+            text = getString(R.string.setup_cancel)
+            isAllCaps = false
+            setTextColor(textPrimary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            background = roundedDrawable(surfaceAlt, dp(8).toFloat(), strokeColor = borderColor)
+            minHeight = dp(44)
+            minimumHeight = dp(44)
+            setPadding(dp(14), dp(6), dp(14), dp(6))
+            setOnClickListener { closeSetupWizard() }
+        }
+
+        topRow.addView(topLeft)
+        topRow.addView(wizardCancelBtn)
+        container.addView(topRow)
+
+        // ====================================================================
+        // Step 1: Device Mode Selection
+        // ====================================================================
+        step1Container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            )
+        }
+
+        val step1Title = TextView(this).apply {
+            text = getString(R.string.setup_step1_title)
+            setTextColor(textPrimary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+            setTypeface(typeface, Typeface.BOLD)
+        }
+
+        val step1Subtitle = TextView(this).apply {
+            text = getString(R.string.setup_step1_subtitle)
+            setTextColor(textSecondary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setPadding(0, dp(6), 0, dp(16))
+        }
+
+        val staffPair = createModeOptionCard(
+            title = getString(R.string.setup_mode_staff_title),
+            subtitle = getString(R.string.setup_mode_staff_subtitle),
+        ) {
+            draftDeviceMode = DeviceSetupMode.SHOP_STAFF_BAY
+            renderWizardStep()
+        }
+        modeStaffCard = staffPair.first
+        modeStaffBadge = staffPair.second
+
+        val driverPair = createModeOptionCard(
+            title = getString(R.string.setup_mode_driver_title),
+            subtitle = getString(R.string.setup_mode_driver_subtitle),
+        ) {
+            draftDeviceMode = DeviceSetupMode.DRIVER_COMPANION
+            renderWizardStep()
+        }
+        modeDriverCard = driverPair.first
+        modeDriverBadge = driverPair.second
+
+        val step1ContinueBtn = createPrimaryWizardButton(getString(R.string.setup_continue)) {
+            wizardStep = DeviceSetupState.nextStep(1)
+            renderWizardStep()
+        }
+
+        step1Container.addView(step1Title)
+        step1Container.addView(step1Subtitle)
+        step1Container.addView(modeStaffCard)
+        step1Container.addView(modeDriverCard)
+        step1Container.addView(step1ContinueBtn)
+
+        // ====================================================================
+        // Step 2: Shop Server URL & Live /api/v1/health Probe
+        // ====================================================================
+        step2Container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            )
+        }
+
+        val step2Title = TextView(this).apply {
+            text = getString(R.string.setup_step2_title)
+            setTextColor(textPrimary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+            setTypeface(typeface, Typeface.BOLD)
+        }
+
+        val step2Subtitle = TextView(this).apply {
+            text = getString(R.string.setup_step2_subtitle)
+            setTextColor(textSecondary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setPadding(0, dp(6), 0, dp(14))
+        }
+
+        wizardUrlInput = EditText(this).apply {
+            hint = getString(R.string.settings_url_hint)
+            setTextColor(textPrimary)
+            setHintTextColor(textSecondary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            setSingleLine(true)
+            minimumHeight = dp(48)
+            background = roundedDrawable(surfaceAlt, dp(8).toFloat(), strokeColor = borderColor)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                bottomMargin = dp(10)
+            }
+        }
+
+        val useDefaultBtn = Button(this).apply {
+            text = getString(R.string.setup_use_default_url)
+            isAllCaps = false
+            setTextColor(primaryColor)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTypeface(typeface, Typeface.BOLD)
+            background = roundedDrawable(primarySoft, dp(8).toFloat(), strokeColor = primaryColor)
+            minimumHeight = dp(44)
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                bottomMargin = dp(12)
+            }
+            setOnClickListener {
+                val defaultUrl = DeviceSetupState.resolveDefaultServerUrl(BuildConfig.DEFAULT_SERVER_URL)
+                wizardUrlInput.setText(defaultUrl)
+                wizardUrlInput.setSelection(defaultUrl.length)
+                draftServerUrl = defaultUrl
+                draftHealthVerified = false
+                step2ContinueAnywayBtn.visibility = View.GONE
+                setBannerMessage(
+                    step2StatusBanner,
+                    "Default URL filled ($defaultUrl). Tap Test Connection & Continue.",
+                    BannerTone.NEUTRAL,
+                )
+            }
+        }
+
+        step2StatusBanner = TextView(this).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                bottomMargin = dp(12)
+            }
+        }
+
+        step2TestBtn = createPrimaryWizardButton(getString(R.string.setup_test_connection)) {
+            runStep2ConnectionProbe()
+        }
+
+        step2ContinueAnywayBtn = createSecondaryWizardButton(getString(R.string.setup_continue_offline)) {
+            val normalized = DeviceSetupState.normalizeLanServerUrl(wizardUrlInput.text?.toString())
+            if (normalized == null) {
+                setBannerMessage(
+                    step2StatusBanner,
+                    getString(R.string.setup_url_invalid),
+                    BannerTone.ERROR,
+                )
+                return@createSecondaryWizardButton
+            }
+            draftServerUrl = normalized
+            draftHealthVerified = false
+            wizardStep = DeviceSetupState.nextStep(2, normalized, healthVerifiedOrBypassed = true)
+            renderWizardStep()
+        }.apply {
+            visibility = View.GONE
+        }
+
+        step2BackBtn = createSecondaryWizardButton(getString(R.string.setup_back)) {
+            syncDraftUrlFromInput()
+            probeGeneration++
+            wizardStep = DeviceSetupState.previousStep(2)
+            renderWizardStep()
+        }
+
+        step2Container.addView(step2Title)
+        step2Container.addView(step2Subtitle)
+        step2Container.addView(wizardUrlInput)
+        step2Container.addView(useDefaultBtn)
+        step2Container.addView(step2StatusBanner)
+        step2Container.addView(step2TestBtn)
+        step2Container.addView(step2ContinueAnywayBtn)
+        step2Container.addView(step2BackBtn)
+
+        // ====================================================================
+        // Step 3: Camera Permission & Launch
+        // ====================================================================
+        step3Container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            )
+        }
+
+        val step3Title = TextView(this).apply {
+            text = getString(R.string.setup_step3_title)
+            setTextColor(textPrimary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+            setTypeface(typeface, Typeface.BOLD)
+        }
+
+        step3DescView = TextView(this).apply {
+            setTextColor(textSecondary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setPadding(0, dp(6), 0, dp(14))
+        }
+
+        step3SummaryView = TextView(this).apply {
+            setTextColor(textPrimary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            background = roundedDrawable(surfaceAlt, dp(10).toFloat(), strokeColor = borderColor)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                bottomMargin = dp(12)
+            }
+        }
+
+        step3CameraBadge = TextView(this).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                bottomMargin = dp(14)
+            }
+        }
+
+        step3AllowCameraBtn = createSecondaryWizardButton(getString(R.string.setup_grant_camera)) {
+            setupCameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+        }
+
+        step3LaunchBtn = createPrimaryWizardButton(getString(R.string.setup_launch)) {
+            completeSetupAndLaunch()
+        }
+
+        step3BackBtn = createSecondaryWizardButton(getString(R.string.setup_back)) {
+            wizardStep = DeviceSetupState.previousStep(3)
+            renderWizardStep()
+        }
+
+        step3Container.addView(step3Title)
+        step3Container.addView(step3DescView)
+        step3Container.addView(step3SummaryView)
+        step3Container.addView(step3CameraBadge)
+        step3Container.addView(step3AllowCameraBtn)
+        step3Container.addView(step3LaunchBtn)
+        step3Container.addView(step3BackBtn)
+
+        container.addView(step1Container)
+        container.addView(step2Container)
+        container.addView(step3Container)
+        scrollView.addView(container)
+
+        return scrollView
+    }
+
+    private fun createModeOptionCard(
+        title: String,
+        subtitle: String,
+        onClick: () -> Unit,
+    ): Pair<LinearLayout, TextView> {
+        val textPrimary = ContextCompat.getColor(this, R.color.om_text_primary)
+        val textSecondary = ContextCompat.getColor(this, R.color.om_text_secondary)
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            minimumHeight = dp(64)
+            setPadding(dp(14), dp(14), dp(14), dp(14))
+            isClickable = true
+            isFocusable = true
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                bottomMargin = dp(12)
+            }
+            setOnClickListener { onClick() }
+        }
+
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            )
+        }
+
+        val titleView = TextView(this).apply {
+            text = title
+            setTextColor(textPrimary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            setTypeface(typeface, Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+
+        val badgeView = TextView(this).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(dp(8), dp(2), dp(8), dp(2))
+        }
+
+        val subtitleView = TextView(this).apply {
+            text = subtitle
+            setTextColor(textSecondary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setPadding(0, dp(4), 0, 0)
+        }
+
+        headerRow.addView(titleView)
+        headerRow.addView(badgeView)
+        card.addView(headerRow)
+        card.addView(subtitleView)
+        return card to badgeView
+    }
+
+    private fun createPrimaryWizardButton(label: String, onClick: () -> Unit): Button {
+        val primaryColor = ContextCompat.getColor(this, R.color.om_primary)
+        return Button(this).apply {
+            text = label
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setTypeface(typeface, Typeface.BOLD)
+            background = roundedDrawable(primaryColor, dp(8).toFloat())
+            minimumHeight = dp(48)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                topMargin = dp(4)
+                bottomMargin = dp(10)
+            }
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun createSecondaryWizardButton(label: String, onClick: () -> Unit): Button {
+        val textPrimary = ContextCompat.getColor(this, R.color.om_text_primary)
+        val surfaceAlt = ContextCompat.getColor(this, R.color.om_surface_alt)
+        val borderColor = ContextCompat.getColor(this, R.color.om_border)
+        return Button(this).apply {
+            text = label
+            isAllCaps = false
+            setTextColor(textPrimary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setTypeface(typeface, Typeface.BOLD)
+            background = roundedDrawable(surfaceAlt, dp(8).toFloat(), strokeColor = borderColor)
+            minimumHeight = dp(48)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                bottomMargin = dp(10)
+            }
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun openSetupWizard(startStep: Int) {
+        draftDeviceMode = activeDeviceMode
+        draftServerUrl = activeServerUrl
+        draftHealthVerified = false
+        probeGeneration++
+        wizardStep = DeviceSetupState.clampWizardStep(startStep)
+        wizardVisible = true
+        showWizardOverlay()
+    }
+
+    private fun showWizardOverlay() {
+        setupOverlay.visibility = View.VISIBLE
+        renderWizardStep()
+    }
+
+    private fun closeSetupWizard() {
+        probeGeneration++
+        wizardVisible = false
+        setupOverlay.visibility = View.GONE
+        if (webView.url.isNullOrBlank()) {
+            loadActiveServer()
+        }
+    }
+
+    private fun renderWizardStep() {
+        wizardStepPill.text = getString(
+            R.string.setup_step_progress,
+            wizardStep,
+            DeviceSetupState.MAX_STEP,
+        )
+        wizardCancelBtn.visibility = if (activeSetupCompleted) View.VISIBLE else View.GONE
+
+        step1Container.visibility = if (wizardStep == 1) View.VISIBLE else View.GONE
+        step2Container.visibility = if (wizardStep == 2) View.VISIBLE else View.GONE
+        step3Container.visibility = if (wizardStep == 3) View.VISIBLE else View.GONE
+
+        when (DeviceSetupStep.fromStepNumber(wizardStep)) {
+            DeviceSetupStep.DEVICE_MODE -> renderStep1()
+            DeviceSetupStep.SERVER_URL -> renderStep2()
+            DeviceSetupStep.CAMERA_PERMISSION -> renderStep3()
+        }
+    }
+
+    private fun renderStep1() {
+        val primaryColor = ContextCompat.getColor(this, R.color.om_primary)
+        val primarySoft = ContextCompat.getColor(this, R.color.om_primary_soft)
+        val surfaceColor = ContextCompat.getColor(this, R.color.om_surface)
+        val borderColor = ContextCompat.getColor(this, R.color.om_border)
+        val textSecondary = ContextCompat.getColor(this, R.color.om_text_secondary)
+
+        val staffSelected = draftDeviceMode == DeviceSetupMode.SHOP_STAFF_BAY
+        modeStaffCard.background = if (staffSelected) {
+            roundedDrawable(primarySoft, dp(10).toFloat(), strokeColor = primaryColor, strokeWidthDp = 2)
+        } else {
+            roundedDrawable(surfaceColor, dp(10).toFloat(), strokeColor = borderColor, strokeWidthDp = 1)
+        }
+        modeStaffBadge.text = if (staffSelected) "Selected" else "Select"
+        modeStaffBadge.setTextColor(if (staffSelected) primaryColor else textSecondary)
+
+        val driverSelected = draftDeviceMode == DeviceSetupMode.DRIVER_COMPANION
+        modeDriverCard.background = if (driverSelected) {
+            roundedDrawable(primarySoft, dp(10).toFloat(), strokeColor = primaryColor, strokeWidthDp = 2)
+        } else {
+            roundedDrawable(surfaceColor, dp(10).toFloat(), strokeColor = borderColor, strokeWidthDp = 1)
+        }
+        modeDriverBadge.text = if (driverSelected) "Selected" else "Select"
+        modeDriverBadge.setTextColor(if (driverSelected) primaryColor else textSecondary)
+    }
+
+    private fun renderStep2() {
+        if (wizardUrlInput.text?.toString() != draftServerUrl) {
+            wizardUrlInput.setText(draftServerUrl)
+            wizardUrlInput.setSelection(draftServerUrl.length)
+        }
+        step2TestBtn.isEnabled = true
+        if (draftHealthVerified) {
+            setBannerMessage(
+                step2StatusBanner,
+                getString(R.string.setup_probe_ok, draftServerUrl),
+                BannerTone.PASS,
+            )
+            step2ContinueAnywayBtn.visibility = View.GONE
+        } else {
+            step2StatusBanner.visibility = View.GONE
+        }
+    }
+
+    private fun renderStep3() {
+        step3DescView.text = if (draftDeviceMode == DeviceSetupMode.SHOP_STAFF_BAY) {
+            getString(R.string.setup_step3_staff_desc)
+        } else {
+            getString(R.string.setup_step3_driver_desc)
+        }
+
+        val normalizedUrl = DeviceSetupState.normalizeLanServerUrl(draftServerUrl) ?: activeServerUrl
+        val healthLabel = if (draftHealthVerified) "Verified (/api/v1/health OK)" else "Saved (unverified)"
+        val launchTarget = DeviceSetupState.buildLaunchUrl(normalizedUrl, draftDeviceMode) ?: normalizedUrl
+        step3SummaryView.text = buildString {
+            append("Mode: ${draftDeviceMode.title}\n")
+            append("Server: $normalizedUrl ($healthLabel)\n")
+            append("Launch URL: $launchTarget")
+        }
+
+        val granted = hasCameraPermission()
+        if (granted) {
+            step3CameraBadge.text = getString(R.string.setup_camera_granted)
+            step3CameraBadge.setTextColor(ContextCompat.getColor(this, R.color.om_pass_fg))
+            step3CameraBadge.background = roundedDrawable(
+                ContextCompat.getColor(this, R.color.om_pass_bg),
+                dp(8).toFloat(),
+                strokeColor = ContextCompat.getColor(this, R.color.om_pass_border),
+            )
+            step3AllowCameraBtn.visibility = View.GONE
+            step3LaunchBtn.text = getString(R.string.setup_launch)
+        } else {
+            step3CameraBadge.text = getString(R.string.setup_camera_not_granted)
+            step3CameraBadge.setTextColor(ContextCompat.getColor(this, R.color.om_warn_fg))
+            step3CameraBadge.background = roundedDrawable(
+                ContextCompat.getColor(this, R.color.om_warn_bg),
+                dp(8).toFloat(),
+                strokeColor = ContextCompat.getColor(this, R.color.om_warn_border),
+            )
+            step3AllowCameraBtn.visibility = View.VISIBLE
+            step3LaunchBtn.text = getString(R.string.setup_skip_and_launch)
+        }
+    }
+
+    private fun syncDraftUrlFromInput() {
+        val raw = wizardUrlInput.text?.toString()
+        val normalized = DeviceSetupState.normalizeLanServerUrl(raw)
+        if (normalized != null) {
+            if (normalized != draftServerUrl) {
+                draftHealthVerified = false
+            }
+            draftServerUrl = normalized
+        } else if (!raw.isNullOrBlank()) {
+            draftServerUrl = raw.trim()
+            draftHealthVerified = false
+        }
+    }
+
+    private fun runStep2ConnectionProbe() {
+        val normalized = DeviceSetupState.normalizeLanServerUrl(wizardUrlInput.text?.toString())
+        if (normalized == null) {
+            setBannerMessage(
+                step2StatusBanner,
+                getString(R.string.setup_url_invalid),
+                BannerTone.ERROR,
+            )
+            return
+        }
+
+        val healthUrl = DeviceSetupState.buildHealthCheckUrl(normalized)
+        if (healthUrl == null) {
+            setBannerMessage(
+                step2StatusBanner,
+                getString(R.string.setup_url_invalid),
+                BannerTone.ERROR,
+            )
+            return
+        }
+
+        draftServerUrl = normalized
+        step2TestBtn.isEnabled = false
+        step2ContinueAnywayBtn.visibility = View.GONE
+        setBannerMessage(
+            step2StatusBanner,
+            getString(R.string.setup_probe_checking, normalized),
+            BannerTone.NEUTRAL,
+        )
+
+        val generation = ++probeGeneration
+        probeExecutor.execute {
+            val result = probeHealth(normalized)
+            runOnUiThread {
+                if (isFinishing || isDestroyed || generation != probeGeneration) return@runOnUiThread
+                step2TestBtn.isEnabled = true
+                if (result == null) {
+                    draftServerUrl = normalized
+                    draftHealthVerified = true
+                    setBannerMessage(
+                        step2StatusBanner,
+                        getString(R.string.setup_probe_ok, normalized),
+                        BannerTone.PASS,
+                    )
+                    wizardStep = DeviceSetupState.nextStep(2, normalized, healthVerifiedOrBypassed = true)
+                    renderWizardStep()
+                } else {
+                    draftHealthVerified = false
+                    setBannerMessage(
+                        step2StatusBanner,
+                        getString(R.string.setup_probe_failed, result),
+                        BannerTone.ERROR,
+                    )
+                    step2ContinueAnywayBtn.visibility = View.VISIBLE
+                }
+            }
+        }
+    }
+
+    private fun completeSetupAndLaunch() {
+        val saved = DeviceSetupState.saveCompletedSetup(
+            prefs(),
+            draftDeviceMode,
+            draftServerUrl,
+        ) ?: return
+
+        activeSetupCompleted = saved.setupCompleted
+        activeSetupVersion = saved.setupVersion
+        activeDeviceMode = saved.deviceMode
+        activeServerUrl = saved.serverUrl
+
+        updateServerSubtitle()
+        wizardVisible = false
+        setupOverlay.visibility = View.GONE
+        hideErrorOverlay()
+        loadActiveServer()
+    }
+
+    private enum class BannerTone {
+        NEUTRAL,
+        PASS,
+        ERROR,
+    }
+
+    private fun setBannerMessage(view: TextView, message: String, tone: BannerTone) {
+        view.text = message
+        view.visibility = View.VISIBLE
+        when (tone) {
+            BannerTone.NEUTRAL -> {
+                view.setTextColor(ContextCompat.getColor(this, R.color.om_text_secondary))
+                view.background = roundedDrawable(
+                    ContextCompat.getColor(this, R.color.om_surface_alt),
+                    dp(8).toFloat(),
+                    strokeColor = ContextCompat.getColor(this, R.color.om_border),
+                )
+            }
+            BannerTone.PASS -> {
+                view.setTextColor(ContextCompat.getColor(this, R.color.om_pass_fg))
+                view.background = roundedDrawable(
+                    ContextCompat.getColor(this, R.color.om_pass_bg),
+                    dp(8).toFloat(),
+                    strokeColor = ContextCompat.getColor(this, R.color.om_pass_border),
+                )
+            }
+            BannerTone.ERROR -> {
+                view.setTextColor(ContextCompat.getColor(this, R.color.om_error_fg))
+                view.background = roundedDrawable(
+                    ContextCompat.getColor(this, R.color.om_error_bg),
+                    dp(8).toFloat(),
+                    strokeColor = ContextCompat.getColor(this, R.color.om_error_border),
+                )
+            }
+        }
     }
 
     private fun createHeaderButton(
@@ -386,8 +1189,8 @@ class MainActivity : AppCompatActivity() {
             background = roundedDrawable(Color.parseColor("#1E40AF"), dp(8).toFloat())
             minWidth = dp(44)
             minimumWidth = dp(44)
-            minHeight = dp(40)
-            minimumHeight = dp(40)
+            minHeight = dp(44)
+            minimumHeight = dp(44)
             setPadding(dp(12), dp(6), dp(12), dp(6))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -639,7 +1442,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun loadActiveServer() {
-        webView.loadUrl(activeServerUrl)
+        val launchUrl = DeviceSetupState.buildLaunchUrl(activeServerUrl, activeDeviceMode)
+            ?: activeServerUrl
+        webView.loadUrl(launchUrl)
     }
 
     private fun showErrorOverlay(detail: String) {
@@ -652,14 +1457,18 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateServerSubtitle() {
-        val label = try {
+        val hostPort = try {
             val uri = URI(activeServerUrl)
             val portPart = if (uri.port != -1) ":${uri.port}" else ""
             "${uri.host ?: activeServerUrl}$portPart"
         } catch (_: Exception) {
             activeServerUrl
         }
-        serverSubtitleView.text = label
+        serverSubtitleView.text = if (activeSetupCompleted) {
+            "${activeDeviceMode.shortLabel} \u00b7 $hostPort"
+        } else {
+            "Setup \u00b7 $hostPort"
+        }
     }
 
     private fun showServerSettingsDialog() {
@@ -681,46 +1490,58 @@ class MainActivity : AppCompatActivity() {
             setPadding(0, dp(8), 0, 0)
         }
 
+        val saveAnywayBtn = Button(this).apply {
+            text = getString(R.string.settings_save_anyway)
+            isAllCaps = false
+            visibility = View.GONE
+            minimumHeight = dp(44)
+        }
+
         container.addView(urlInput)
         container.addView(statusView)
+        container.addView(saveAnywayBtn)
 
         val dialog = AlertDialog.Builder(this)
             .setTitle(R.string.settings_title)
             .setView(container)
             .setPositiveButton(R.string.settings_test_and_save, null)
-            .setNeutralButton(R.string.settings_save_anyway, null)
+            .setNeutralButton(R.string.settings_open_wizard, null)
             .setNegativeButton(R.string.settings_cancel, null)
             .create()
 
         dialog.setOnShowListener {
             val testBtn = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
-            val saveAnywayBtn = dialog.getButton(AlertDialog.BUTTON_NEUTRAL)
-            saveAnywayBtn.visibility = View.GONE
+            val wizardBtn = dialog.getButton(AlertDialog.BUTTON_NEUTRAL)
+
+            wizardBtn.setOnClickListener {
+                dialog.dismiss()
+                openSetupWizard(startStep = DeviceSetupState.MIN_STEP)
+            }
 
             saveAnywayBtn.setOnClickListener {
-                val normalized = ServerUrlValidator.normalizeServerUrl(urlInput.text?.toString())
+                val normalized = DeviceSetupState.normalizeLanServerUrl(urlInput.text?.toString())
                 if (normalized == null) {
-                    statusView.setTextColor(Color.parseColor("#B91C1C"))
-                    statusView.text = "Enter a valid http:// or https:// server root URL."
+                    statusView.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.om_error_fg))
+                    statusView.text = getString(R.string.setup_url_invalid)
                     return@setOnClickListener
                 }
-                saveServerUrl(normalized)
+                saveServerUrlOnly(normalized)
                 hideErrorOverlay()
                 dialog.dismiss()
                 loadActiveServer()
             }
 
             testBtn.setOnClickListener {
-                val normalized = ServerUrlValidator.normalizeServerUrl(urlInput.text?.toString())
+                val normalized = DeviceSetupState.normalizeLanServerUrl(urlInput.text?.toString())
                 if (normalized == null) {
-                    statusView.setTextColor(Color.parseColor("#B91C1C"))
-                    statusView.text = "Enter a valid http:// or https:// server root URL (no path/query)."
+                    statusView.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.om_error_fg))
+                    statusView.text = getString(R.string.setup_url_invalid)
                     return@setOnClickListener
                 }
 
                 testBtn.isEnabled = false
                 statusView.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.om_text_secondary))
-                statusView.text = "Probing $normalized/api/v1/health ..."
+                statusView.text = getString(R.string.setup_probe_checking, normalized)
 
                 probeExecutor.execute {
                     val result = probeHealth(normalized)
@@ -728,12 +1549,12 @@ class MainActivity : AppCompatActivity() {
                         if (isFinishing || isDestroyed) return@runOnUiThread
                         testBtn.isEnabled = true
                         if (result == null) {
-                            saveServerUrl(normalized)
+                            saveServerUrlOnly(normalized)
                             hideErrorOverlay()
                             dialog.dismiss()
                             loadActiveServer()
                         } else {
-                            statusView.setTextColor(Color.parseColor("#B91C1C"))
+                            statusView.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.om_error_fg))
                             statusView.text = "Could not reach /api/v1/health ($result). Check URL or tap Save Anyway."
                             saveAnywayBtn.visibility = View.VISIBLE
                         }
@@ -746,9 +1567,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun probeHealth(normalizedServerUrl: String): String? {
+        val healthUrl = DeviceSetupState.buildHealthCheckUrl(normalizedServerUrl)
+            ?: return "Invalid server URL"
         var conn: HttpURLConnection? = null
         return try {
-            conn = (URL("$normalizedServerUrl/api/v1/health").openConnection() as HttpURLConnection).apply {
+            conn = (URL(healthUrl).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = HEALTH_TIMEOUT_MS
                 readTimeout = HEALTH_TIMEOUT_MS
@@ -767,13 +1590,14 @@ class MainActivity : AppCompatActivity() {
         fillColor: Int,
         radiusPx: Float,
         strokeColor: Int? = null,
+        strokeWidthDp: Int = 1,
     ): GradientDrawable {
         return GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = radiusPx
             setColor(fillColor)
             if (strokeColor != null) {
-                setStroke(dp(1), strokeColor)
+                setStroke(dp(strokeWidthDp), strokeColor)
             }
         }
     }

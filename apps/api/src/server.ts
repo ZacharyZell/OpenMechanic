@@ -33,6 +33,7 @@ import { registerInvoicesExportsRoutes } from './routes/invoices-exports.js';
 import { registerJobIntelRoutes, type NhtsaComplaintsFetcher } from './routes/job-intel.js';
 import { registerManualsRoutes } from './routes/manuals.js';
 import { registerMarketplaceRoutes } from './routes/marketplace.js';
+import { registerOnboardingRoutes } from './routes/onboarding.js';
 import { registerPartsRoutes } from './routes/parts.js';
 import { registerPortalRoutes } from './routes/portal.js';
 import { registerPrintRoutes } from './routes/print.js';
@@ -247,6 +248,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<{
 
   registerAuthRoutes(app, ctx);
   registerSetupRoutes(app, ctx);
+  registerOnboardingRoutes(app, ctx);
   registerVehicleSpecsRoutes(app, ctx);
   registerIntakeRoutes(app, ctx, options.nhtsaProvider);
   registerRepairOrderRoutes(app, ctx);

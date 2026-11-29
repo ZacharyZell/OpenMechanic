@@ -114,7 +114,7 @@ Bay tablets, phones, and customer mobile browsers require a **Secure Context (HT
 - Switch between detected LAN IPv4 addresses (`os.networkInterfaces()`) and `APP_ORIGIN` (Caddy / Tailscale hostname), or tap **[Copy URL]** to share directly with bay tablets and phones.
 
 ### Public Online Booking (`/book/[slug]`)
-- Every shop has a dedicated, zero-PII public booking page (e.g. `https://<your-shop-host>/book/genuine-motors` or `http://localhost:3100/book/genuine-motors` locally), powered by the scoped `resolve_public_booking_shop` database RPC so customer records remain completely isolated.
+- Every shop has a dedicated, zero-PII public booking page (e.g. `https://<your-shop-host>/book/<shop-slug>` or `http://localhost:3100/book/<shop-slug>` locally), powered by the scoped `resolve_public_booking_shop` database RPC so customer records remain completely isolated.
 - Incoming customer requests land in `/counter/schedule` under **Online Booking Requests** (`REQUESTED` status) with real-time SSE updates and one-click **[Confirm & Assign Bay]**.
 
 ### Option A: Tailscale (`tailscale serve`) — Recommended for Multi-Device & Remote Bay Access
@@ -256,3 +256,12 @@ In Docker deployments, **Caddy 2** automatically provisions LAN TLS (`tls intern
   - **Self-Hosted Shop BYO:** Expand **Self-Hosted App Credentials (3-Step Setup)** on the QuickBooks card, copy the displayed Redirect URL (`<origin>/api/v1/accounting/qbo/oauth/callback`), paste it into your Intuit Developer App, and save your encrypted `Client ID` and `Client Secret` (AES-256-GCM).
 - **Security & Rolling Auto-Refresh:** OAuth `/start` binds a single-use SHA-256 `state_hash` to `(shop_id, user_id)` with a 10-minute TTL and atomic callback consumption; Intuit token/API requests enforce a strict Intuit domain allowlist (`oauth.platform.intuit.com`, `developer.api.intuit.com`, `quickbooks.api.intuit.com`, `sandbox-quickbooks.api.intuit.com`) with `redirect: 'manual'`. Access tokens refresh automatically before the 60-minute expiration (`QBO_INVALID_GRANT` sets `RECONNECT_REQUIRED`), and **Disconnect** revokes Intuit OAuth tokens while preserving BYO app keys.
 - **8-Slot COA Auto-Mapper & Scheduled Sync:** Click **Fetch Accounts & Auto-Map** to populate all 8 accounting slots (`Parts Sales`, `Labor Sales`, `Sublet Sales`, `Shop Supplies & Fees`, `Sales Tax Payable`, `Core Deposit Liability`, `Discounts Given`, `Clearing / Deposit Bank Account`), enable **Auto-sync on invoice finalize** and **Daily automatic background sync** (`apps/worker/src/jobs/qbo-scheduler.ts`), and reconcile QBO `Payment` / `Invoice` updates idempotently (`qbo-pull:<realmKey>:<externalPaymentId>`).
+
+---
+
+## 16. Guided 7-Step Shop Onboarding Wizard (`v0.16.0`)
+
+- **Guided 7-Step Setup (`/counter/onboarding`):** After initial bootstrap (`/setup`), shop Owners and Managers can complete full shop configuration in under 10 minutes across 7 structured steps (`shop_profile`, `rates_and_jobs`, `team_and_schedule`, `accounting_and_payments`, `parts_and_repair_data`, `data_migration`, `launch_ready`) persisted in PostgreSQL (`0016_shop_onboarding_state.sql` with `ENABLE + FORCE ROW LEVEL SECURITY`, `om_app` tenant policy, and `REVOKE ALL FROM om_portal, PUBLIC`).
+- **Idempotent 1-Click Starter Packs:** Step 2 (`rates_and_jobs`) installs a 5-tier `COMPOUND_GRADUATED` industry parts markup curve (`40.00%` GP floor) and 6 essential canned jobs (`OIL-SYN`, `DIAG-CHK`, `BRK-FRT`, `TIRE-ROT`, `BATT-SVC`, `AC-SERV`) scaled to the shop's hourly labor rate—safe to re-run idempotently without duplicating matrices or jobs.
+- **OAuth `return_to` Wizard Resumption:** Starting QuickBooks OAuth from Step 4 (`accounting_and_payments`) preserves `return_to` inside the single-use SHA-256 `state_hash` record so Intuit redirects cleanly back to `/counter/onboarding?step=accounting_and_payments&qbo=connected`.
+- **Cross-Platform & Foldable Parity (`1440px`, `720px`, `344px`, Android APK):** Renders a master-detail step rail on desktop (`1440px`), responsive single-column forms on tablets (`720px`), and a compact `All Steps` drawer on narrow foldable covers (`344px`) and the native Android APK, paired with a dismissible `/counter` progress banner (`Continue Setup ->` / `Dismiss`).

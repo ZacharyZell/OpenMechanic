@@ -26,6 +26,7 @@ import {
   FileDown,
   FilePlus2,
   LayoutGrid,
+  ListChecks,
   LogIn,
   LogOut,
   Megaphone,
@@ -393,7 +394,9 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
                 ? 'Money & Reports'
                 : pathname.startsWith('/counter/import')
                   ? 'Import Old Data'
-                  : pathname.startsWith('/counter/settings')
+                  : pathname.startsWith('/counter/onboarding')
+                    ? 'Shop Setup Wizard'
+                    : pathname.startsWith('/counter/settings')
                     ? 'Shop Settings'
                     : 'Cars in Shop';
 
@@ -520,6 +523,14 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
       shortcut: null,
       active: pathname.startsWith('/counter/import'),
       Icon: Upload,
+    },
+    {
+      href: '/counter/onboarding',
+      label: 'Setup Wizard',
+      shortcut: null,
+      active: pathname.startsWith('/counter/onboarding'),
+      Icon: ListChecks,
+      testId: 'nav-onboarding',
     },
   ];
 

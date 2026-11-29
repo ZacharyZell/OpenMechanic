@@ -1775,3 +1775,22 @@ export const qboSyncSettings = pgTable('qbo_sync_settings', {
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
+
+// ============================================================================
+// 23. V1.16 Per-Shop Onboarding Wizard State
+// ============================================================================
+
+export const shopOnboardingState = pgTable('shop_onboarding_state', {
+  shopId: uuid('shop_id')
+    .primaryKey()
+    .references(() => shops.id, { onDelete: 'cascade' }),
+  currentStep: text('current_step').notNull().default('shop_profile'),
+  completedStepsJsonb: jsonb('completed_steps_jsonb').notNull().default([]),
+  skippedStepsJsonb: jsonb('skipped_steps_jsonb').notNull().default([]),
+  dismissedAt: timestamp('dismissed_at', { withTimezone: true }),
+  completedAt: timestamp('completed_at', { withTimezone: true }),
+  starterPacksAppliedAt: timestamp('starter_packs_applied_at', { withTimezone: true }),
+  metadataJsonb: jsonb('metadata_jsonb').notNull().default({}),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});

@@ -941,6 +941,61 @@ All Part XXV Gate 1 guardrails, Round 1 pinout fix verification, and V1.14 Gate 
 ### 3. Final Release Clearance
 All Part XXVII Gate 1 guardrails and V1.15 Gate 2 security, concurrency, schema, test, documentation, and visual checks are satisfied. **OpenMechanic V1.15 (`v0.15.0`) is cleared for release.**
 
+---
+
+## Part XXIX: V1.16 (`v0.16.0`) 7-Step Shop Onboarding Wizard, Starter Packs & OAuth Resumption — Gate 1 (Pre-Build) Audit
+
+**Audit Date:** 2026-11-28  
+**Reviewed Documents:** `docs/research/13-shop-onboarding-wizard.md` (287 lines), `docs/plan/10-v116-onboarding-wizard-plan.md` (559 lines)  
+**Verdict:** **`[V1.16 GATE 1: APPROVED]`**
+
+### 1. Gate 1 Rubric Verification Summary
+- **`0016_shop_onboarding_state.sql` RLS & Seed Invariants:**
+  - `public.shop_onboarding_state` enforces `ENABLE + FORCE ROW LEVEL SECURITY`, strict `om_app` tenant policy, `REVOKE ALL ... FROM PUBLIC` and `FROM om_portal`, and partial index `idx_shop_onboarding_state_incomplete` (`WHERE completed_at IS NULL AND dismissed_at IS NULL`). `seedTwoShops()` in `packages/db/src/seed.ts` stays 100% untouched.
+- **QBO OAuth `return_to` Security & State Resumption:**
+  - Extending `QBO_ALLOWED_RETURN_TO_REGEX` to `/^\/counter\/(settings|reports|onboarding)(\?[a-zA-Z0-9_=&%-]*)?$/` preserves `..`, `//`, `\`, `http:`, `https:`, `javascript:`, and whitespace/control-char rejections, while atomic single-use `qbo_oauth_states.state_hash` consumption + `buildSafeRedirectTarget` (`URL.searchParams.set`) safely returns owners to `/counter/onboarding?step=accounting_and_payments&qbo=connected|error`.
+- **Idempotent Starter Packs, Pure-Read `GET` & Strict RBAC:**
+  - `GET /v1/onboarding/state` is a pure read deriving live signals across real tenant tables matching `0001_initial_schema.sql` / `0009_setup_specs_and_fleet_ar.sql` without side-effect inserts.
+  - All 4 write routes (`PATCH /state`, `POST /starter-packs`, `POST /complete`, `POST /reset`) enforce `requireRoles(session, ['OWNER', 'MANAGER'])` and write `audit_logs`.
+  - `POST /starter-packs` installs a `PartsMatrixTierSchema`-valid 5-tier `COMPOUND_GRADUATED` matrix (`min_gp_floor_bps: 4000`, replacing only the empty/untouched `'Standard Parts Matrix'` `/setup` placeholder unless `overwrite_parts_matrix: true`) and 6 `canned_jobs` via `ON CONFLICT (shop_id, code) DO NOTHING`.
+- **Counter Regression Safety & UX:**
+  - `/setup` -> `router.push('/counter')` stays untouched (`stage10-v18.spec.ts` L268–370 preserved); `OnboardingBanner.tsx` is strictly non-blocking and dismissible, and `Z61` specifies `344px`/`720px`/`1440px` Light/Dark `axe-core` compliance + 1:1 cropped & full captures (`DEBRAND_CLEAN`).
+
+### 2. Non-Negotiable V1.16 Stage 2 Engineering Guardrails
+1. **Integer `BigInt` Labor Scaling in Starter Packs:** Compute `canned_job_lines.unit_price_cents` from `labor_matrices.base_rate_cents` using exact `BigInt` arithmetic (`(BigInt(baseRateCents) * BigInt(Math.round(billedHours * 100)) + 50n) / 100n`) with zero floating-point rounding drift.
+2. **Bounded `metadata` & Safe Step Param Parsing:** Cap `UpdateOnboardingStateRequestSchema.metadata` (strip prototype keys, limit key count/JSON size `<= 4 KB`), and validate `?step=` query params on `/counter/onboarding` with `OnboardingStepIdSchema.safeParse` before setting active step or calling `PATCH /state`.
+3. **Zero Regressions Across Existing Counter E2E Specs:** Verify `OnboardingBanner.tsx` on `/counter` passes `0px` horizontal overflow and `0` `axe-core` violations at `1440px`/`720px`/`344px` in both `daylight` and `underlift` themes so `stage10-v18.spec.ts` and all prior Counter specs (`stage3`–`stage17`) stay 100% green alongside `stage18-v116.spec.ts` (including 1:1 cropped close-ups `Z61-ONBOARDING-BANNER.png`, `Z61-ONBOARDING-WIZARD.png`, `Z61-ONBOARDING-STARTER-PACK.png`, and full Light/Dark captures).
+
+---
+
+## Part XXX: V1.16 (`v0.16.0`) 7-Step Shop Onboarding Wizard, Starter Packs & OAuth Resumption — Gate 2 Ship Audit
+
+**Audit Date:** 2026-11-28  
+**Reviewed Artifacts:** Migration `0016_shop_onboarding_state.sql`, `packages/contracts/src/{v116,v115}.ts`, `apps/api/src/routes/onboarding.ts`, `apps/web/src/components/counter/{OnboardingBanner,QboSettingsCard,CounterShell}.tsx`, `apps/web/src/app/(counter)/counter/onboarding/page.tsx`, `README.md`, `docs/CROSS-PLATFORM.md`, all 7 `docs/screenshots/` V1.16 PNGs, and post-edit verification runs  
+**Verdict:** **`[V1.16 SHIP: APPROVED]`**
+
+### 1. Gate 2 Guardrail & Security Verification
+- **`0016_shop_onboarding_state.sql` RLS & Seed Isolation:** `public.shop_onboarding_state` enforces `ENABLE + FORCE ROW LEVEL SECURITY`, strict `om_app` policy, `REVOKE ALL` from `PUBLIC` and `om_portal`, partial index `idx_shop_onboarding_state_incomplete` (`WHERE completed_at IS NULL AND dismissed_at IS NULL`), and `git diff v0.15.0 -- packages/db/src/seed.ts` confirms zero changes to `seedTwoShops()`.
+- **Contracts & OAuth Resumption Security:** `packages/contracts/src/v116.ts` enforces `OnboardingMetadataSchema` (`<= 4096` bytes, `<= 32` top-level keys, recursive rejection of `__proto__`/`constructor`/`prototype` keys); `packages/contracts/src/v115.ts` extends `QBO_ALLOWED_RETURN_TO_REGEX` to `/^\/counter\/(settings|reports|onboarding)(\?[a-zA-Z0-9_=&%-]*)?$/` with open-redirect firewall checks intact.
+- **API Route & Finance Safety (`apps/api/src/routes/onboarding.ts`):** `GET /v1/onboarding/state` is strictly read-only across tenant tables; `PATCH /state`, `POST /starter-packs`, `POST /complete`, and `POST /reset` enforce `requireRoles(session, ['OWNER', 'MANAGER'])` and emit `audit_logs`; `POST /starter-packs` installs the 5-tier `COMPOUND_GRADUATED` matrix (`min_gp_floor_bps: 4000`, `idempotent` unless `overwrite_parts_matrix: true`) and 6 `canned_jobs` (`ON CONFLICT (shop_id, code) DO NOTHING`) using exact `BigInt` rounding (`scaleLaborCentsBigInt`).
+- **UI & OAuth Resumption (`apps/web/`):** `OnboardingBanner.tsx` renders non-blocking and dismissible only for `OWNER`/`MANAGER` when incomplete/undismissed; `QboSettingsCard.tsx` passes `returnTo="/counter/onboarding?step=accounting_and_payments"` from Step 4; `onboarding/page.tsx` validates `?step=` via `parseOnboardingStepId`.
+
+### 2. Independent Post-Edit Verification Results
+- `pnpm typecheck`: `9/9` packages passed (`exit 0`).
+- `@openmechanic/contracts`: `1/1` file, `30/30` passed (V1.16 metadata bounds + prototype rejection + QBO `return_to`).
+- `@openmechanic/adapters`: `1/1` file, `16/16` passed.
+- `@openmechanic/finance`: `2/2` files, `26/26` passed.
+- `@openmechanic/db`: `1/1` file, `7/7` passed (`0016` schema + `seedTwoShops()` untouched).
+- `@openmechanic/worker`: `1/1` file, `14/14` passed.
+- `@openmechanic/api`: `16/16` files, `62/62` passed (`v116.test.ts` `4/4`).
+- `@openmechanic/rls-tests`: `4/4` files, `23/23` passed on live PG17 (`EXPLAIN ANALYZE < 15 ms`, zero `Seq Scan`: `shop_onboarding_state_pkey` `0.004 ms`, `idx_shop_onboarding_state_incomplete` `0.005 ms`).
+- Cross-verification (`#317`, `#319`): `pnpm build` (`9/9`, Next.js `26/26` static pages), `pnpm --filter @openmechanic/e2e test:e2e` (`17/17` specs, `51/51` tests in `399.30s`, incl. `stage18-v116.spec.ts` `2/2`, `stage10-v18.spec.ts` `4/4`, `stage8-v16.spec.ts` `4/4`, `1440px`/`720px`/`344px` `0px` horizontal overflow & `0` `axe-core` `color-contrast` violations), `40/40` embedded `README.md` PNGs verified on disk (`missing: []`), `docs/CROSS-PLATFORM.md` Section 16 (`v0.16.0`), `DEBRAND_CLEAN`, `NO_SECRET_LITERALS`, and `NO_LEAKED_TMP_DIRS`.
+- **1:1 Visual Screenshot Inspection (all 7 V1.16 PNGs in `docs/screenshots/`):**
+  - Inspected `Z61-ONBOARDING-BANNER.png`, `Z61-ONBOARDING-WIZARD.png`, `Z61-ONBOARDING-STARTER-PACK.png`, `Z61-ONBOARDING-MOBILE-STEPPER.png`, `full-counter-banner-daylight.png`, `full-onboarding-daylight.png`, and `full-onboarding-underlift.png` 1:1 — crisp `57% COMPLETE` banner (`Continue Setup` / `Dismiss`), master-detail 7-step rail with `Done`/`Pending` icon+text badges, clean 5-tier `3.00x -> 1.67x` + 6 canned job preview (`OIL-SYN`..`AC-SERV`), clean `344px` foldable `All Steps` drawer, and strong Daylight & Under-Lift contrast with zero clipping or overflow.
+
+### 3. Final Release Clearance
+All Part XXIX Gate 1 guardrails and V1.16 Gate 2 security, idempotency, schema, test, documentation, and visual checks are satisfied. **OpenMechanic V1.16 (`v0.16.0`) is cleared for release.**
+
 
 
 

@@ -24,11 +24,11 @@ export const QboTokenHealthSchema = z.enum(QboTokenHealthValues);
 export type QboTokenHealth = z.infer<typeof QboTokenHealthSchema>;
 
 export const QBO_ALLOWED_RETURN_TO_REGEX =
-  /^\/counter\/(settings|reports)(\?[a-zA-Z0-9_=&%-]*)?$/;
+  /^\/counter\/(settings|reports|onboarding)(\?[a-zA-Z0-9_=&%-]*)?$/;
 
 /**
  * Validates that a QBO OAuth post-callback redirect path stays strictly inside
- * `/counter/settings` or `/counter/reports` (zero open-redirect bypass vectors).
+ * `/counter/settings`, `/counter/reports`, or `/counter/onboarding` (zero open-redirect bypass vectors).
  */
 export function isValidQboReturnTo(raw: string): boolean {
   if (typeof raw !== 'string') return false;
@@ -56,7 +56,9 @@ export function normalizeQboReturnTo(raw?: string | null): string {
   }
   const trimmed = raw.trim();
   if (!isValidQboReturnTo(trimmed)) {
-    throw new Error('return_to must be an internal /counter/settings or /counter/reports path');
+    throw new Error(
+      'return_to must be an internal /counter/settings, /counter/reports, or /counter/onboarding path',
+    );
   }
   return trimmed;
 }
@@ -69,7 +71,8 @@ export const QboOAuthStartBodySchema = z
       .trim()
       .max(200)
       .refine(isValidQboReturnTo, {
-        message: 'return_to must be an internal /counter/settings or /counter/reports path',
+        message:
+          'return_to must be an internal /counter/settings, /counter/reports, or /counter/onboarding path',
       })
       .optional()
       .default('/counter/settings'),

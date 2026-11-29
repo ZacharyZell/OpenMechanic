@@ -513,12 +513,15 @@ describe('V1.6 Boomer-Proof UX, Guided Shell, Timeline, Charts & Custom Logo Bra
       // Verify HTML5 Drag-and-Drop between Dispatch Board lanes (INTAKE -> INSPECTION)
       const card = page.getByTestId(`dispatch-card-${seed.fiftyLineRoId}`);
       await card.waitFor({ state: 'visible' });
+      await card.scrollIntoViewIfNeeded();
       const targetLane = page.getByTestId('dispatch-lane-INSPECTION');
-      await card.dragTo(targetLane);
+      await card.dragTo(targetLane, { targetPosition: { x: 80, y: 24 } });
 
       await expect
-        .poll(async () =>
-          targetLane.getByTestId(`dispatch-card-${seed.fiftyLineRoId}`).count(),
+        .poll(
+          async () =>
+            targetLane.getByTestId(`dispatch-card-${seed.fiftyLineRoId}`).count(),
+          { timeout: 5000 },
         )
         .toBe(1);
 

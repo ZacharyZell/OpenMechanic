@@ -321,6 +321,7 @@ describe('Stage 2A Cross-Tenant RLS Penetration & Least-Privilege Role Enforceme
       'confirmed_fixes',
       'qbo_oauth_states',
       'qbo_sync_settings',
+      'shop_onboarding_state',
     ]) {
       await expect(pg.portalPool.query(`SELECT count(*) FROM ${tbl}`)).rejects.toMatchObject({
         code: '42501',
@@ -550,6 +551,42 @@ describe('Stage 2A Cross-Tenant RLS Penetration & Least-Privilege Role Enforceme
     await expect(
       withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
         await client.query('UPDATE qbo_sync_settings SET shop_id = $1 WHERE shop_id = $2', [shopBId, shopAId]);
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+  });
+
+  it('enforces V1.16 0016 strict cross-tenant isolation and 42501 INSERT/UPDATE guards on shop_onboarding_state', async () => {
+    const { shopAId, shopBId, advisorAId, advisorBId } = pg.seed;
+
+    await withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+      await client.query(
+        `INSERT INTO shop_onboarding_state (
+           shop_id, current_step, completed_steps_jsonb, skipped_steps_jsonb
+         ) VALUES ($1, 'rates_and_jobs', '["shop_profile"]'::jsonb, '[]'::jsonb)
+         ON CONFLICT (shop_id) DO UPDATE SET current_step = EXCLUDED.current_step`,
+        [shopAId],
+      );
+    });
+
+    // Shop B sees 0 rows for Shop A's onboarding state
+    await withTenantTx(pg.appPool, shopBId, advisorBId, async (client) => {
+      const res = await client.query('SELECT shop_id FROM shop_onboarding_state WHERE shop_id = $1', [shopAId]);
+      expect(res.rows).toHaveLength(0);
+    });
+
+    // Cross-tenant INSERT / UPDATE with Shop B shop_id inside Shop A tx fails with 42501
+    await expect(
+      withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+        await client.query(
+          `INSERT INTO shop_onboarding_state (shop_id, current_step) VALUES ($1, 'shop_profile')`,
+          [shopBId],
+        );
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    await expect(
+      withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+        await client.query('UPDATE shop_onboarding_state SET shop_id = $1 WHERE shop_id = $2', [shopBId, shopAId]);
       }),
     ).rejects.toMatchObject({ code: '42501' });
   });

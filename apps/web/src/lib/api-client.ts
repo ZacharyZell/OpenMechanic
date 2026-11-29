@@ -36,6 +36,14 @@ import type {
   QboTokenHealth,
   RepairInfoSourceType,
   UpdateQboSyncSettingsBody,
+  ApplyStarterPacksRequest,
+  ApplyStarterPacksResponse,
+  OnboardingSignalsDto,
+  OnboardingStateResponse,
+  OnboardingStepId,
+  OnboardingStepStatus,
+  OnboardingStepSummary,
+  UpdateOnboardingStateRequest,
   RepairProcedureDto,
   RoCompletedStep,
   RoProcedureProgressDto,
@@ -278,6 +286,14 @@ export type {
   QboTokenHealth,
   RepairInfoSourceType,
   UpdateQboSyncSettingsBody,
+  ApplyStarterPacksRequest,
+  ApplyStarterPacksResponse,
+  OnboardingSignalsDto,
+  OnboardingStateResponse,
+  OnboardingStepId,
+  OnboardingStepStatus,
+  OnboardingStepSummary,
+  UpdateOnboardingStateRequest,
   RepairProcedureDto,
   RoCompletedStep,
   RoProcedureProgressDto,
@@ -4192,6 +4208,30 @@ export const repairInfoApi = {
     }),
 };
 
+export const onboardingApi = {
+  getState: () => apiFetch<OnboardingStateResponse>('/v1/onboarding/state'),
+  updateState: (body: UpdateOnboardingStateRequest) =>
+    apiFetch<OnboardingStateResponse>('/v1/onboarding/state', {
+      method: 'PATCH',
+      body,
+    }),
+  applyStarterPacks: (body?: ApplyStarterPacksRequest) =>
+    apiFetch<ApplyStarterPacksResponse>('/v1/onboarding/starter-packs', {
+      method: 'POST',
+      body: body ?? {},
+    }),
+  complete: () =>
+    apiFetch<OnboardingStateResponse>('/v1/onboarding/complete', {
+      method: 'POST',
+      body: {},
+    }),
+  reset: () =>
+    apiFetch<OnboardingStateResponse>('/v1/onboarding/reset', {
+      method: 'POST',
+      body: {},
+    }),
+};
+
 export const bootstrapStatus = setupApi.bootstrapStatus;
 export const bootstrapShop = setupApi.bootstrapShop;
 export const createShop = setupApi.createShop;
@@ -4247,4 +4287,5 @@ export const apiClient = {
   stripeTerminal: stripeTerminalApi,
   inbox: inboxApi,
   repairInfo: repairInfoApi,
+  onboarding: onboardingApi,
 };

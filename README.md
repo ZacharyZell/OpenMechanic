@@ -2,7 +2,7 @@
 
 An all-in-one, self-hostable and cloud-ready open-source **Shop Management System (SMS)**, **Bay Digital Vehicle Inspection (DVI) PWA**, **Customer Approval & Payment Portal**, and **Parts Procurement & Core-Return Ledger** for independent automotive repair shops.
 
-> **Release V1.15 (`v0.15.0`) — 1-Click QuickBooks Online OAuth 2.0, Auto Token Refresh, Live QBO v3 Push/Pull & Chart-of-Accounts Auto-Mapper** — Adds dual-mode **1-Click Intuit OAuth 2.0** (Platform-Managed `QBO_CLIENT_ID`/`SECRET` or 3-Step Self-Hosted BYO Setup with 1-click Redirect URL copy, single-use `state_hash` CSRF binding, strict Intuit host allowlist, and automatic 60-minute rolling token refresh), **8-Slot Chart-of-Accounts Auto-Mapper** (`Parts`/`Labor`/`Sublet`/`Fees`/`Tax Payable`/`Core Liability`/`Discounts`/`Clearing Bank`), and **Live QBO v3 Push/Pull + Auto-Sync** (push on invoice finalize, daily local-hour worker sync via `qbo-scheduler`, idempotent `Payment` reconciliation closing `INVOICED -> CLOSED`, and `QBO_INVALID_GRANT` health badges) — building on V1.14 ALLDATA Repair Info Engine, V1.13 R.O. Writer Parity, V1.12 Automotive Data Hub, V1.11 Android APK, and V1.10 Scheduler & Campaigns.
+> **Release V1.16 (`v0.16.0`) — 7-Step Guided Shop Onboarding Wizard (`/counter/onboarding`)** — Adds a Boomer-proof **7-Step Guided Shop Onboarding Wizard** (`shop_profile`, `rates_and_jobs`, `team_and_schedule`, `accounting_and_payments`, `parts_and_repair_data`, `data_migration`, `launch_ready`) backed by PostgreSQL `shop_onboarding_state` (`0016`), **Idempotent 1-Click Starter Packs** (5-tier `COMPOUND_GRADUATED` industry parts markup curve with 40.00% GP floor + 6 essential canned jobs scaled to the shop's hourly labor rate), **OAuth `return_to` Resumption** (`state_hash` returning straight to `/counter/onboarding?step=accounting_and_payments`), and a **Dismissible `/counter` Onboarding Progress Banner** — building on V1.15 1-Click QBO OAuth, V1.14 ALLDATA Repair Info Engine, V1.13 R.O. Writer Parity, V1.12 Automotive Data Hub, and V1.11 Android APK.
 
 ---
 
@@ -111,6 +111,20 @@ An all-in-one, self-hostable and cloud-ready open-source **Shop Management Syste
 | 1-Click QBO OAuth & 8-Slot COA Auto-Mapper (`/counter/settings`) | Live QBO Two-Way Accounting Sync Panel (`/counter/reports`) |
 | --- | --- |
 | ![QBO Settings and COA Mapper](docs/screenshots/Z60-QBO-SETTINGS-CARD.png) | ![QBO Live Two-Way Sync Panel](docs/screenshots/Z60-QBO-SYNC-PANEL.png) |
+
+### 7-Step Guided Shop Onboarding Wizard (`/counter/onboarding`, `Z61`)
+
+| Counter Onboarding Progress Banner (`Z61`) | 1-Click Parts Matrix & Canned Jobs Starter Pack (`Z61`) |
+| --- | --- |
+| ![Counter Onboarding Banner](docs/screenshots/Z61-ONBOARDING-BANNER.png) | ![1-Click Parts Matrix and Canned Jobs Starter Pack](docs/screenshots/Z61-ONBOARDING-STARTER-PACK.png) |
+
+| 7-Step Guided Setup Wizard (`Daylight 1440px`) | 7-Step Guided Setup Wizard (`Under-Lift Dark 1440px`) |
+| --- | --- |
+| ![Shop Onboarding Wizard Daylight](docs/screenshots/full-onboarding-daylight.png) | ![Shop Onboarding Wizard Underlift](docs/screenshots/full-onboarding-underlift.png) |
+
+| Narrow Foldable Mobile Stepper (`344px`) | Counter Dispatch with Onboarding Progress Banner |
+| --- | --- |
+| ![Onboarding Mobile Stepper](docs/screenshots/Z61-ONBOARDING-MOBILE-STEPPER.png) | ![Counter Dispatch with Onboarding Banner](docs/screenshots/full-counter-banner-daylight.png) |
 
 ---
 

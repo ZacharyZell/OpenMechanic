@@ -50,6 +50,10 @@ import {
   UpdateQboSyncSettingsBodySchema,
   isValidQboReturnTo,
   normalizeQboReturnTo,
+  ApplyStarterPacksRequestSchema,
+  OnboardingStepIdSchema,
+  OnboardingStepIdValues,
+  UpdateOnboardingStateRequestSchema,
   UpsertScheduleExceptionBodySchema,
   buildApprovalCopyPayload,
   buildSmsShareUri,
@@ -1462,6 +1466,75 @@ describe('@openmechanic/contracts', () => {
           updated_at: '2026-11-28T12:00:00Z',
         }).cached_accounts,
       ).toHaveLength(1);
+    });
+  });
+
+  describe('V1.16 7-Step Shop Onboarding Wizard, Starter Packs & OAuth Resumption', () => {
+    it('validates all 7 OnboardingStepId values and rejects unknown step names', () => {
+      expect(OnboardingStepIdValues).toHaveLength(7);
+      for (const step of OnboardingStepIdValues) {
+        expect(OnboardingStepIdSchema.parse(step)).toBe(step);
+      }
+      expect(() => OnboardingStepIdSchema.parse('unknown_step')).toThrow();
+    });
+
+    it('enforces .strict(), <= 4 KB metadata cap, and prototype-key blocking on UpdateOnboardingStateRequestSchema', () => {
+      expect(
+        UpdateOnboardingStateRequestSchema.parse({
+          current_step: 'rates_and_jobs',
+          mark_completed: ['shop_profile'],
+          dismissed: false,
+          metadata: { selected_tier: 'starter', quickbooks_tab: 'coa' },
+        }).current_step,
+      ).toBe('rates_and_jobs');
+
+      expect(() =>
+        UpdateOnboardingStateRequestSchema.parse({
+          current_step: 'shop_profile',
+          unexpected_field: true,
+        }),
+      ).toThrow();
+
+      expect(() =>
+        UpdateOnboardingStateRequestSchema.parse({
+          metadata: { oversized: 'x'.repeat(4200) },
+        }),
+      ).toThrow(/4096/);
+
+      const protoPayload = JSON.parse('{"metadata":{"__proto__":{"polluted":true}}}');
+      expect(() => UpdateOnboardingStateRequestSchema.parse(protoPayload)).toThrow(/prototype/);
+
+      const ctorPayload = { metadata: { nested: { constructor: { prototype: {} } } } };
+      expect(() => UpdateOnboardingStateRequestSchema.parse(ctorPayload)).toThrow(/prototype/);
+    });
+
+    it('applies exact defaults on ApplyStarterPacksRequestSchema and allows /counter/onboarding QBO return_to safely', () => {
+      expect(ApplyStarterPacksRequestSchema.parse({})).toEqual({
+        apply_parts_matrix: true,
+        overwrite_parts_matrix: false,
+        apply_canned_jobs: true,
+        overwrite_canned_jobs: false,
+      });
+
+      expect(
+        QboOAuthStartBodySchema.parse({
+          return_to: '/counter/onboarding?step=accounting_and_payments',
+        }).return_to,
+      ).toBe('/counter/onboarding?step=accounting_and_payments');
+      expect(normalizeQboReturnTo('/counter/onboarding?step=accounting_and_payments')).toBe(
+        '/counter/onboarding?step=accounting_and_payments',
+      );
+
+      for (const bad of [
+        'https://evil.example',
+        '//evil.example',
+        '/counter/../admin',
+        '/portal/login',
+        '/counter/onboarding\r\nX-Test: 1',
+      ]) {
+        expect(isValidQboReturnTo(bad)).toBe(false);
+        expect(() => QboOAuthStartBodySchema.parse({ return_to: bad })).toThrow();
+      }
     });
   });
 });

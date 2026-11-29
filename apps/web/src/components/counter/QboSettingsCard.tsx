@@ -79,9 +79,13 @@ function healthBadgeVariant(
 export function QboSettingsCard({
   summary,
   onChanged,
+  returnTo = '/counter/settings',
+  onBeforeOAuthRedirect,
 }: {
   summary?: ShopIntegrationSummary;
   onChanged: () => Promise<void> | void;
+  returnTo?: string;
+  onBeforeOAuthRedirect?: () => Promise<void> | void;
 }) {
   const [oauthConfig, setOauthConfig] = useState<QboOAuthConfigDto | null>(null);
   const [syncSettings, setSyncSettings] = useState<QboSyncSettingsDto | null>(null);
@@ -215,9 +219,10 @@ export function QboSettingsCard({
 
     setBusyAction('connect');
     try {
+      await onBeforeOAuthRedirect?.();
       const res = await qboApi.startOAuth({
         environment,
-        return_to: '/counter/settings',
+        return_to: returnTo,
       });
       if (typeof window !== 'undefined') {
         window.location.assign(res.authorize_url);

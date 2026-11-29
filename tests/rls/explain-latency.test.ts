@@ -431,4 +431,79 @@ describe('Stage 2A EXPLAIN ANALYZE Composite Index & Latency Proofs (< 15 ms)', 
     }
     expect(failures).toEqual([]);
   });
+
+  it('executes V1.16 shop_onboarding_state PK and incomplete-shop index queries in < 15 ms without Seq Scan', async () => {
+    const { shopAId, advisorAId } = pg.seed;
+
+    await withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+      await client.query(
+        `INSERT INTO shop_onboarding_state (
+           shop_id, current_step, completed_steps_jsonb
+         ) VALUES ($1, 'rates_and_jobs', '["shop_profile"]'::jsonb)
+         ON CONFLICT (shop_id) DO UPDATE SET current_step = EXCLUDED.current_step`,
+        [shopAId],
+      );
+    });
+
+    await pg.adminPool.query('ANALYZE shop_onboarding_state');
+
+    const pkPlan = await withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+      await client.query('SET LOCAL enable_seqscan = off');
+      return (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT shop_id, current_step, completed_steps_jsonb, dismissed_at, completed_at
+           FROM shop_onboarding_state
+           WHERE shop_id = $1`,
+          [shopAId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+    });
+
+    const incompletePlan = await (async () => {
+      const client = await pg.adminPool.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query('SET LOCAL enable_seqscan = off');
+        const res = await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT shop_id, current_step, updated_at
+           FROM shop_onboarding_state
+           WHERE completed_at IS NULL AND dismissed_at IS NULL
+           ORDER BY updated_at DESC
+           LIMIT 25`,
+        );
+        await client.query('COMMIT');
+        return res.rows[0]!['QUERY PLAN'][0]!;
+      } finally {
+        client.release();
+      }
+    })();
+
+    const failures: string[] = [];
+    for (const [label, qPlan, expectedIdx] of [
+      ['shop_onboarding_state PK lookup', pkPlan, 'shop_onboarding_state_pkey'],
+      ['shop_onboarding_state incomplete scan', incompletePlan, 'idx_shop_onboarding_state_incomplete'],
+    ] as const) {
+      const nodes = collectPlanNodes(qPlan.Plan);
+      const seqScans = nodes.filter(
+        (n) => n['Node Type'] === 'Seq Scan' && n['Relation Name'] === 'shop_onboarding_state',
+      );
+      const idxScans = nodes.filter(
+        (n) =>
+          (n['Node Type'] === 'Index Scan' ||
+            n['Node Type'] === 'Index Only Scan' ||
+            n['Node Type'] === 'Bitmap Index Scan') &&
+          n['Index Name'] === expectedIdx,
+      );
+      if (seqScans.length > 0 || idxScans.length === 0) {
+        failures.push(`${label} (expected ${expectedIdx}): ${JSON.stringify(qPlan.Plan)}`);
+      }
+      expect(qPlan['Execution Time']).toBeLessThan(15);
+      console.info(
+        `[EXPLAIN ANALYZE] ${label}: ${qPlan['Execution Time'].toFixed(3)} ms via ${idxScans[0]?.['Index Name'] ?? seqScans[0]?.['Node Type']}`,
+      );
+    }
+    expect(failures).toEqual([]);
+  });
 });

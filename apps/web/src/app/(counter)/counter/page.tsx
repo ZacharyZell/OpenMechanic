@@ -42,6 +42,7 @@ import {
   type NormalizedDispatchCard,
 } from '@/components/counter/ro-types';
 import { useCounterShell } from '@/components/counter/CounterShell';
+import { OnboardingBanner } from '@/components/counter/OnboardingBanner';
 
 export default function DispatchBoardPage() {
   const { intakeLabel } = useCounterShell();
@@ -265,6 +266,7 @@ export default function DispatchBoardPage() {
 
   return (
     <div className="flex flex-col gap-3 min-w-0">
+      <OnboardingBanner />
       {/* Header & Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2.5 flex-wrap">

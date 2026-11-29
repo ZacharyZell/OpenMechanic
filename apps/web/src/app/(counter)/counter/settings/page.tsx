@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import {
   Archive,
   CheckCircle2,
@@ -10,9 +11,11 @@ import {
   ExternalLink,
   Image as ImageIcon,
   KeyRound,
+  ListChecks,
   Plus,
   QrCode,
   RefreshCw,
+  RotateCcw,
   Save,
   ShieldAlert,
   ShieldCheck,
@@ -55,6 +58,7 @@ import {
   backupsApi,
   formatCents,
   integrationsApi,
+  onboardingApi,
   resolveApiAssetUrl,
   settingsApi,
   setupApi,
@@ -63,6 +67,7 @@ import {
   type BackupVerifyResponse,
   type CannedJobDetail,
   type IntegrationProvider,
+  type OnboardingStateResponse,
   type ShopBackupSnapshotRecord,
   type ShopIntegrationSummary,
   type ShopNetworkInfoResponse,
@@ -259,7 +264,11 @@ interface ExtendedSettingsResponse extends ShopSettingsResponse {
 }
 
 export default function ShopSettingsPage() {
+  const router = useRouter();
   const [activeTab, setActiveTab] = useState<SettingsTab>('profile');
+  const [onboardingState, setOnboardingState] =
+    useState<OnboardingStateResponse | null>(null);
+  const [resettingOnboarding, setResettingOnboarding] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -506,7 +515,7 @@ export default function ShopSettingsPage() {
     setLoading(true);
     setErrorMsg(null);
     try {
-      const [settingsRes, teamRes, integrationsRes, backupsRes, netRes] =
+      const [settingsRes, teamRes, integrationsRes, backupsRes, netRes, obRes] =
         await Promise.all([
           settingsApi.getSettings() as Promise<ExtendedSettingsResponse>,
           settingsApi.getTeam().catch(() => ({ team: [] })),
@@ -521,7 +530,9 @@ export default function ShopSettingsPage() {
               snapshots: [] as ShopBackupSnapshotRecord[],
             })),
           settingsApi.getNetworkInfo().catch(() => null),
+          onboardingApi.getState().catch(() => null),
         ]);
+      setOnboardingState(obRes);
       hydrateFromSettings(settingsRes);
       if (teamRes.team.length > 0) {
         setTeam(teamRes.team);
@@ -977,16 +988,56 @@ export default function ShopSettingsPage() {
             Configure statutory compliance disclosures, tax rates, labor/parts markup matrices, canned jobs, and BYO adapters.
           </p>
         </div>
-        <Button
-          type="button"
-          variant="secondary"
-          size="compact"
-          loading={loading}
-          onClick={() => void loadSettings()}
-          leftIcon={<RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />}
-        >
-          Reload
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            variant="secondary"
+            size="compact"
+            onClick={() => router.push('/counter/onboarding')}
+            leftIcon={<ListChecks className="h-3.5 w-3.5" aria-hidden="true" />}
+            data-testid="settings-launch-onboarding-btn"
+          >
+            Setup Wizard
+          </Button>
+          {onboardingState &&
+            (onboardingState.is_complete || onboardingState.is_dismissed) && (
+              <Button
+                type="button"
+                variant="secondary"
+                size="compact"
+                loading={resettingOnboarding}
+                onClick={async () => {
+                  setResettingOnboarding(true);
+                  setErrorMsg(null);
+                  try {
+                    await onboardingApi.reset();
+                    router.push('/counter/onboarding');
+                  } catch (err) {
+                    setErrorMsg(
+                      err instanceof ApiError
+                        ? err.message
+                        : 'Unable to re-open onboarding wizard.',
+                    );
+                    setResettingOnboarding(false);
+                  }
+                }}
+                leftIcon={<RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />}
+                data-testid="settings-reset-onboarding-btn"
+              >
+                Re-open Setup Wizard
+              </Button>
+            )}
+          <Button
+            type="button"
+            variant="secondary"
+            size="compact"
+            loading={loading}
+            onClick={() => void loadSettings()}
+            leftIcon={<RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />}
+          >
+            Reload
+          </Button>
+        </div>
       </div>
 
       {/* Tabs */}

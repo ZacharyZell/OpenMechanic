@@ -13,6 +13,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import {
   BarChart3,
   BellRing,
+  BookOpenCheck,
   Boxes,
   Building2,
   CalendarClock,
@@ -374,7 +375,9 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
           ? 'Specials, Retention & Campaigns'
           : pathname.startsWith('/counter/inbox')
             ? 'SMS Inbox'
-            : pathname.startsWith('/counter/data-hub')
+            : pathname.startsWith('/counter/repair-info')
+              ? 'Repair Info Engine'
+              : pathname.startsWith('/counter/data-hub')
             ? 'Automotive Data Hub'
             : pathname.startsWith('/counter/schedule')
             ? 'Appointments & Messages'
@@ -470,6 +473,14 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
       active: pathname.startsWith('/counter/data-hub'),
       Icon: Database,
       testId: 'nav-data-hub',
+    },
+    {
+      href: '/counter/repair-info',
+      label: 'Repair Info',
+      shortcut: null,
+      active: pathname.startsWith('/counter/repair-info'),
+      Icon: BookOpenCheck,
+      testId: 'nav-repair-info',
     },
   ];
 

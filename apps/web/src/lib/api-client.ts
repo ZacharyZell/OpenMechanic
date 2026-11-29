@@ -3,9 +3,41 @@ import type {
   AccountingSyncMode,
   AccountingSyncRecordDto,
   AccountingSyncStatus,
+  AddConfirmedFixToRoBody,
   AdjustInventoryBody,
   ApplyRoPromoBody,
   AseCertificationCode,
+  CommercialComponentLocationEntry,
+  CommercialHydrateBody,
+  CommercialHydrateKind,
+  CommercialHydrateMode,
+  CommercialHydrateResponse,
+  CommercialProcedureEntry,
+  CommercialWiringDiagramEntry,
+  ConfirmedFixDto,
+  CreateConfirmedFixBody,
+  CreateRepairProcedureBody,
+  CreateWiringDiagramBody,
+  DtcBranchNode,
+  DtcDiagnosticTreeDto,
+  DtcTestType,
+  ImportFsmProcedureBody,
+  ProcedureCaution,
+  ProcedureStep,
+  ProcedureSystemCategory,
+  ProcedureTorqueSpec,
+  RepairInfoSourceType,
+  RepairProcedureDto,
+  RoCompletedStep,
+  RoProcedureProgressDto,
+  RoRecordedTorque,
+  TorqueUnit,
+  UpsertRoProcedureProgressBody,
+  VerifiedFixPart,
+  WiringDiagramDto,
+  WiringPinoutEntry,
+  WiringSystemCategory,
+  WiringWireLegendEntry,
   CollectTerminalPaymentBody,
   CommitCycleCountBody,
   CreateTerminalPaymentIntentBody,
@@ -207,6 +239,38 @@ export type {
   TpmsRelearnMode,
   UpsertInventoryItemBody,
   UpsertNhtsaSyncScheduleBody,
+  AddConfirmedFixToRoBody,
+  CommercialComponentLocationEntry,
+  CommercialHydrateBody,
+  CommercialHydrateKind,
+  CommercialHydrateMode,
+  CommercialHydrateResponse,
+  CommercialProcedureEntry,
+  CommercialWiringDiagramEntry,
+  ConfirmedFixDto,
+  CreateConfirmedFixBody,
+  CreateRepairProcedureBody,
+  CreateWiringDiagramBody,
+  DtcBranchNode,
+  DtcDiagnosticTreeDto,
+  DtcTestType,
+  ImportFsmProcedureBody,
+  ProcedureCaution,
+  ProcedureStep,
+  ProcedureSystemCategory,
+  ProcedureTorqueSpec,
+  RepairInfoSourceType,
+  RepairProcedureDto,
+  RoCompletedStep,
+  RoProcedureProgressDto,
+  RoRecordedTorque,
+  TorqueUnit,
+  UpsertRoProcedureProgressBody,
+  VerifiedFixPart,
+  WiringDiagramDto,
+  WiringPinoutEntry,
+  WiringSystemCategory,
+  WiringWireLegendEntry,
   AseCertificationCode,
   AutomationChannel,
   AutomationRuleDto,
@@ -3917,6 +3981,163 @@ export const inboxApi = {
     }),
 };
 
+export const repairInfoApi = {
+  listWiringDiagrams: (params?: {
+    system_category?: string;
+    make?: string;
+    model?: string;
+    year?: number | string;
+    q?: string;
+    limit?: number;
+    offset?: number;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.system_category) qs.set('system_category', params.system_category);
+    if (params?.make) qs.set('make', params.make);
+    if (params?.model) qs.set('model', params.model);
+    if (params?.year !== undefined && params?.year !== '') {
+      qs.set('year', String(params.year));
+    }
+    if (params?.q) qs.set('q', params.q);
+    if (params?.limit !== undefined) qs.set('limit', String(params.limit));
+    if (params?.offset !== undefined) qs.set('offset', String(params.offset));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return apiFetch<{ items: WiringDiagramDto[]; total: number }>(
+      `/v1/repair-info/wiring-diagrams${suffix}`,
+    );
+  },
+  getWiringDiagram: (id: string) =>
+    apiFetch<{ diagram: WiringDiagramDto }>(
+      `/v1/repair-info/wiring-diagrams/${encodeURIComponent(id)}`,
+    ),
+  createWiringDiagram: (body: CreateWiringDiagramBody) =>
+    apiFetch<{ diagram: WiringDiagramDto }>('/v1/repair-info/wiring-diagrams', {
+      method: 'POST',
+      body,
+    }),
+  deleteWiringDiagram: (id: string) =>
+    apiFetch<{ ok: boolean; id: string }>(
+      `/v1/repair-info/wiring-diagrams/${encodeURIComponent(id)}`,
+      { method: 'DELETE' },
+    ),
+  listProcedures: (params?: {
+    system_category?: string;
+    make?: string;
+    model?: string;
+    year?: number | string;
+    q?: string;
+    limit?: number;
+    offset?: number;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.system_category) qs.set('system_category', params.system_category);
+    if (params?.make) qs.set('make', params.make);
+    if (params?.model) qs.set('model', params.model);
+    if (params?.year !== undefined && params?.year !== '') {
+      qs.set('year', String(params.year));
+    }
+    if (params?.q) qs.set('q', params.q);
+    if (params?.limit !== undefined) qs.set('limit', String(params.limit));
+    if (params?.offset !== undefined) qs.set('offset', String(params.offset));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return apiFetch<{ items: RepairProcedureDto[]; total: number }>(
+      `/v1/repair-info/procedures${suffix}`,
+    );
+  },
+  getProcedure: (id: string) =>
+    apiFetch<{ procedure: RepairProcedureDto }>(
+      `/v1/repair-info/procedures/${encodeURIComponent(id)}`,
+    ),
+  createProcedure: (body: CreateRepairProcedureBody) =>
+    apiFetch<{ procedure: RepairProcedureDto }>('/v1/repair-info/procedures', {
+      method: 'POST',
+      body,
+    }),
+  importFsmProcedure: (body: ImportFsmProcedureBody) =>
+    apiFetch<{ procedure: RepairProcedureDto }>(
+      '/v1/repair-info/procedures/import-fsm',
+      { method: 'POST', body },
+    ),
+  getRoProcedureProgress: (roId: string, procedureId: string) =>
+    apiFetch<{ progress: RoProcedureProgressDto }>(
+      `/v1/repair-info/ros/${encodeURIComponent(roId)}/procedures/${encodeURIComponent(procedureId)}/progress`,
+    ),
+  upsertRoProcedureProgress: (
+    roId: string,
+    procedureId: string,
+    body: UpsertRoProcedureProgressBody,
+  ) =>
+    apiFetch<{ progress: RoProcedureProgressDto }>(
+      `/v1/repair-info/ros/${encodeURIComponent(roId)}/procedures/${encodeURIComponent(procedureId)}/progress`,
+      { method: 'PUT', body },
+    ),
+  listDtcTrees: (params?: {
+    dtc_code?: string;
+    make?: string;
+    model?: string;
+    q?: string;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.dtc_code) qs.set('dtc_code', params.dtc_code);
+    if (params?.make) qs.set('make', params.make);
+    if (params?.model) qs.set('model', params.model);
+    if (params?.q) qs.set('q', params.q);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return apiFetch<{ items: DtcDiagnosticTreeDto[] }>(
+      `/v1/repair-info/dtc-trees${suffix}`,
+    );
+  },
+  getDtcTree: (id: string) =>
+    apiFetch<{ tree: DtcDiagnosticTreeDto }>(
+      `/v1/repair-info/dtc-trees/${encodeURIComponent(id)}`,
+    ),
+  listConfirmedFixes: (params?: {
+    dtc_code?: string;
+    make?: string;
+    model?: string;
+    year?: number | string;
+    q?: string;
+    limit?: number;
+    offset?: number;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.dtc_code) qs.set('dtc_code', params.dtc_code);
+    if (params?.make) qs.set('make', params.make);
+    if (params?.model) qs.set('model', params.model);
+    if (params?.year !== undefined && params?.year !== '') {
+      qs.set('year', String(params.year));
+    }
+    if (params?.q) qs.set('q', params.q);
+    if (params?.limit !== undefined) qs.set('limit', String(params.limit));
+    if (params?.offset !== undefined) qs.set('offset', String(params.offset));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return apiFetch<{ items: ConfirmedFixDto[]; total: number }>(
+      `/v1/repair-info/confirmed-fixes${suffix}`,
+    );
+  },
+  createConfirmedFix: (body: CreateConfirmedFixBody) =>
+    apiFetch<{ confirmed_fix: ConfirmedFixDto }>(
+      '/v1/repair-info/confirmed-fixes',
+      { method: 'POST', body },
+    ),
+  addConfirmedFixToRo: (id: string, body: AddConfirmedFixToRoBody) =>
+    apiFetch<{
+      ok: boolean;
+      job_id: string;
+      ro_id: string;
+      added_lines_count: number;
+      version: number;
+    }>(
+      `/v1/repair-info/confirmed-fixes/${encodeURIComponent(id)}/add-to-ro`,
+      { method: 'POST', body },
+    ),
+  hydrateCommercialRepairInfo: (body: CommercialHydrateBody) =>
+    apiFetch<CommercialHydrateResponse>('/v1/repair-info/commercial/hydrate', {
+      method: 'POST',
+      body,
+    }),
+};
+
 export const bootstrapStatus = setupApi.bootstrapStatus;
 export const bootstrapShop = setupApi.bootstrapShop;
 export const createShop = setupApi.createShop;
@@ -3971,4 +4192,5 @@ export const apiClient = {
   qbo: qboApi,
   stripeTerminal: stripeTerminalApi,
   inbox: inboxApi,
+  repairInfo: repairInfoApi,
 };

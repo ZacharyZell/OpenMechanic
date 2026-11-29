@@ -830,6 +830,65 @@ Verified all 3 Round 1 blockers cleanly resolved in `docs/plan/07-v113-ro-writer
 ### 3. Final Release Clearance
 All Part XXIII Gate 1 guardrails and V1.13 Gate 2 checks are satisfied. **OpenMechanic V1.13 (`v0.13.0`) is cleared for release.**
 
+---
+
+## Part XXV: V1.14 (`v0.14.0`) ALLDATA Repair Info Software Engine — Gate 1 (Pre-Build) Audit
+
+**Audit Date:** 2026-11-28  
+**Reviewed Documents:** `docs/research/11-alldata-repair-engine.md` (268 lines), `docs/plan/08-v114-alldata-repair-engine-plan.md` (644 lines)  
+**Verdict:** **`[V1.14 GATE 1: APPROVED]`**
+
+### 1. Gate 1 Rubric Verification Summary
+- **SVG XSS Firewall (`Z57` `InteractiveWiringViewer.tsx` + `validateAndSanitizeWiringSvg`):**
+  - Server-side write path (`POST /v1/repair-info/wiring-diagrams`) explicitly rejects unsafe SVGs with `422 UNSAFE_SVG_CONTENT` (never silent stripping) using an allowlist grammar (`<= 512 KB`, no `<!DOCTYPE`/`<!ENTITY`, no `<script>`/`<foreignObject>`/`<iframe>`/`<object>`/`<embed>`/`<animate>`/`<set>`, no `on*` handlers, no `javascript:`/`vbscript:`/`data:text/html` or external `http(s)`/`//` URIs, local `#id` only on `<use>`, no `@import`/`expression(`/external `url()` in CSS), paired with defense-in-depth `sanitizeWiringSvgForRender` on API read and `DOMParser` validation inside `InteractiveWiringViewer.tsx`.
+- **Legal/IP Boundary (`17 U.S.C. § 102(b)`), FSM Reuse & Confirmed-Fix Engine (`Z58`, `Z59`):**
+  - 5 Apache-2.0 generic reference wiring SVGs, 12 generic automotive SOP templates, and 12 classic SAE J2012 DTC diagnostic trees contain strictly educational/objective mechanical facts (zero copyrighted OEM schematics or repair prose).
+  - FSM import (`POST /v1/repair-info/procedures/import-fsm`) reads only tenant-owned `shop_fsm_documents` under RLS (`404 MANUAL_NOT_FOUND` cross-tenant).
+  - Confirmed-fix auto-harvesting (`harvestConfirmedFixesForRo`) runs inside `runTenantTx` on `'INVOICED'` / `'CLOSED'` transitions (`uq_confirmed_fixes_shop_ro_dtc` prevents duplicates, zero `unit_cost_cents`/`core_cost_cents` or customer/VIN PII stored), and `add-to-ro` enforces `422 RO_LOCKED` / `409 VERSION_CONFLICT`.
+- **Commercial Adapter Hydration (`KnowledgeAndLaborProvider`):**
+  - `MotorDaasAdapter`, `AutodataAdapter`, `HaynesProAdapter` enforce `assertOfficialLaborApiOnly` (`403 SCRAPING_FORBIDDEN`), `428 PARTNER_CREDENTIALS_REQUIRED` in `LIVE` mode without keys, `422 UNSAFE_SVG_CONTENT` on hydrated SVGs, and explicit `is_sandbox: true` badging in opt-in `SANDBOX` mode.
+- **Database, RLS & Seed Isolation (`0014`):**
+  - All 5 new tables (`repair_wiring_diagrams`, `repair_procedures`, `ro_procedure_progress`, `dtc_diagnostic_trees`, `confirmed_fixes`) enforce `ENABLE + FORCE ROW LEVEL SECURITY`, `om_app` tenant policies (`shop_id IS NULL OR shop_id = current_shop_id` select on global+shop catalogs, strict tenant-only writes), `REVOKE ALL FROM om_portal`, and composite + `pg_trgm` GIN indexes (`< 15 ms`). `seedTwoShops()` stays 100% untouched.
+
+### 2. Non-Negotiable V1.14 Stage 2 Engineering Guardrails
+- Implement `validateAndSanitizeWiringSvg` with a real tag/attribute tokenizer (rejecting `<![CDATA[`, obfuscated numeric/hex XML entities `&#...;` and CSS backslashes `\` inside URI/`style`/`<style>` blocks) rather than brittle regex alone, so `&#x6a;avascript:` or `<style>\65 xpression(` cannot bypass `422 UNSAFE_SVG_CONTENT`.
+- In `POST /v1/repair-info/confirmed-fixes/:id/add-to-ro`, keep generated `PART` lines `inventory_item_id: null` (or reserve stock atomically via `reconcileRoPartStock` if linking a stock SKU) and pass explicit `unitPriceCents: part.unit_price_cents ?? 0` into `resolveNewLineItemFinancials` so invoice finalization (`V1.13` stock checks) stays 100% consistent.
+- Enforce `ENABLE + FORCE ROW LEVEL SECURITY` + `REVOKE ALL FROM om_portal` on all 5 `0014` tables, keep `seedTwoShops()` untouched (`1` customer invariant), verify `422 UNSAFE_SVG_CONTENT` across `<script>`, `onload=`, `<foreignObject>`, and `javascript:`/`https:` `<use>` vectors, and pass `DEBRAND_CLEAN` + `NO_SECRET_LITERALS` + `1440px`/`720px`/`344px` Light/Dark `axe-core`.
+
+---
+
+## Part XXVI: V1.14 (`v0.14.0`) ALLDATA Repair Info Software Engine — Gate 2 Ship Audit
+
+**Audit Date:** 2026-11-28  
+**Reviewed Artifacts:** Migration `0014_repair_info_wiring_and_confirmed_fixes.sql`, `packages/contracts/src/v114.ts`, `packages/db/src/seed.ts`, `apps/api/src/routes/repair-info.ts`, `apps/api/src/repair-info-harvester.ts`, `apps/web/src/components/ui/InteractiveWiringViewer.tsx`, `README.md`, `docs/CROSS-PLATFORM.md`, `docs/screenshots/full-repair-info-*.png`, and full post-edit verification runs  
+**Verdict:** **`[V1.14 SHIP: APPROVED]`**
+
+### 1. Gate 2 Remediation & Guardrail Verification
+- **Round 1 Visual Defect Resolved (`#277` -> `#278`–`#280`):**
+  - Round 1 Gate 2 flagged `flex-shrink: 1` squishing inside the `max-h-[360px] overflow-y-auto` Connector Pinouts Drawer of `apps/web/src/components/ui/InteractiveWiringViewer.tsx` (lines 790 & 810), which had sliced `Pin 6` and `Pin 14` voltage/ohm lines in `Z57-WIRING-VIEWER.png` and `full-repair-info-wiring-{daylight,underlift}.png`.
+  - Verified `@design-system-owner` added `shrink-0` on pinout `<button>` rows (`w-full` headers + `pr-1 print:pr-0` container), `@openmechanic/web` rebuilt cleanly (`25/25` static pages), `@qa-security-verifier` re-passed `stage16-v114.spec.ts` (`3/3`, `18.84s`), and `@release-packager` refreshed `docs/screenshots/full-repair-info-wiring-daylight.png`.
+- **Part XXV Stage 2 Engineering Guardrails Verified Directly in Code:**
+  - **SVG XSS Tokenizer (`packages/contracts/src/v114.ts`):** `validateAndSanitizeWiringSvg` uses a deterministic tag/attribute tokenizer enforcing `MAX_WIRING_SVG_BYTES = 524288` (`512 KB`), explicit `<svg>` allowlists, rejection of `<![CDATA[`, `<!DOCTYPE`/`<!ENTITY`/`<!ELEMENT`/`<!ATTLIST`, numeric/hex XML entities `&#...;`, CSS backslashes `\`, `on*` handlers, `@import`/`expression(`/external `url()`, and non-fragment `<use>` `href`/`xlink:href` -> `422 UNSAFE_SVG_CONTENT`, plus `sanitizeWiringSvgForRender` on API reads and `DOMParser` validation inside `InteractiveWiringViewer.tsx`.
+  - **Confirmed-Fix RO Integration & Cost/PII Isolation (`apps/api/src/repair-info-harvester.ts`, `apps/api/src/routes/repair-info.ts`):** `harvestConfirmedFixesForRo` runs inside `runTenantTx` on `'INVOICED'` / `'CLOSED'` transitions (`uq_confirmed_fixes_shop_ro_dtc` idempotency, strictly `VerifiedFixPartSchema` without `unit_cost_cents`/`core_cost_cents` or customer/VIN PII), and `POST /v1/repair-info/confirmed-fixes/:id/add-to-ro` enforces `422 RO_LOCKED`, `409 VERSION_CONFLICT`, `inventory_item_id: null`, and explicit `unitPriceCents: part.unit_price_cents ?? 0` passed into `resolveNewLineItemFinancials`.
+  - **`0014` RLS & Seed Isolation (`packages/db/migrations/0014_repair_info_wiring_and_confirmed_fixes.sql`, `packages/db/src/seed.ts`):** All 5 tables (`repair_wiring_diagrams`, `repair_procedures`, `ro_procedure_progress`, `dtc_diagnostic_trees`, `confirmed_fixes`) enforce `ENABLE + FORCE ROW LEVEL SECURITY` and `REVOKE ALL FROM om_portal`; `seedTwoShops()` remained untouched while `seedV114RepairCatalogs` + `seedV114DemoExtras` run only inside `seedGenuineMotorsDemoExtras`.
+
+### 2. Independent Post-Edit Verification Results
+- `pnpm typecheck`: `9/9` packages passed (`exit 0`).
+- `@openmechanic/contracts`: `1/1` file, `25/25` passed (`validateAndSanitizeWiringSvg`, `VerifiedFixPartSchema`, V1.14 schemas).
+- `@openmechanic/adapters`: `1/1` file, `13/13` passed (`MotorDaasAdapter`, `AutodataAdapter`, `HaynesProAdapter` `428 LIVE` vs `SANDBOX`).
+- `@openmechanic/finance`: `2/2` files, `26/26` passed.
+- `@openmechanic/db`: `1/1` file, `7/7` passed (`0014` + `seedV114RepairCatalogs` + `seedV114DemoExtras`).
+- `@openmechanic/worker`: `1/1` file, `12/12` passed.
+- `@openmechanic/api`: `14/14` files, `54/54` passed (`v114.test.ts` `6/6`).
+- `@openmechanic/rls-tests`: `4/4` files, `19/19` passed on live PG17 (`EXPLAIN ANALYZE < 15 ms`, zero `Seq Scan`: `repair_wiring_diagrams` `0.010 ms`, `repair_procedures` `0.011 ms`, `dtc_diagnostic_trees` `0.014 ms`, `confirmed_fixes` shop+dtc `0.008 ms`, symptom `0.009 ms`).
+- Cross-verification (`#275`, `#278`–`#280`): `pnpm --filter @openmechanic/web build` (`25/25` static pages), `stage16-v114.spec.ts` (`3/3` in `18.84s`; full `15/15` E2E suite `48/48` in `366.06s` on `#275` across `1440px`/`720px`/`344px` Daylight & Under-Lift, `0` `axe-core` `color-contrast` violations), `32/32` embedded `README.md` PNGs present on disk (`missing: []`), `docs/CROSS-PLATFORM.md` Section 14 (`v0.14.0`), `DEBRAND_CLEAN`, `NO_SECRET_LITERALS`, and `NO_LEAKED_TMP_DIRS`.
+- **1:1 Visual Screenshot Inspection (9 V1.14 captures incl. refreshed `Z57` pair):**
+  - Inspected `Z57-WIRING-VIEWER.png`, `Z58-PROCEDURES-TORQUE.png`, `Z59-DTC-CONFIRMED-FIXES.png`, `docs/screenshots/full-repair-info-wiring-daylight.png`, `full-repair-info-wiring-underlift.png`, `full-repair-info-procedures-{daylight,underlift}.png`, and `full-repair-info-fixes-{daylight,underlift}.png` 1:1 — all Connector Pinouts rows (`Pin 16`, `Pin 6`, `Pin 14`), SOP checklist + `In Spec` torque badges, P0420 DTC diagnostic branch buttons, Confirmed Fixes Add-to-RO cards, and `SANDBOX PREVIEW` hydration viewer render with crisp contrast and zero clipping or overlap.
+
+### 3. Final Release Clearance
+All Part XXV Gate 1 guardrails, Round 1 pinout fix verification, and V1.14 Gate 2 security, schema, test, documentation, and visual checks are satisfied. **OpenMechanic V1.14 (`v0.14.0`) is cleared for release.**
+
+
 
 
 

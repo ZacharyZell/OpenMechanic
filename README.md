@@ -2,7 +2,7 @@
 
 An all-in-one, self-hostable and cloud-ready open-source **Shop Management System (SMS)**, **Bay Digital Vehicle Inspection (DVI) PWA**, **Customer Approval & Payment Portal**, and **Parts Procurement & Core-Return Ledger** for independent automotive repair shops.
 
-> **Release V1.13 (`v0.13.0`) — Full R.O. Writer Parity Suite** — Adds **Parts Stockroom Inventory, Cycle Counts & 49 CFR § 574.5 Tire/DOT** (`/counter/inventory` with atomic `FOR UPDATE` RO reserve/consume/release lifecycle, `BigInt` weighted moving-average cost, immutable `inventory_movements` ledger, shrinkage cycle counts, and DOT TIN age advisory + TPMS relearn notes), **QuickBooks Online Two-Way Sync & Stripe Terminal Tap-to-Pay** (`428`-gated `LIVE` + badged `SANDBOX` preview modes, `QBO_SYNC`/`TERMINAL_COLLECT` idempotency, unified `settleStripeTerminalPayment` webhook/collect dedup), **Live 2-Way SMS Inbox** (`/counter/inbox` with TCPA `STOP` `422 SMS_OPTED_OUT` guard & `sms:` fallback), **`2" × 2"` Oil Sticker & `80mm` Thermal POS Receipt** (`/counter/ro/[id]/sticker` & `/receipt`), **Mobile VIN Scanner** across Data Hub & Bay, and **1,316 Objective US Vehicle Specs / 175 Maintenance Schedules / Scheduled NHTSA Sync** — building on V1.12 Automotive Data Hub & Punchout, V1.11 Unified Entry Toggle & Android APK, V1.10 Business Scheduler & TCPA Campaigns, and V1.9 `/drivers` PWA.
+> **Release V1.14 (`v0.14.0`) — ALLDATA-Grade Repair Info Software Engine** — Adds **Interactive Repair Info Engine** (`/counter/repair-info` deep-linked from Counter RO & Bay DVI): **Interactive Wiring Diagram & Pinout Viewer** (`Z57` pan/zoom/wire-highlight, 5 original Apache-2.0 generic educational circuits, strict `422 UNSAFE_SVG_CONTENT` SVG XSS firewall), **Step-by-Step Repair Procedures & Torque Verification** (`Z58` 12 original general SOPs, tenant-isolated `shop_fsm_documents` FSM import, and per-RO step checklist + `FT_LB`/`NM`/`IN_LB` `In Spec` verification), and **DTC Diagnostic Trees, Auto-Harvested Confirmed Fixes & Commercial Adapter Hydration** (`Z59` Pass/Fail troubleshooting, 1-click Add-to-RO, and `428`-gated `MOTOR DaaS`/`Autodata`/`HaynesPro` + badged `SANDBOX` preview) — building on V1.13 R.O. Writer Parity, V1.12 Automotive Data Hub, V1.11 Android APK, V1.10 Scheduler & Campaigns, and V1.9 `/drivers` PWA.
 
 ---
 
@@ -95,6 +95,16 @@ An all-in-one, self-hostable and cloud-ready open-source **Shop Management Syste
 | Stripe Terminal Tap-to-Pay Drawer (`Z55`) | `2" × 2"` Oil Sticker & `80mm` Thermal POS Receipt (`Z56`) |
 | --- | --- |
 | ![Stripe Terminal Tap-to-Pay](docs/screenshots/Z55-STRIPE-TERMINAL.png) | ![2x2 Oil Service Sticker](docs/screenshots/Z56-OIL-STICKER-2X2.png) ![80mm Thermal POS Receipt](docs/screenshots/Z56-THERMAL-RECEIPT-80MM.png) |
+
+### ALLDATA-Grade Repair Info Engine (`/counter/repair-info`)
+
+| Interactive Wiring & Pinout Viewer (`Z57`) | Step-by-Step SOPs & Torque Specs (`Z58`) |
+| --- | --- |
+| ![Interactive Wiring Viewer](docs/screenshots/full-repair-info-wiring-daylight.png) | ![Procedures and Torque](docs/screenshots/full-repair-info-procedures-daylight.png) |
+
+| Pass/Fail DTC Trees, Confirmed Fixes & Adapter Hydration (`Z59`) |
+| --- |
+| ![DTC Trees and Confirmed Fixes](docs/screenshots/full-repair-info-fixes-daylight.png) |
 
 ---
 

@@ -3,6 +3,9 @@ import type { Pool, PoolClient } from 'pg';
 import { NHTSA_ODI_TSB_SAMPLES } from './data/nhtsa-tsb-sample.js';
 import { US_MAINTENANCE_SCHEDULES } from './data/maintenance-schedules.js';
 import { US_VEHICLE_SERVICE_SPECS_ALL } from './data/us-vehicle-specs.js';
+import { BUILT_IN_WIRING_DIAGRAMS } from './data/repair-wiring-diagrams.js';
+import { BUILT_IN_REPAIR_PROCEDURES } from './data/repair-procedures.js';
+import { BUILT_IN_DTC_TREES } from './data/dtc-diagnostic-trees.js';
 
 export interface SeedResult {
   orgAId: string;
@@ -3099,6 +3102,10 @@ export async function seedGenuineMotorsDemoExtras(pool: Pool, seed: SeedResult):
 
   // V1.13 Stockroom Tires, Opening Movements, DOT TIN Registrations & NHTSA Sync Schedule
   await seedV113DemoExtras(pool, seed);
+
+  // V1.14 Built-In Generic Repair Info Catalogs (5 SVGs, 12 SOPs, 12 DTC Trees) + Shop A Confirmed Fixes
+  await seedV114RepairCatalogs(pool);
+  await seedV114DemoExtras(pool, seed);
 }
 
 export interface SeedV113DemoExtrasResult {
@@ -3546,6 +3553,287 @@ export async function seedObjectiveCatalogs(
     }
 
     return { specsUpserted, maintenanceSchedulesInserted, tsbsUpserted };
+  } catch (err) {
+    if (isPool) {
+      try {
+        await client.query('ROLLBACK');
+      } catch {
+        // ignore rollback error
+      }
+    }
+    throw err;
+  } finally {
+    if (isPool) {
+      client.release();
+    }
+  }
+}
+
+export interface SeedV114CatalogsResult {
+  wiringDiagramsInserted: number;
+  proceduresInserted: number;
+  dtcTreesInserted: number;
+}
+
+/**
+ * Idempotently seeds the built-in V1.14 global generic repair info catalogs
+ * (`shop_id = NULL`, `source_type = 'BUILT_IN'`, 17 U.S.C. § 102(b) generic engineering):
+ * 5 interactive SVG wiring schematics, 12 generic SOPs, and 12 classic SAE J2012 DTC trees.
+ * Leaves seedTwoShops() 100% untouched.
+ */
+export async function seedV114RepairCatalogs(
+  poolOrClient: Pool | PoolClient,
+): Promise<SeedV114CatalogsResult> {
+  const isPool = !('release' in poolOrClient && typeof (poolOrClient as PoolClient).release === 'function');
+  const client: PoolClient = isPool
+    ? await (poolOrClient as Pool).connect()
+    : (poolOrClient as PoolClient);
+
+  try {
+    if (isPool) {
+      await client.query('BEGIN');
+    }
+
+    let wiringDiagramsInserted = 0;
+    for (const diag of BUILT_IN_WIRING_DIAGRAMS) {
+      const res = await client.query(
+        `INSERT INTO public.repair_wiring_diagrams (
+           shop_id, title, system_category, make, model, year_from, year_to, engine,
+           diagram_format, svg_content, pinouts_jsonb, wire_legend_jsonb, source_type, is_active
+         ) VALUES (
+           NULL, $1, $2, $3, $4, $5, $6, $7,
+           'SVG', $8, $9::jsonb, $10::jsonb, 'BUILT_IN', true
+         )
+         ON CONFLICT (
+           coalesce(shop_id, '00000000-0000-0000-0000-000000000000'::uuid),
+           lower(title),
+           lower(coalesce(make, '')),
+           lower(coalesce(model, '')),
+           coalesce(year_from, 0),
+           coalesce(year_to, 0)
+         ) DO NOTHING`,
+        [
+          diag.title,
+          diag.systemCategory,
+          diag.make,
+          diag.model,
+          diag.yearFrom,
+          diag.yearTo,
+          diag.engine,
+          diag.svgContent,
+          JSON.stringify(diag.pinouts),
+          JSON.stringify(diag.wireLegend),
+        ],
+      );
+      wiringDiagramsInserted += res.rowCount ?? 0;
+    }
+
+    let proceduresInserted = 0;
+    for (const proc of BUILT_IN_REPAIR_PROCEDURES) {
+      const res = await client.query(
+        `INSERT INTO public.repair_procedures (
+           shop_id, title, system_category, make, model, year_from, year_to, engine,
+           estimated_hours, special_tools_jsonb, torque_specs_jsonb, cautions_jsonb, steps_jsonb,
+           source_type, is_active
+         ) VALUES (
+           NULL, $1, $2, $3, $4, $5, $6, $7,
+           $8, $9::jsonb, $10::jsonb, $11::jsonb, $12::jsonb,
+           'BUILT_IN', true
+         )
+         ON CONFLICT (
+           coalesce(shop_id, '00000000-0000-0000-0000-000000000000'::uuid),
+           lower(title),
+           lower(coalesce(make, '')),
+           lower(coalesce(model, '')),
+           coalesce(year_from, 0),
+           coalesce(year_to, 0)
+         ) DO NOTHING`,
+        [
+          proc.title,
+          proc.systemCategory,
+          proc.make,
+          proc.model,
+          proc.yearFrom,
+          proc.yearTo,
+          proc.engine,
+          proc.estimatedHours.toFixed(2),
+          JSON.stringify(proc.specialTools),
+          JSON.stringify(proc.torqueSpecs),
+          JSON.stringify(proc.cautions),
+          JSON.stringify(proc.steps),
+        ],
+      );
+      proceduresInserted += res.rowCount ?? 0;
+    }
+
+    let dtcTreesInserted = 0;
+    for (const tree of BUILT_IN_DTC_TREES) {
+      const res = await client.query(
+        `INSERT INTO public.dtc_diagnostic_trees (
+           shop_id, dtc_code, make, model, year_from, year_to,
+           title, system_category, summary, symptoms_jsonb, branches_jsonb,
+           source_type, is_active
+         ) VALUES (
+           NULL, $1, $2, $3, $4, $5,
+           $6, $7, $8, $9::jsonb, $10::jsonb,
+           'BUILT_IN', true
+         )
+         ON CONFLICT (
+           coalesce(shop_id, '00000000-0000-0000-0000-000000000000'::uuid),
+           lower(dtc_code),
+           lower(coalesce(make, '')),
+           lower(coalesce(model, '')),
+           coalesce(year_from, 0),
+           coalesce(year_to, 0)
+         ) DO NOTHING`,
+        [
+          tree.dtcCode,
+          tree.make,
+          tree.model,
+          tree.yearFrom,
+          tree.yearTo,
+          tree.title,
+          tree.systemCategory,
+          tree.summary,
+          JSON.stringify(tree.symptoms),
+          JSON.stringify(tree.branches),
+        ],
+      );
+      dtcTreesInserted += res.rowCount ?? 0;
+    }
+
+    if (isPool) {
+      await client.query('COMMIT');
+    }
+
+    return { wiringDiagramsInserted, proceduresInserted, dtcTreesInserted };
+  } catch (err) {
+    if (isPool) {
+      try {
+        await client.query('ROLLBACK');
+      } catch {
+        // ignore rollback error
+      }
+    }
+    throw err;
+  } finally {
+    if (isPool) {
+      client.release();
+    }
+  }
+}
+
+export interface SeedV114DemoExtrasResult {
+  confirmedFixesSeeded: number;
+}
+
+/**
+ * Idempotently populates V1.14 Shop A demo confirmed fixes (zero wholesale costs or customer PII).
+ * Leaves seedTwoShops() untouched.
+ */
+export async function seedV114DemoExtras(
+  poolOrClient: Pool | PoolClient,
+  seed: SeedResult,
+): Promise<SeedV114DemoExtrasResult> {
+  const isPool = !('release' in poolOrClient && typeof (poolOrClient as PoolClient).release === 'function');
+  const client: PoolClient = isPool
+    ? await (poolOrClient as Pool).connect()
+    : (poolOrClient as PoolClient);
+
+  try {
+    if (isPool) {
+      await client.query('BEGIN');
+    }
+
+    const demoFixes = [
+      {
+        dtcCode: 'P0420',
+        make: 'Toyota',
+        model: 'Camry',
+        yearFrom: 2018,
+        yearTo: 2024,
+        engine: '2.5L A25A-FKS',
+        symptom: 'MIL on with catalyst efficiency below threshold and steady upstream oscillation mirroring downstream sensor',
+        fixTitle: 'Replace Bank 1 Catalytic Converter & Downstream O2 Sensor',
+        parts: [
+          { sku: 'CAT-CAM25-B1', brand: 'Walker', description: 'Direct-Fit Bank 1 Catalytic Converter Assembly', qty: 1, unit_price_cents: 78500 },
+          { sku: 'DEN-234-4902', brand: 'Denso', description: 'Downstream Oxygen Sensor (B1S2)', qty: 1, unit_price_cents: 16500 },
+        ],
+        hours: '2.40',
+        successCount: 4,
+      },
+      {
+        dtcCode: 'P0171',
+        make: 'Honda',
+        model: 'CR-V',
+        yearFrom: 2017,
+        yearTo: 2022,
+        engine: '1.5L Turbo I4',
+        symptom: 'Lean idle trim > +16%, smooths out above 2,200 RPM with slight whistle near airbox',
+        fixTitle: 'Replace Cracked Turbo Intake Air Duct & Clean MAF Sensor',
+        parts: [
+          { sku: 'HON-17228-5PA', brand: 'OE-Equivalent', description: 'Intake Resonator-to-Throttle Air Duct', qty: 1, unit_price_cents: 9400 },
+        ],
+        hours: '1.10',
+        successCount: 6,
+      },
+      {
+        dtcCode: 'P0300',
+        make: 'GMC',
+        model: 'Yukon Denali',
+        yearFrom: 2019,
+        yearTo: 2024,
+        engine: '6.2L L87 V8',
+        symptom: 'Cold-start rough idle with intermittent flashing MIL and Mode $06 misfires on cylinders 1 & 7',
+        fixTitle: 'Replace Carbon-Tracked Ignition Coils & Iridium Spark Plug Set',
+        parts: [
+          { sku: 'ACD-41-162', brand: 'ACDelco', description: 'Iridium Spark Plugs (V8 Set of 8)', qty: 8, unit_price_cents: 1850 },
+          { sku: 'ACD-D514A', brand: 'ACDelco', description: 'Square Ignition Coil Pack', qty: 2, unit_price_cents: 9800 },
+        ],
+        hours: '2.20',
+        successCount: 3,
+      },
+    ];
+
+    let confirmedFixesSeeded = 0;
+    for (const fix of demoFixes) {
+      const res = await client.query(
+        `INSERT INTO public.confirmed_fixes (
+           shop_id, dtc_code, make, model, year_from, year_to, engine,
+           symptom, fix_title, verified_parts_jsonb, median_labor_hours, success_count,
+           source_ro_id, is_auto_harvested, created_by_user_id
+         ) VALUES (
+           $1, $2, $3, $4, $5, $6, $7,
+           $8, $9, $10::jsonb, $11, $12,
+           NULL, false, $13
+         )
+         ON CONFLICT (shop_id, lower(dtc_code), lower(make), lower(model), lower(fix_title))
+         WHERE source_ro_id IS NULL
+         DO NOTHING`,
+        [
+          seed.shopAId,
+          fix.dtcCode,
+          fix.make,
+          fix.model,
+          fix.yearFrom,
+          fix.yearTo,
+          fix.engine,
+          fix.symptom,
+          fix.fixTitle,
+          JSON.stringify(fix.parts),
+          fix.hours,
+          fix.successCount,
+          seed.advisorAId,
+        ],
+      );
+      confirmedFixesSeeded += res.rowCount ?? 0;
+    }
+
+    if (isPool) {
+      await client.query('COMMIT');
+    }
+
+    return { confirmedFixesSeeded };
   } catch (err) {
     if (isPool) {
       try {

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Pool, PoolClient } from 'pg';
 import { getTableName } from 'drizzle-orm';
+import { validateAndSanitizeWiringSvg } from '@openmechanic/contracts';
 import {
   withTenantTx,
   schema,
@@ -31,9 +32,17 @@ import {
   tireDotRegistrations,
   accountingSyncRecords,
   nhtsaSyncSchedules,
+  repairWiringDiagrams,
+  repairProcedures,
+  roProcedureProgress,
+  dtcDiagnosticTrees,
+  confirmedFixes,
   US_VEHICLE_SERVICE_SPECS,
   US_MAINTENANCE_SCHEDULES,
   NHTSA_ODI_TSB_SAMPLES,
+  BUILT_IN_WIRING_DIAGRAMS,
+  BUILT_IN_REPAIR_PROCEDURES,
+  BUILT_IN_DTC_TREES,
 } from './index.js';
 
 interface RecordedQuery {
@@ -154,7 +163,32 @@ describe('Drizzle schema exports', () => {
     expect(getTableName(tireDotRegistrations)).toBe('tire_dot_registrations');
     expect(getTableName(accountingSyncRecords)).toBe('accounting_sync_records');
     expect(getTableName(nhtsaSyncSchedules)).toBe('nhtsa_sync_schedules');
-    expect(Object.keys(schema).length).toBeGreaterThanOrEqual(45);
+    expect(getTableName(repairWiringDiagrams)).toBe('repair_wiring_diagrams');
+    expect(getTableName(repairProcedures)).toBe('repair_procedures');
+    expect(getTableName(roProcedureProgress)).toBe('ro_procedure_progress');
+    expect(getTableName(dtcDiagnosticTrees)).toBe('dtc_diagnostic_trees');
+    expect(getTableName(confirmedFixes)).toBe('confirmed_fixes');
+    expect(Object.keys(schema).length).toBeGreaterThanOrEqual(50);
+  });
+
+  it('exposes V1.14 built-in 5 safe SVGs, 12 generic SOPs, and 12 DTC trees (DEBRAND_CLEAN)', () => {
+    expect(BUILT_IN_WIRING_DIAGRAMS).toHaveLength(5);
+    expect(BUILT_IN_REPAIR_PROCEDURES).toHaveLength(12);
+    expect(BUILT_IN_DTC_TREES).toHaveLength(12);
+
+    for (const diagram of BUILT_IN_WIRING_DIAGRAMS) {
+      const check = validateAndSanitizeWiringSvg(diagram.svgContent);
+      expect(check.ok).toBe(true);
+      expect(diagram.pinouts.length).toBeGreaterThanOrEqual(3);
+      expect(diagram.wireLegend.length).toBeGreaterThanOrEqual(3);
+    }
+
+    const serialized = JSON.stringify([
+      BUILT_IN_WIRING_DIAGRAMS,
+      BUILT_IN_REPAIR_PROCEDURES,
+      BUILT_IN_DTC_TREES,
+    ]).toLowerCase();
+    expect(serialized).not.toContain('genuine');
   });
 
   it('exposes >= 1,000 deduplicated objective vehicle specs, >= 150 maintenance schedules, and >= 25 NHTSA TSBs (DEBRAND_CLEAN)', () => {

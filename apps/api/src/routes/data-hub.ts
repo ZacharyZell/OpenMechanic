@@ -397,7 +397,7 @@ function formatSyncRunRow(r: Record<string, unknown>): NhtsaSyncRunDto {
   });
 }
 
-async function resolveCommercialLaborStatuses(
+export async function resolveCommercialLaborStatuses(
   client: PoolClient,
   ctx: AppContext,
   shopId: string,

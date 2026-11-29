@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { withTenantTx } from '@openmechanic/db';
+import { seedV114DemoExtras, seedV114RepairCatalogs, withTenantTx } from '@openmechanic/db';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startEphemeralPg17, type EphemeralPgCluster } from './pg-harness.js';
 
@@ -314,10 +314,173 @@ describe('Stage 2A Cross-Tenant RLS Penetration & Least-Privilege Role Enforceme
       'tire_dot_registrations',
       'accounting_sync_records',
       'nhtsa_sync_schedules',
+      'repair_wiring_diagrams',
+      'repair_procedures',
+      'ro_procedure_progress',
+      'dtc_diagnostic_trees',
+      'confirmed_fixes',
     ]) {
       await expect(pg.portalPool.query(`SELECT count(*) FROM ${tbl}`)).rejects.toMatchObject({
         code: '42501',
       });
+    }
+  });
+
+  it('enforces V1.14 0014 hybrid built-in reads, strict cross-tenant isolation, and 42501 INSERT/UPDATE guards across all 5 repair info tables', async () => {
+    const { shopAId, shopBId, advisorAId, advisorBId, fiftyLineRoId, shopBRoId } = pg.seed;
+    await seedV114RepairCatalogs(pg.adminPool);
+    await seedV114DemoExtras(pg.adminPool, pg.seed);
+
+    let shopADiagramId = '';
+    let shopAProcId = '';
+    let shopAProgressId = '';
+    let shopATreeId = '';
+    let shopAFixId = '';
+
+    // Create Shop A owned rows across all 5 tables
+    await withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+      shopADiagramId = (
+        await client.query<{ id: string }>(
+          `INSERT INTO repair_wiring_diagrams (
+             shop_id, title, system_category, diagram_format, svg_content, source_type
+           ) VALUES ($1, 'Shop A Custom Fuse Schematic', 'POWER_DISTRIBUTION', 'SVG', '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50"><rect x="1" y="1" width="10" height="10"/></svg>', 'SHOP_AUTHORED')
+           RETURNING id`,
+          [shopAId],
+        )
+      ).rows[0]!.id;
+
+      shopAProcId = (
+        await client.query<{ id: string }>(
+          `INSERT INTO repair_procedures (
+             shop_id, title, system_category, source_type
+           ) VALUES ($1, 'Shop A Custom Caliper SOP', 'BRAKES', 'SHOP_AUTHORED')
+           RETURNING id`,
+          [shopAId],
+        )
+      ).rows[0]!.id;
+
+      shopAProgressId = (
+        await client.query<{ id: string }>(
+          `INSERT INTO ro_procedure_progress (
+             shop_id, ro_id, procedure_id, notes
+           ) VALUES ($1, $2, $3, 'Verified slide pin torque')
+           RETURNING id`,
+          [shopAId, fiftyLineRoId, shopAProcId],
+        )
+      ).rows[0]!.id;
+
+      shopATreeId = (
+        await client.query<{ id: string }>(
+          `INSERT INTO dtc_diagnostic_trees (
+             shop_id, dtc_code, title, system_category, summary, source_type
+           ) VALUES ($1, 'P0496', 'Shop A EVAP Purge Flow', 'EMISSIONS_EVAP', 'EVAP purge valve leak tree', 'SHOP_AUTHORED')
+           RETURNING id`,
+          [shopAId],
+        )
+      ).rows[0]!.id;
+
+      shopAFixId = (
+        await client.query<{ id: string }>(
+          `INSERT INTO confirmed_fixes (
+             shop_id, dtc_code, make, model, symptom, fix_title
+           ) VALUES ($1, 'P0496', 'Honda', 'Accord', 'Hard start after fueling', 'Replace EVAP Purge Solenoid')
+           RETURNING id`,
+          [shopAId],
+        )
+      ).rows[0]!.id;
+    });
+
+    // Shop B can read global built-in catalogs (shop_id IS NULL) but sees zero Shop A rows
+    await withTenantTx(pg.appPool, shopBId, advisorBId, async (client) => {
+      const globalDiagrams = await client.query('SELECT id FROM repair_wiring_diagrams WHERE shop_id IS NULL');
+      const shopADiagrams = await client.query('SELECT id FROM repair_wiring_diagrams WHERE id = $1', [shopADiagramId]);
+      const globalProcs = await client.query('SELECT id FROM repair_procedures WHERE shop_id IS NULL');
+      const shopAProcs = await client.query('SELECT id FROM repair_procedures WHERE id = $1', [shopAProcId]);
+      const shopAProgress = await client.query('SELECT id FROM ro_procedure_progress WHERE id = $1', [shopAProgressId]);
+      const globalTrees = await client.query('SELECT id FROM dtc_diagnostic_trees WHERE shop_id IS NULL');
+      const shopATrees = await client.query('SELECT id FROM dtc_diagnostic_trees WHERE id = $1', [shopATreeId]);
+      const shopAFixes = await client.query('SELECT id FROM confirmed_fixes WHERE id = $1', [shopAFixId]);
+
+      expect(globalDiagrams.rows.length).toBeGreaterThanOrEqual(5);
+      expect(shopADiagrams.rows).toHaveLength(0);
+      expect(globalProcs.rows.length).toBeGreaterThanOrEqual(12);
+      expect(shopAProcs.rows).toHaveLength(0);
+      expect(shopAProgress.rows).toHaveLength(0);
+      expect(globalTrees.rows.length).toBeGreaterThanOrEqual(12);
+      expect(shopATrees.rows).toHaveLength(0);
+      expect(shopAFixes.rows).toHaveLength(0);
+
+      // Built-in global rows (shop_id IS NULL) are read-only for Shop B (UPDATE/DELETE affect 0 rows)
+      const mutBuiltin = await client.query(
+        `UPDATE repair_wiring_diagrams SET title = 'Tampered Builtin' WHERE shop_id IS NULL`,
+      );
+      expect(mutBuiltin.rowCount).toBe(0);
+    });
+
+    // Cross-tenant INSERT with Shop B shop_id inside Shop A transaction fails with 42501 across all 5 tables
+    await expect(
+      withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+        await client.query(
+          `INSERT INTO repair_wiring_diagrams (shop_id, title, system_category, diagram_format, svg_content)
+           VALUES ($1, 'Cross Shop SVG', 'GENERAL', 'SVG', '<svg xmlns="http://www.w3.org/2000/svg"/>')`,
+          [shopBId],
+        );
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    await expect(
+      withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+        await client.query(
+          `INSERT INTO repair_procedures (shop_id, title, system_category)
+           VALUES ($1, 'Cross Shop SOP', 'GENERAL')`,
+          [shopBId],
+        );
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    await expect(
+      withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+        await client.query(
+          `INSERT INTO ro_procedure_progress (shop_id, ro_id, procedure_id)
+           VALUES ($1, $2, $3)`,
+          [shopBId, shopBRoId, shopAProcId],
+        );
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    await expect(
+      withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+        await client.query(
+          `INSERT INTO dtc_diagnostic_trees (shop_id, dtc_code, title, system_category, summary)
+           VALUES ($1, 'P0499', 'Cross Shop Tree', 'EMISSIONS_EVAP', 'Spoofed')`,
+          [shopBId],
+        );
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    await expect(
+      withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+        await client.query(
+          `INSERT INTO confirmed_fixes (shop_id, dtc_code, make, model, symptom, fix_title)
+           VALUES ($1, 'P0499', 'Ford', 'F-150', 'Spoof', 'Spoof Fix')`,
+          [shopBId],
+        );
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    // Cross-tenant UPDATE attempting to rewrite shop_id to Shop B fails with 42501 across all 5 tables
+    for (const [tbl, rowId] of [
+      ['repair_wiring_diagrams', shopADiagramId],
+      ['repair_procedures', shopAProcId],
+      ['ro_procedure_progress', shopAProgressId],
+      ['dtc_diagnostic_trees', shopATreeId],
+      ['confirmed_fixes', shopAFixId],
+    ] as const) {
+      await expect(
+        withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+          await client.query(`UPDATE ${tbl} SET shop_id = $1 WHERE id = $2`, [shopBId, rowId]);
+        }),
+      ).rejects.toMatchObject({ code: '42501' });
     }
   });
 });

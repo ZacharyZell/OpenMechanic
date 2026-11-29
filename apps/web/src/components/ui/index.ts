@@ -14,3 +14,4 @@ export * from './VehicleStatusBadge';
 export * from './StarRatingBadge';
 export * from './SupplierScorecardPill';
 export * from './DriverAppShell';
+export * from './InteractiveWiringViewer';

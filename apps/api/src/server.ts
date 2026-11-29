@@ -36,6 +36,7 @@ import { registerMarketplaceRoutes } from './routes/marketplace.js';
 import { registerPartsRoutes } from './routes/parts.js';
 import { registerPortalRoutes } from './routes/portal.js';
 import { registerPrintRoutes } from './routes/print.js';
+import { registerRepairInfoRoutes } from './routes/repair-info.js';
 import { registerRepairOrderRoutes } from './routes/repair-orders.js';
 import { registerReportsRoutes } from './routes/reports.js';
 import { registerRetentionRoutes } from './routes/retention.js';
@@ -58,6 +59,7 @@ export interface BuildAppOptions {
   nhtsaProvider?: NhtsaVehicleProvider;
   complaintsFetcher?: NhtsaComplaintsFetcher;
   tsbFeedFetcher?: typeof fetch;
+  hydrateFetchFn?: typeof fetch;
   logger?: boolean;
 }
 
@@ -280,6 +282,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<{
   registerTiresRoutes(app, ctx);
   registerAccountingSyncRoutes(app, ctx);
   registerStripeTerminalRoutes(app, ctx);
+  registerRepairInfoRoutes(app, ctx, { hydrateFetchFn: options.hydrateFetchFn });
 
   app.addHook('onClose', async () => {
     await events.close();

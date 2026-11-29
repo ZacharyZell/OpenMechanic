@@ -8,6 +8,11 @@ import {
   PaymentStatusSchema,
   TenderTypeSchema,
 } from './enums.js';
+import type {
+  CommercialComponentLocationEntry,
+  CommercialProcedureEntry,
+  CommercialWiringDiagramEntry,
+} from './v114.js';
 
 // ---------------------------------------------------------------------------
 // Shared Adapter Types
@@ -142,6 +147,21 @@ export interface KnowledgeAndLaborProvider {
     query: string,
     ymm?: VehicleYmm,
   ): Promise<FsmSnippet[]>;
+  getRepairProcedure?(
+    q: { vin?: string; ymm: VehicleYmm; keyword: string; mode?: 'LIVE' | 'SANDBOX' },
+    ctx: TenantCtx,
+    shopCreds?: ShopCreds | ShopVendorCreds,
+  ): Promise<CommercialProcedureEntry[]>;
+  listWiringDiagrams?(
+    q: { vin?: string; ymm: VehicleYmm; system?: string; mode?: 'LIVE' | 'SANDBOX' },
+    ctx: TenantCtx,
+    shopCreds?: ShopCreds | ShopVendorCreds,
+  ): Promise<CommercialWiringDiagramEntry[]>;
+  getComponentLocations?(
+    q: { vin?: string; ymm: VehicleYmm; keyword: string; mode?: 'LIVE' | 'SANDBOX' },
+    ctx: TenantCtx,
+    shopCreds?: ShopCreds | ShopVendorCreds,
+  ): Promise<CommercialComponentLocationEntry[]>;
   buildExternalDeepLinks(vehicle: VehicleRef, dtc?: string): ExternalRepairLink[];
 }
 

@@ -40,6 +40,7 @@ import {
   type DbLineItemRow,
 } from '../financial-service.js';
 import { reconcileRoPartStock, type RoStockReservationDelta } from '../inventory-service.js';
+import { harvestConfirmedFixesForRo } from '../repair-info-harvester.js';
 import { formatPromoDto } from './campaigns.js';
 
 const UpdateRoBodySchema = z.object({
@@ -919,6 +920,15 @@ export function registerRepairOrderRoutes(app: FastifyInstance, ctx: AppContext)
             deltas,
           });
         }
+      }
+
+      if (body.lane_status === 'INVOICED' || body.lane_status === 'CLOSED') {
+        await harvestConfirmedFixesForRo({
+          client,
+          shopId: session.shopId,
+          roId: id,
+          userId: session.userId,
+        });
       }
 
       await appendAuditLog(client, {

@@ -6,6 +6,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   BatteryCharging,
+  BookOpen,
   Camera,
   CheckCircle2,
   ChevronLeft,
@@ -1540,6 +1541,27 @@ export function DviBuilder({ roId }: { roId: string }) {
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <Link
+                        href={`/counter/repair-info?${new URLSearchParams({
+                          ro_id: roId,
+                          dtc: dtc.code,
+                          ...(roDetail?.vehicle.year
+                            ? { year: String(roDetail.vehicle.year) }
+                            : {}),
+                          ...(roDetail?.vehicle.make
+                            ? { make: roDetail.vehicle.make }
+                            : {}),
+                          ...(roDetail?.vehicle.model
+                            ? { model: roDetail.vehicle.model }
+                            : {}),
+                          tab: 'fixes',
+                        }).toString()}`}
+                        data-testid={`dtc-repair-info-${dtc.code}`}
+                        className="min-h-[44px] px-3 rounded-lg border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-alt)] text-sm font-semibold text-[var(--text-primary)] inline-flex items-center gap-1.5"
+                      >
+                        <BookOpen className="h-4 w-4 shrink-0" aria-hidden="true" />
+                        <span>Repair Info</span>
+                      </Link>
                       <Button
                         type="button"
                         variant="secondary"

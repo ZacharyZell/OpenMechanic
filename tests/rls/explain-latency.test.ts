@@ -1,4 +1,4 @@
-import { seedObjectiveCatalogs, withTenantTx } from '@openmechanic/db';
+import { seedObjectiveCatalogs, seedV114DemoExtras, seedV114RepairCatalogs, withTenantTx } from '@openmechanic/db';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startEphemeralPg17, type EphemeralPgCluster } from './pg-harness.js';
 
@@ -226,10 +226,109 @@ describe('Stage 2A EXPLAIN ANALYZE Composite Index & Latency Proofs (< 15 ms)', 
             n['Node Type'] === 'Bitmap Index Scan') &&
           n['Index Name'] === expectedIdx,
       );
-      expect(seqScans, `${label} must not Seq Scan ${rel}`).toHaveLength(0);
+      expect(seqScans, `${label} must not Seq Scan ${rel}: ${JSON.stringify(qPlan.Plan)}`).toHaveLength(0);
       expect(idxScans.length, `${label} must use ${expectedIdx}`).toBeGreaterThanOrEqual(1);
       expect(qPlan['Execution Time']).toBeLessThan(15);
       console.info(`[EXPLAIN ANALYZE] ${label}: ${qPlan['Execution Time'].toFixed(3)} ms via ${expectedIdx}`);
     }
+  });
+
+  it('executes V1.14 repair info wiring, procedure, DTC tree, and confirmed-fix queries in < 15 ms using composite & pg_trgm GIN indexes', async () => {
+    const { shopAId, advisorAId } = pg.seed;
+    await seedV114RepairCatalogs(pg.adminPool);
+    await seedV114DemoExtras(pg.adminPool, pg.seed);
+
+    await pg.adminPool.query(
+      'ANALYZE repair_wiring_diagrams, repair_procedures, ro_procedure_progress, dtc_diagnostic_trees, confirmed_fixes',
+    );
+
+    const plans = await withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+      await client.query('SET LOCAL enable_seqscan = off');
+
+      const wiringLookup = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, title, system_category
+           FROM repair_wiring_diagrams
+           WHERE is_active = true
+             AND system_category = 'OBD_DLC'
+           ORDER BY updated_at DESC
+           LIMIT 25`,
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      const procLookup = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, title, system_category
+           FROM repair_procedures
+           WHERE is_active = true
+             AND system_category = 'BRAKES'
+           ORDER BY updated_at DESC
+           LIMIT 25`,
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      const dtcLookup = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, dtc_code, title
+           FROM dtc_diagnostic_trees
+           WHERE lower(dtc_code) = 'p0420'
+           LIMIT 10`,
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      const fixLookup = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, dtc_code, fix_title, success_count
+           FROM confirmed_fixes
+           WHERE shop_id = $1
+             AND lower(dtc_code) = 'p0420'
+           ORDER BY success_count DESC
+           LIMIT 25`,
+          [shopAId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      const fixTrgm = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, dtc_code, symptom
+           FROM confirmed_fixes
+           WHERE symptom ILIKE '%catalyst%'
+           LIMIT 25`,
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      return { wiringLookup, procLookup, dtcLookup, fixLookup, fixTrgm };
+    });
+
+    const failures: string[] = [];
+    for (const [label, qPlan, expectedIdxs, rel] of [
+      ['repair_wiring_diagrams lookup', plans.wiringLookup, ['idx_repair_wiring_diagrams_lookup'], 'repair_wiring_diagrams'],
+      ['repair_procedures lookup', plans.procLookup, ['idx_repair_procedures_lookup'], 'repair_procedures'],
+      ['dtc_diagnostic_trees lookup', plans.dtcLookup, ['idx_dtc_trees_code_ymm', 'idx_dtc_trees_active_code'], 'dtc_diagnostic_trees'],
+      ['confirmed_fixes shop+dtc lookup', plans.fixLookup, ['idx_confirmed_fixes_shop_dtc_ymm'], 'confirmed_fixes'],
+      ['confirmed_fixes symptom search', plans.fixTrgm, ['idx_confirmed_fixes_symptom_trgm', 'idx_confirmed_fixes_shop_dtc_ymm'], 'confirmed_fixes'],
+    ] as const) {
+      const nodes = collectPlanNodes(qPlan.Plan);
+      const seqScans = nodes.filter((n) => n['Node Type'] === 'Seq Scan' && n['Relation Name'] === rel);
+      const idxScans = nodes.filter(
+        (n) =>
+          (n['Node Type'] === 'Index Scan' ||
+            n['Node Type'] === 'Index Only Scan' ||
+            n['Node Type'] === 'Bitmap Index Scan') &&
+          typeof n['Index Name'] === 'string' &&
+          (expectedIdxs as readonly string[]).includes(n['Index Name']),
+      );
+      if (seqScans.length > 0 || idxScans.length === 0) {
+        failures.push(`${label} (expected ${expectedIdxs.join(' or ')}): ${JSON.stringify(qPlan.Plan)}`);
+      }
+      expect(qPlan['Execution Time']).toBeLessThan(15);
+      console.info(`[EXPLAIN ANALYZE] ${label}: ${qPlan['Execution Time'].toFixed(3)} ms via ${idxScans[0]?.['Index Name'] ?? seqScans[0]?.['Node Type']}`);
+    }
+    expect(failures).toEqual([]);
   });
 });

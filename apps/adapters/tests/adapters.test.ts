@@ -821,4 +821,107 @@ describe('OpenMechanic @openmechanic/adapters (Apache-2.0 out-of-process runtime
       expect(settled).toMatchObject({ status: 'succeeded', cardLast4: '4242', authCode: 'AUTH99' });
     });
   });
+
+  describe('V1.14 Commercial Repair Info Adapter Hydration & SVG Firewall', () => {
+    it('enforces 428 PARTNER_CREDENTIALS_REQUIRED in LIVE, explicit SANDBOX badge, and 422 UNSAFE_SVG_CONTENT on malicious partner SVG', async () => {
+      const mockFetch = async (input: string | URL | Request) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.includes('/v1/procedures')) {
+          return new Response(
+            JSON.stringify({
+              procedures: [
+                {
+                  title: 'Live Caliper Torque Procedure',
+                  system_category: 'BRAKES',
+                  estimated_hours: 1.5,
+                  steps: [{ step_number: 1, title: 'Torque', instruction: 'Tighten to 85 ft-lb.' }],
+                },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.includes('/v1/wiring-diagrams')) {
+          return new Response(
+            JSON.stringify({
+              diagrams: [
+                {
+                  title: 'Malicious Partner SVG',
+                  system_category: 'GENERAL',
+                  svg_content: '<svg viewBox="0 0 100 100"><script>alert(1)</script></svg>',
+                },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            locations: [
+              {
+                component_name: 'ECM Main Relay',
+                connector_id: 'C100',
+                bay_zone: 'Underhood Relay Center',
+                access_notes: 'Remove relay box cover.',
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      };
+
+      const motor = new MotorDaasAdapter({ fetchFn: mockFetch as typeof fetch });
+      const autodata = new AutodataAdapter({ fetchFn: mockFetch as typeof fetch });
+      const haynes = new HaynesProAdapter({ fetchFn: mockFetch as typeof fetch });
+
+      await expect(
+        motor.getRepairProcedure(
+          { ymm: { year: 2021, make: 'Toyota', model: 'Camry' }, keyword: 'brake', mode: 'LIVE' },
+          { shopId: 's-1', userId: 'u-1' },
+        ),
+      ).rejects.toThrow(PartnerCredentialsRequiredError);
+
+      await expect(
+        autodata.listWiringDiagrams(
+          { ymm: { year: 2021, make: 'Toyota', model: 'Camry' }, system: 'OBD_DLC', mode: 'LIVE' },
+          { shopId: 's-1', userId: 'u-1' },
+        ),
+      ).rejects.toThrow(PartnerCredentialsRequiredError);
+
+      await expect(
+        haynes.getComponentLocations(
+          { ymm: { year: 2021, make: 'Toyota', model: 'Camry' }, keyword: 'relay', mode: 'LIVE' },
+          { shopId: 's-1', userId: 'u-1' },
+        ),
+      ).rejects.toThrow(PartnerCredentialsRequiredError);
+
+      const sandboxProcs = await motor.getRepairProcedure(
+        { ymm: { year: 2021, make: 'Toyota', model: 'Camry' }, keyword: 'brake', mode: 'SANDBOX' },
+        { shopId: 's-1', userId: 'u-1' },
+      );
+      expect(sandboxProcs[0]?.is_sandbox).toBe(true);
+      expect(sandboxProcs[0]?.sandbox_warning).toContain('SANDBOX PREVIEW');
+
+      const sandboxWiring = await autodata.listWiringDiagrams(
+        { ymm: { year: 2021, make: 'Toyota', model: 'Camry' }, system: 'POWER_DISTRIBUTION', mode: 'SANDBOX' },
+        { shopId: 's-1', userId: 'u-1' },
+      );
+      expect(sandboxWiring[0]?.is_sandbox).toBe(true);
+      expect(sandboxWiring[0]?.svg_content).toContain('data-wire-id');
+
+      const liveProcs = await motor.getRepairProcedure(
+        { ymm: { year: 2021, make: 'Toyota', model: 'Camry' }, keyword: 'brake', mode: 'LIVE' },
+        { shopId: 's-1', userId: 'u-1', plaintextCredentials: { api_key: 'mk', partner_id: 'mp' } },
+      );
+      expect(liveProcs[0]?.is_sandbox).toBe(false);
+      expect(liveProcs[0]?.title).toBe('Live Caliper Torque Procedure');
+
+      await expect(
+        motor.listWiringDiagrams(
+          { ymm: { year: 2021, make: 'Toyota', model: 'Camry' }, mode: 'LIVE' },
+          { shopId: 's-1', userId: 'u-1', plaintextCredentials: { api_key: 'mk', partner_id: 'mp' } },
+        ),
+      ).rejects.toThrow(/script|UNSAFE/i);
+    });
+  });
 });

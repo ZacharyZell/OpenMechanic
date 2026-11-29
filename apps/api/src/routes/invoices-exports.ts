@@ -21,6 +21,7 @@ import {
   type DbLineItemRow,
 } from '../financial-service.js';
 import { consumeRoPartStockAtInvoice } from '../inventory-service.js';
+import { harvestConfirmedFixesForRo } from '../repair-info-harvester.js';
 
 const FinalizeInvoiceBodySchema = z.object({
   odometer_out: z.number().int().nonnegative().optional(),
@@ -348,6 +349,15 @@ export function registerInvoicesExportsRoutes(app: FastifyInstance, ctx: AppCont
         [currentLane, effectiveOdometerOut ?? null, createdInvoice.id, id],
       );
 
+      if (currentLane === 'INVOICED' || currentLane === 'CLOSED') {
+        await harvestConfirmedFixesForRo({
+          client,
+          shopId: session.shopId,
+          roId: id,
+          userId: session.userId,
+        });
+      }
+
       await appendAuditLog(client, {
         shopId: session.shopId,
         actorUserId: session.userId,
@@ -515,6 +525,12 @@ export function registerInvoicesExportsRoutes(app: FastifyInstance, ctx: AppCont
           `UPDATE repair_orders SET lane_status = 'CLOSED', version = version + 1, updated_at = now() WHERE id = $1`,
           [inv.ro_id],
         );
+        await harvestConfirmedFixesForRo({
+          client,
+          shopId: session.shopId,
+          roId: String(inv.ro_id),
+          userId: session.userId,
+        });
       }
 
       const paymentRow = payInsert.rows[0]!;

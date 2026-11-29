@@ -1,6 +1,10 @@
 import {
   ExternalDeepLinkLauncher,
+  validateAndSanitizeWiringSvg,
+  type CommercialComponentLocationEntry,
   type CommercialLaborProvider,
+  type CommercialProcedureEntry,
+  type CommercialWiringDiagramEntry,
   type DtcEntry,
   type ExternalRepairLink,
   type KnowledgeAndLaborProvider,
@@ -12,6 +16,8 @@ import {
   type VehicleYmm,
 } from '@openmechanic/contracts';
 import { PartnerCredentialsRequiredError, PartsAdapterError } from './parts.js';
+
+const SANDBOX_WARNING_BANNER = 'SANDBOX PREVIEW — NOT LIVE COMMERCIAL OEM DATA';
 
 const FORBIDDEN_LABOR_SCRAPING_HOSTS = [
   'alldata.com',
@@ -90,6 +96,161 @@ function normalizeLaborEntries(
     category: item.category ?? null,
     laborHours: Number(item.laborHours ?? item.labor_hours ?? item.estimatedHours ?? 0),
     notes: item.notes ?? null,
+  }));
+}
+
+type CommercialSource = 'MOTOR_DAAS' | 'AUTODATA' | 'HAYNESPRO';
+
+function buildCommercialQueryParams(
+  ymm: VehicleYmm,
+  extra: Record<string, string | undefined>,
+): URLSearchParams {
+  const params = new URLSearchParams({
+    year: String(ymm.year),
+    make: ymm.make,
+    model: ymm.model,
+  });
+  if (ymm.engine) params.set('engine', ymm.engine);
+  for (const [k, v] of Object.entries(extra)) {
+    if (v && v.trim().length > 0) params.set(k, v.trim());
+  }
+  return params;
+}
+
+function buildSandboxProcedures(
+  source: CommercialSource,
+  q: { ymm: VehicleYmm; keyword: string },
+): CommercialProcedureEntry[] {
+  const label = `${q.ymm.year} ${q.ymm.make} ${q.ymm.model}`;
+  const topic = q.keyword.trim() || 'Brake & Chassis Inspection';
+  return [
+    {
+      source,
+      title: `${label} — ${topic} Reference SOP`,
+      system_category: 'GENERAL',
+      estimated_hours: 1.2,
+      cautions: [
+        {
+          severity: 'WARNING',
+          text: `${SANDBOX_WARNING_BANNER}: Verify fastener torques against vehicle placard or live OEM license before assembly.`,
+        },
+      ],
+      special_tools: ['Calibrated Torque Wrench', 'Digital Multimeter'],
+      torque_specs: [
+        { fastener: 'Primary Assembly Mounting Bolts', spec_ft_lb: 45, spec_nm: 61, sequence_note: 'Cross-torque evenly', step_number: 2 },
+      ],
+      steps: [
+        { step_number: 1, title: 'Inspect & Disassemble Safely', instruction: `Isolate power/hydraulic load on ${label} and inspect mating components for wear or corrosion.` },
+        { step_number: 2, title: 'Reassemble & Torque to Spec', instruction: 'Install new service hardware cleanly and torque fasteners using a calibrated wrench.', torque_key: 'Primary Assembly Mounting Bolts' },
+        { step_number: 3, title: 'Functional & Leak Verification', instruction: 'Perform idle/road operational check and verify zero DTCs or fluid seepage.' },
+      ],
+      is_sandbox: true,
+      sandbox_warning: SANDBOX_WARNING_BANNER,
+    },
+  ];
+}
+
+function buildSandboxWiringDiagrams(
+  source: CommercialSource,
+  q: { ymm: VehicleYmm; system?: string },
+): CommercialWiringDiagramEntry[] {
+  const label = `${q.ymm.year} ${q.ymm.make} ${q.ymm.model}`;
+  const sys = q.system?.trim() || 'POWER_DISTRIBUTION';
+  const rawSvg = `<svg viewBox="0 0 640 240" xmlns="http://www.w3.org/2000/svg"><rect x="20" y="30" width="160" height="80" rx="6" fill="none" stroke="currentColor" stroke-width="2"/><text x="100" y="74" text-anchor="middle" font-family="monospace" font-size="12" fill="currentColor">PDC / FUSE BOX</text><rect x="440" y="30" width="180" height="80" rx="6" fill="none" stroke="currentColor" stroke-width="2"/><text x="530" y="74" text-anchor="middle" font-family="monospace" font-size="12" fill="currentColor">ACTUATOR / MODULE</text><path d="M 180 56 L 440 56" stroke="#dc2626" stroke-width="4" fill="none" data-wire-id="W_SBX_PWR" data-color="RED"/><path d="M 180 86 L 440 86" stroke="#0f172a" stroke-width="4" fill="none" data-wire-id="W_SBX_GND" data-color="BLK"/><text x="310" y="48" text-anchor="middle" font-family="monospace" font-size="11" fill="currentColor">12V Switched Feed (RED)</text><text x="310" y="106" text-anchor="middle" font-family="monospace" font-size="11" fill="currentColor">Reference Ground (BLK)</text></svg>`;
+  const validated = validateAndSanitizeWiringSvg(rawSvg);
+  return [
+    {
+      source,
+      title: `${label} — ${sys} Reference Schematic`,
+      system_category: 'GENERAL',
+      svg_content: validated.ok ? validated.sanitizedSvg : '',
+      pinouts: [
+        { connector_id: 'C_SBX_1', connector_name: 'Primary Module Plug', pin_number: '1', wire_id: 'W_SBX_PWR', wire_color: 'RED', circuit_name: 'Switched 12V Feed', signal_type: 'POWER_12V', expected_voltage: '12.4V KOEO', expected_ohms: null, notes: SANDBOX_WARNING_BANNER },
+        { connector_id: 'C_SBX_1', connector_name: 'Primary Module Plug', pin_number: '2', wire_id: 'W_SBX_GND', wire_color: 'BLK', circuit_name: 'Chassis Ground', signal_type: 'GROUND', expected_voltage: '<0.1V drop', expected_ohms: '<0.5 ohms', notes: SANDBOX_WARNING_BANNER },
+      ],
+      wire_legend: [
+        { wire_id: 'W_SBX_PWR', color_code: 'RED', color_hex: '#dc2626', gauge_awg: '18 AWG', circuit_label: 'Switched 12V Feed', fuse_rating: '15A' },
+        { wire_id: 'W_SBX_GND', color_code: 'BLK', color_hex: '#0f172a', gauge_awg: '18 AWG', circuit_label: 'Reference Ground', fuse_rating: null },
+      ],
+      is_sandbox: true,
+      sandbox_warning: SANDBOX_WARNING_BANNER,
+    },
+  ];
+}
+
+function buildSandboxComponentLocations(
+  source: CommercialSource,
+  q: { ymm: VehicleYmm; keyword: string },
+): CommercialComponentLocationEntry[] {
+  const label = `${q.ymm.year} ${q.ymm.make} ${q.ymm.model}`;
+  return [
+    {
+      source,
+      component_name: `${q.keyword.trim() || 'Primary Control'} Connector (${label})`,
+      connector_id: 'C101',
+      bay_zone: 'Engine Bay — Left Fender / Firewall Bulkhead',
+      access_notes: 'Verify ignition OFF and unplug locking tab cleanly before probing terminal backprobes.',
+      harness_route: 'Main engine harness trunk along left strut tower to ECM bulkhead.',
+      is_sandbox: true,
+      sandbox_warning: SANDBOX_WARNING_BANNER,
+    },
+  ];
+}
+
+function normalizeLiveProcedures(
+  source: CommercialSource,
+  items: Array<Partial<CommercialProcedureEntry>>,
+): CommercialProcedureEntry[] {
+  return items.map((item) => ({
+    source,
+    title: item.title ?? 'Commercial Repair Procedure',
+    system_category: item.system_category ?? 'GENERAL',
+    estimated_hours: Number(item.estimated_hours ?? 1),
+    cautions: item.cautions ?? [],
+    special_tools: item.special_tools ?? [],
+    torque_specs: item.torque_specs ?? [],
+    steps: item.steps ?? [],
+    is_sandbox: false,
+    sandbox_warning: null,
+  }));
+}
+
+function normalizeLiveWiringDiagrams(
+  source: CommercialSource,
+  items: Array<Partial<CommercialWiringDiagramEntry>>,
+): CommercialWiringDiagramEntry[] {
+  return items.map((item) => {
+    const rawSvg = item.svg_content ?? '';
+    const check = validateAndSanitizeWiringSvg(rawSvg);
+    if (!check.ok) {
+      throw new PartsAdapterError('UNSAFE_SVG_CONTENT', check.reason, 422);
+    }
+    return {
+      source,
+      title: item.title ?? 'Commercial Wiring Diagram',
+      system_category: item.system_category ?? 'GENERAL',
+      svg_content: check.sanitizedSvg,
+      pinouts: item.pinouts ?? [],
+      wire_legend: item.wire_legend ?? [],
+      is_sandbox: false,
+      sandbox_warning: null,
+    };
+  });
+}
+
+function normalizeLiveComponentLocations(
+  source: CommercialSource,
+  items: Array<Partial<CommercialComponentLocationEntry>>,
+): CommercialComponentLocationEntry[] {
+  return items.map((item) => ({
+    source,
+    component_name: item.component_name ?? 'Component',
+    connector_id: item.connector_id ?? null,
+    bay_zone: item.bay_zone ?? 'Engine Bay',
+    access_notes: item.access_notes ?? '',
+    harness_route: item.harness_route ?? null,
+    is_sandbox: false,
+    sandbox_warning: null,
   }));
 }
 
@@ -190,6 +351,84 @@ export class MotorDaasAdapter implements KnowledgeAndLaborProvider {
       category: d.category ?? null,
       source: 'MOTOR_DAAS',
     }));
+  }
+
+  async getRepairProcedure(
+    q: { vin?: string; ymm: VehicleYmm; keyword: string; mode?: 'LIVE' | 'SANDBOX' },
+    ctx: CommercialLaborTenantCtx,
+    shopCreds?: ShopCreds | ShopVendorCreds,
+  ): Promise<CommercialProcedureEntry[]> {
+    if (q.mode === 'SANDBOX') {
+      return buildSandboxProcedures('MOTOR_DAAS', q);
+    }
+    assertOfficialLaborApiOnly(this.baseUrl);
+    const creds = this.resolveCreds(ctx, shopCreds);
+    const params = buildCommercialQueryParams(q.ymm, { vin: q.vin, q: q.keyword });
+    const res = await this.fetchFn(`${this.baseUrl}/v1/procedures?${params.toString()}`, {
+      method: 'GET',
+      headers: {
+        Accept: 'application/json',
+        'X-Motor-Api-Key': creds.apiKey,
+        'X-Motor-Partner-Id': creds.partnerId,
+      },
+    });
+    if (!res.ok) {
+      throw new PartsAdapterError('MOTOR_DAAS_API_ERROR', `MOTOR DaaS procedures HTTP ${res.status}`, 502);
+    }
+    const json = (await res.json()) as { procedures?: Array<Partial<CommercialProcedureEntry>> };
+    return normalizeLiveProcedures('MOTOR_DAAS', json.procedures ?? []);
+  }
+
+  async listWiringDiagrams(
+    q: { vin?: string; ymm: VehicleYmm; system?: string; mode?: 'LIVE' | 'SANDBOX' },
+    ctx: CommercialLaborTenantCtx,
+    shopCreds?: ShopCreds | ShopVendorCreds,
+  ): Promise<CommercialWiringDiagramEntry[]> {
+    if (q.mode === 'SANDBOX') {
+      return buildSandboxWiringDiagrams('MOTOR_DAAS', q);
+    }
+    assertOfficialLaborApiOnly(this.baseUrl);
+    const creds = this.resolveCreds(ctx, shopCreds);
+    const params = buildCommercialQueryParams(q.ymm, { vin: q.vin, system: q.system });
+    const res = await this.fetchFn(`${this.baseUrl}/v1/wiring-diagrams?${params.toString()}`, {
+      method: 'GET',
+      headers: {
+        Accept: 'application/json',
+        'X-Motor-Api-Key': creds.apiKey,
+        'X-Motor-Partner-Id': creds.partnerId,
+      },
+    });
+    if (!res.ok) {
+      throw new PartsAdapterError('MOTOR_DAAS_API_ERROR', `MOTOR DaaS wiring HTTP ${res.status}`, 502);
+    }
+    const json = (await res.json()) as { diagrams?: Array<Partial<CommercialWiringDiagramEntry>> };
+    return normalizeLiveWiringDiagrams('MOTOR_DAAS', json.diagrams ?? []);
+  }
+
+  async getComponentLocations(
+    q: { vin?: string; ymm: VehicleYmm; keyword: string; mode?: 'LIVE' | 'SANDBOX' },
+    ctx: CommercialLaborTenantCtx,
+    shopCreds?: ShopCreds | ShopVendorCreds,
+  ): Promise<CommercialComponentLocationEntry[]> {
+    if (q.mode === 'SANDBOX') {
+      return buildSandboxComponentLocations('MOTOR_DAAS', q);
+    }
+    assertOfficialLaborApiOnly(this.baseUrl);
+    const creds = this.resolveCreds(ctx, shopCreds);
+    const params = buildCommercialQueryParams(q.ymm, { vin: q.vin, q: q.keyword });
+    const res = await this.fetchFn(`${this.baseUrl}/v1/component-locations?${params.toString()}`, {
+      method: 'GET',
+      headers: {
+        Accept: 'application/json',
+        'X-Motor-Api-Key': creds.apiKey,
+        'X-Motor-Partner-Id': creds.partnerId,
+      },
+    });
+    if (!res.ok) {
+      throw new PartsAdapterError('MOTOR_DAAS_API_ERROR', `MOTOR DaaS locations HTTP ${res.status}`, 502);
+    }
+    const json = (await res.json()) as { locations?: Array<Partial<CommercialComponentLocationEntry>> };
+    return normalizeLiveComponentLocations('MOTOR_DAAS', json.locations ?? []);
   }
 
   buildExternalDeepLinks(vehicle: VehicleRef, dtc?: string): ExternalRepairLink[] {
@@ -303,6 +542,72 @@ export class AutodataAdapter implements KnowledgeAndLaborProvider {
     }));
   }
 
+  async getRepairProcedure(
+    q: { vin?: string; ymm: VehicleYmm; keyword: string; mode?: 'LIVE' | 'SANDBOX' },
+    ctx: CommercialLaborTenantCtx,
+    shopCreds?: ShopCreds | ShopVendorCreds,
+  ): Promise<CommercialProcedureEntry[]> {
+    if (q.mode === 'SANDBOX') {
+      return buildSandboxProcedures('AUTODATA', q);
+    }
+    assertOfficialLaborApiOnly(this.baseUrl);
+    const creds = this.resolveCreds(ctx, shopCreds);
+    const params = buildCommercialQueryParams(q.ymm, { vin: q.vin, q: q.keyword });
+    const res = await this.fetchFn(`${this.baseUrl}/v1/procedures?${params.toString()}`, {
+      method: 'GET',
+      headers: { Accept: 'application/json', ...creds.headers },
+    });
+    if (!res.ok) {
+      throw new PartsAdapterError('AUTODATA_API_ERROR', `Autodata procedures HTTP ${res.status}`, 502);
+    }
+    const json = (await res.json()) as { procedures?: Array<Partial<CommercialProcedureEntry>> };
+    return normalizeLiveProcedures('AUTODATA', json.procedures ?? []);
+  }
+
+  async listWiringDiagrams(
+    q: { vin?: string; ymm: VehicleYmm; system?: string; mode?: 'LIVE' | 'SANDBOX' },
+    ctx: CommercialLaborTenantCtx,
+    shopCreds?: ShopCreds | ShopVendorCreds,
+  ): Promise<CommercialWiringDiagramEntry[]> {
+    if (q.mode === 'SANDBOX') {
+      return buildSandboxWiringDiagrams('AUTODATA', q);
+    }
+    assertOfficialLaborApiOnly(this.baseUrl);
+    const creds = this.resolveCreds(ctx, shopCreds);
+    const params = buildCommercialQueryParams(q.ymm, { vin: q.vin, system: q.system });
+    const res = await this.fetchFn(`${this.baseUrl}/v1/wiring-diagrams?${params.toString()}`, {
+      method: 'GET',
+      headers: { Accept: 'application/json', ...creds.headers },
+    });
+    if (!res.ok) {
+      throw new PartsAdapterError('AUTODATA_API_ERROR', `Autodata wiring HTTP ${res.status}`, 502);
+    }
+    const json = (await res.json()) as { diagrams?: Array<Partial<CommercialWiringDiagramEntry>> };
+    return normalizeLiveWiringDiagrams('AUTODATA', json.diagrams ?? []);
+  }
+
+  async getComponentLocations(
+    q: { vin?: string; ymm: VehicleYmm; keyword: string; mode?: 'LIVE' | 'SANDBOX' },
+    ctx: CommercialLaborTenantCtx,
+    shopCreds?: ShopCreds | ShopVendorCreds,
+  ): Promise<CommercialComponentLocationEntry[]> {
+    if (q.mode === 'SANDBOX') {
+      return buildSandboxComponentLocations('AUTODATA', q);
+    }
+    assertOfficialLaborApiOnly(this.baseUrl);
+    const creds = this.resolveCreds(ctx, shopCreds);
+    const params = buildCommercialQueryParams(q.ymm, { vin: q.vin, q: q.keyword });
+    const res = await this.fetchFn(`${this.baseUrl}/v1/component-locations?${params.toString()}`, {
+      method: 'GET',
+      headers: { Accept: 'application/json', ...creds.headers },
+    });
+    if (!res.ok) {
+      throw new PartsAdapterError('AUTODATA_API_ERROR', `Autodata locations HTTP ${res.status}`, 502);
+    }
+    const json = (await res.json()) as { locations?: Array<Partial<CommercialComponentLocationEntry>> };
+    return normalizeLiveComponentLocations('AUTODATA', json.locations ?? []);
+  }
+
   buildExternalDeepLinks(vehicle: VehicleRef, dtc?: string): ExternalRepairLink[] {
     return DEEP_LINKER.buildAllLinks(
       {
@@ -412,6 +717,84 @@ export class HaynesProAdapter implements KnowledgeAndLaborProvider {
       category: d.category ?? null,
       source: 'HAYNESPRO',
     }));
+  }
+
+  async getRepairProcedure(
+    q: { vin?: string; ymm: VehicleYmm; keyword: string; mode?: 'LIVE' | 'SANDBOX' },
+    ctx: CommercialLaborTenantCtx,
+    shopCreds?: ShopCreds | ShopVendorCreds,
+  ): Promise<CommercialProcedureEntry[]> {
+    if (q.mode === 'SANDBOX') {
+      return buildSandboxProcedures('HAYNESPRO', q);
+    }
+    assertOfficialLaborApiOnly(this.baseUrl);
+    const creds = this.resolveCreds(ctx, shopCreds);
+    const params = buildCommercialQueryParams(q.ymm, { vin: q.vin, q: q.keyword });
+    const res = await this.fetchFn(`${this.baseUrl}/rest/v1/procedures?${params.toString()}`, {
+      method: 'GET',
+      headers: {
+        Accept: 'application/json',
+        'X-HaynesPro-Key': creds.apiKey,
+        'X-Distributor-Id': creds.distributorId,
+      },
+    });
+    if (!res.ok) {
+      throw new PartsAdapterError('HAYNESPRO_API_ERROR', `HaynesPro procedures HTTP ${res.status}`, 502);
+    }
+    const json = (await res.json()) as { procedures?: Array<Partial<CommercialProcedureEntry>> };
+    return normalizeLiveProcedures('HAYNESPRO', json.procedures ?? []);
+  }
+
+  async listWiringDiagrams(
+    q: { vin?: string; ymm: VehicleYmm; system?: string; mode?: 'LIVE' | 'SANDBOX' },
+    ctx: CommercialLaborTenantCtx,
+    shopCreds?: ShopCreds | ShopVendorCreds,
+  ): Promise<CommercialWiringDiagramEntry[]> {
+    if (q.mode === 'SANDBOX') {
+      return buildSandboxWiringDiagrams('HAYNESPRO', q);
+    }
+    assertOfficialLaborApiOnly(this.baseUrl);
+    const creds = this.resolveCreds(ctx, shopCreds);
+    const params = buildCommercialQueryParams(q.ymm, { vin: q.vin, system: q.system });
+    const res = await this.fetchFn(`${this.baseUrl}/rest/v1/wiring-diagrams?${params.toString()}`, {
+      method: 'GET',
+      headers: {
+        Accept: 'application/json',
+        'X-HaynesPro-Key': creds.apiKey,
+        'X-Distributor-Id': creds.distributorId,
+      },
+    });
+    if (!res.ok) {
+      throw new PartsAdapterError('HAYNESPRO_API_ERROR', `HaynesPro wiring HTTP ${res.status}`, 502);
+    }
+    const json = (await res.json()) as { diagrams?: Array<Partial<CommercialWiringDiagramEntry>> };
+    return normalizeLiveWiringDiagrams('HAYNESPRO', json.diagrams ?? []);
+  }
+
+  async getComponentLocations(
+    q: { vin?: string; ymm: VehicleYmm; keyword: string; mode?: 'LIVE' | 'SANDBOX' },
+    ctx: CommercialLaborTenantCtx,
+    shopCreds?: ShopCreds | ShopVendorCreds,
+  ): Promise<CommercialComponentLocationEntry[]> {
+    if (q.mode === 'SANDBOX') {
+      return buildSandboxComponentLocations('HAYNESPRO', q);
+    }
+    assertOfficialLaborApiOnly(this.baseUrl);
+    const creds = this.resolveCreds(ctx, shopCreds);
+    const params = buildCommercialQueryParams(q.ymm, { vin: q.vin, q: q.keyword });
+    const res = await this.fetchFn(`${this.baseUrl}/rest/v1/component-locations?${params.toString()}`, {
+      method: 'GET',
+      headers: {
+        Accept: 'application/json',
+        'X-HaynesPro-Key': creds.apiKey,
+        'X-Distributor-Id': creds.distributorId,
+      },
+    });
+    if (!res.ok) {
+      throw new PartsAdapterError('HAYNESPRO_API_ERROR', `HaynesPro locations HTTP ${res.status}`, 502);
+    }
+    const json = (await res.json()) as { locations?: Array<Partial<CommercialComponentLocationEntry>> };
+    return normalizeLiveComponentLocations('HAYNESPRO', json.locations ?? []);
   }
 
   buildExternalDeepLinks(vehicle: VehicleRef, dtc?: string): ExternalRepairLink[] {

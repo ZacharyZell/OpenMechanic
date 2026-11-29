@@ -6,6 +6,7 @@ import { useParams } from 'next/navigation';
 import {
   AlertTriangle,
   ArrowLeft,
+  BookOpen,
   CheckCircle2,
   PanelRightClose,
   PanelRightOpen,
@@ -595,6 +596,26 @@ export default function RoBuilderPage() {
               leftIcon={<Printer className="h-3.5 w-3.5" aria-hidden="true" />}
             >
               80mm Receipt
+            </Button>
+          </Link>
+
+          <Link
+            href={`/counter/repair-info?${new URLSearchParams({
+              ro_id: ro.id,
+              ...(vehicle.year ? { year: String(vehicle.year) } : {}),
+              ...(vehicle.make ? { make: vehicle.make } : {}),
+              ...(vehicle.model ? { model: vehicle.model } : {}),
+              ...(vehicle.engine ? { engine: vehicle.engine } : {}),
+            }).toString()}`}
+            data-testid="ro-repair-info-link"
+          >
+            <Button
+              type="button"
+              variant="secondary"
+              size="compact"
+              leftIcon={<BookOpen className="h-3.5 w-3.5" aria-hidden="true" />}
+            >
+              Repair Info
             </Button>
           </Link>
 

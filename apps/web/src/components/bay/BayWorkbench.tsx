@@ -883,6 +883,25 @@ export function BayWorkbench() {
                 Launches your shop&apos;s own authenticated subscription tab with VIN and YMM pre-filled.
               </p>
               <div className="flex flex-wrap gap-[14px]">
+                <Link
+                  href={`/counter/repair-info?${new URLSearchParams({
+                    ro_id: repairInfoRo.ro_id,
+                    ...(() => {
+                      const parts = repairInfoRo.vehicle_label.split(' ');
+                      const y = Number.parseInt(parts[0] ?? '', 10);
+                      const out: Record<string, string> = {};
+                      if (Number.isInteger(y) && y >= 1900) out.year = String(y);
+                      if (parts[1]) out.make = parts[1];
+                      if (parts.slice(2).join(' ')) out.model = parts.slice(2).join(' ');
+                      return out;
+                    })(),
+                  }).toString()}`}
+                  data-testid="bay-open-repair-info-engine"
+                  className="min-h-[48px] px-4 py-2.5 rounded-lg border-2 border-[var(--accent-primary)] bg-[var(--accent-solid)] text-[var(--accent-solid-fg)] font-semibold text-sm inline-flex items-center gap-2 hover:opacity-95"
+                >
+                  <BookOpen className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>Open Repair Info Engine</span>
+                </Link>
                 {repairLinks.map((link) => (
                   <a
                     key={link.provider}

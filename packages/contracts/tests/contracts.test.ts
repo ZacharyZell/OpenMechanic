@@ -33,6 +33,15 @@ import {
   TenantSecretCryptoError,
   TriggerNhtsaSyncBodySchema,
   UpsertNhtsaSyncScheduleBodySchema,
+  UpsertRoProcedureProgressBodySchema,
+  CommercialHydrateBodySchema,
+  CreateConfirmedFixBodySchema,
+  CreateRepairProcedureBodySchema,
+  CreateWiringDiagramBodySchema,
+  ImportFsmProcedureBodySchema,
+  VerifiedFixPartSchema,
+  sanitizeWiringSvgForRender,
+  validateAndSanitizeWiringSvg,
   UpsertScheduleExceptionBodySchema,
   buildApprovalCopyPayload,
   buildSmsShareUri,
@@ -1232,6 +1241,119 @@ describe('@openmechanic/contracts', () => {
           is_enabled: true,
         }),
       ).toThrow();
+    });
+  });
+
+  describe('V1.14 ALLDATA Repair Info Engine & SVG XSS Firewall', () => {
+    it('accepts safe interactive wiring SVG with local #use, style rules, and data-wire-id attributes', () => {
+      const safeSvg = [
+        '<svg viewBox="0 0 640 320" xmlns="http://www.w3.org/2000/svg">',
+        '<defs><circle id="pinDot" r="4" fill="#0f172a"/></defs>',
+        '<style>.wire-label { font-family: monospace; font-size: 11px; }</style>',
+        '<path d="M 40 80 L 320 80" stroke="#dc2626" stroke-width="3" fill="none" data-wire-id="W_BATT_POS" data-color="RED"/>',
+        '<use href="#pinDot" x="40" y="80" data-pin-id="PIN-16"/>',
+        '<text x="48" y="72" class="wire-label" fill="currentColor">12V BATT (+)</text>',
+        '</svg>',
+      ].join('');
+
+      const res = validateAndSanitizeWiringSvg(safeSvg);
+      expect(res.ok).toBe(true);
+      if (res.ok) {
+        expect(res.sanitizedSvg).toContain('viewBox="0 0 640 320"');
+        expect(res.sanitizedSvg).toContain('data-wire-id="W_BATT_POS"');
+        expect(res.sanitizedSvg).toContain('href="#pinDot"');
+      }
+      expect(sanitizeWiringSvgForRender(safeSvg)).toContain('data-wire-id="W_BATT_POS"');
+    });
+
+    it('rejects all malicious SVG XSS, XXE, entity obfuscation, CSS backslash, and external-use vectors with UNSAFE_SVG_CONTENT', () => {
+      const attacks = [
+        '<svg viewBox="0 0 100 100"><script>alert(1)</script></svg>',
+        '<svg viewBox="0 0 100 100"><path d="M0 0" onload="alert(1)"/></svg>',
+        '<svg viewBox="0 0 100 100"><foreignObject><body><img src="x" onerror="alert(1)"/></body></foreignObject></svg>',
+        '<svg viewBox="0 0 100 100"><use href="javascript:alert(1)"/></svg>',
+        '<svg viewBox="0 0 100 100"><use href="https://evil.example/x.svg#a"/></svg>',
+        '<!DOCTYPE svg [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><svg viewBox="0 0 100 100"><text>&xxe;</text></svg>',
+        '<svg viewBox="0 0 100 100"><![CDATA[<script>alert(1)</script>]]></svg>',
+        '<svg viewBox="0 0 100 100"><use href="&#x6a;avascript:alert(1)"/></svg>',
+        '<svg viewBox="0 0 100 100"><style>\\65 xpression(alert(1))</style></svg>',
+        '<svg viewBox="0 0 100 100"><path d="M0 0" style="background:url(https://evil.example/leak.png)"/></svg>',
+        '<svg viewBox="0 0 100 100"><svg:script>alert(1)</svg:script></svg>',
+      ];
+
+      for (const payload of attacks) {
+        const res = validateAndSanitizeWiringSvg(payload);
+        expect(res.ok).toBe(false);
+        if (!res.ok) {
+          expect(res.code).toBe('UNSAFE_SVG_CONTENT');
+        }
+        expect(sanitizeWiringSvgForRender(payload)).toContain('Blocked unsafe SVG content');
+      }
+    });
+
+    it('validates V1.14 repair info schemas and rejects unit_cost_cents/core_cost_cents on confirmed-fix parts', () => {
+      const proc = CreateRepairProcedureBodySchema.parse({
+        title: 'Front Brake Pad & Rotor R&R',
+        system_category: 'BRAKES',
+        estimated_hours: 1.5,
+        steps_jsonb: [{ step_number: 1, title: 'Torque Bracket', instruction: 'Tighten caliper bolts to spec.' }],
+      });
+      expect(proc.steps_jsonb).toHaveLength(1);
+
+      expect(
+        CreateWiringDiagramBodySchema.parse({
+          title: 'CAN Bus Topology',
+          system_category: 'NETWORK_CAN',
+          diagram_format: 'SVG',
+          svg_content: '<svg viewBox="0 0 100 100"><line x1="0" y1="0" x2="100" y2="0" stroke="#000"/></svg>',
+        }).system_category,
+      ).toBe('NETWORK_CAN');
+
+      expect(ImportFsmProcedureBodySchema.parse({ fsm_document_id: SHOP_ID }).system_category).toBe('GENERAL');
+      expect(
+        UpsertRoProcedureProgressBodySchema.parse({
+          completed_steps_jsonb: [{ step_number: 1, completed_at: '2026-11-28T12:00:00Z' }],
+          recorded_torques_jsonb: [
+            {
+              fastener: 'Caliper Bracket Bolt',
+              target_spec: '85 ft-lb',
+              actual_value: 85,
+              unit: 'FT_LB',
+              in_spec: true,
+              recorded_at: '2026-11-28T12:05:00Z',
+            },
+          ],
+        }).recorded_torques_jsonb[0]?.in_spec,
+      ).toBe(true);
+
+      expect(
+        CreateConfirmedFixBodySchema.parse({
+          dtc_code: 'p0420',
+          make: 'Toyota',
+          model: 'Camry',
+          symptom: 'MIL on with catalyst efficiency below threshold',
+          fix_title: 'Catalytic Converter & Downstream O2 Sensor',
+          verified_parts_jsonb: [{ description: 'Downstream O2 Sensor', qty: 1, unit_price_cents: 16500 }],
+        }).dtc_code,
+      ).toBe('P0420');
+
+      expect(() =>
+        VerifiedFixPartSchema.parse({
+          description: 'O2 Sensor',
+          qty: 1,
+          unit_price_cents: 16500,
+          unit_cost_cents: 7500,
+        }),
+      ).toThrow();
+
+      expect(
+        CommercialHydrateBodySchema.parse({
+          provider: 'motor_daas',
+          year: 2021,
+          make: 'Toyota',
+          model: 'Camry',
+        }).mode,
+      ).toBe('LIVE');
     });
   });
 });

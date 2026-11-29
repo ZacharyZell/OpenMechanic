@@ -4,5 +4,8 @@ export * from './seed.js';
 export * from './data/us-vehicle-specs.js';
 export * from './data/maintenance-schedules.js';
 export * from './data/nhtsa-tsb-sample.js';
+export * from './data/repair-wiring-diagrams.js';
+export * from './data/repair-procedures.js';
+export * from './data/dtc-diagnostic-trees.js';
 export * as schema from './schema.js';
 export * from './schema.js';

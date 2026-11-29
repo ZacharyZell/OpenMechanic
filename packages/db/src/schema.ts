@@ -1623,3 +1623,117 @@ export const nhtsaSyncSchedules = pgTable('nhtsa_sync_schedules', {
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
+
+// ============================================================================
+// 21. V1.14 Repair Information Engine (Wiring, SOPs, Torque, DTC Trees, Fixes)
+// ============================================================================
+
+export const repairWiringDiagrams = pgTable('repair_wiring_diagrams', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id').references(() => shops.id),
+  title: text('title').notNull(),
+  systemCategory: text('system_category').notNull(),
+  make: text('make'),
+  model: text('model'),
+  yearFrom: integer('year_from'),
+  yearTo: integer('year_to'),
+  engine: text('engine'),
+  diagramFormat: text('diagram_format').notNull().default('SVG'),
+  svgContent: text('svg_content'),
+  fsmDocumentId: uuid('fsm_document_id').references(() => shopFsmDocuments.id),
+  fsmPageNumber: integer('fsm_page_number'),
+  pinoutsJsonb: jsonb('pinouts_jsonb').notNull().default([]),
+  wireLegendJsonb: jsonb('wire_legend_jsonb').notNull().default([]),
+  sourceType: text('source_type').notNull().default('SHOP_AUTHORED'),
+  isActive: boolean('is_active').notNull().default(true),
+  createdByUserId: uuid('created_by_user_id').references(() => users.id),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const repairProcedures = pgTable('repair_procedures', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id').references(() => shops.id),
+  title: text('title').notNull(),
+  systemCategory: text('system_category').notNull(),
+  make: text('make'),
+  model: text('model'),
+  yearFrom: integer('year_from'),
+  yearTo: integer('year_to'),
+  engine: text('engine'),
+  estimatedHours: numeric('estimated_hours', { precision: 5, scale: 2 }).notNull().default('1.00'),
+  specialToolsJsonb: jsonb('special_tools_jsonb').notNull().default([]),
+  torqueSpecsJsonb: jsonb('torque_specs_jsonb').notNull().default([]),
+  cautionsJsonb: jsonb('cautions_jsonb').notNull().default([]),
+  stepsJsonb: jsonb('steps_jsonb').notNull().default([]),
+  sourceType: text('source_type').notNull().default('SHOP_AUTHORED'),
+  sourceFsmDocumentId: uuid('source_fsm_document_id').references(() => shopFsmDocuments.id),
+  isActive: boolean('is_active').notNull().default(true),
+  createdByUserId: uuid('created_by_user_id').references(() => users.id),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const roProcedureProgress = pgTable('ro_procedure_progress', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id),
+  roId: uuid('ro_id')
+    .notNull()
+    .references(() => repairOrders.id),
+  procedureId: uuid('procedure_id')
+    .notNull()
+    .references(() => repairProcedures.id),
+  jobId: uuid('job_id').references(() => jobs.id),
+  completedStepsJsonb: jsonb('completed_steps_jsonb').notNull().default([]),
+  recordedTorquesJsonb: jsonb('recorded_torques_jsonb').notNull().default([]),
+  notes: text('notes'),
+  updatedByUserId: uuid('updated_by_user_id').references(() => users.id),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const dtcDiagnosticTrees = pgTable('dtc_diagnostic_trees', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id').references(() => shops.id),
+  dtcCode: text('dtc_code').notNull(),
+  make: text('make'),
+  model: text('model'),
+  yearFrom: integer('year_from'),
+  yearTo: integer('year_to'),
+  title: text('title').notNull(),
+  systemCategory: text('system_category').notNull(),
+  summary: text('summary').notNull(),
+  symptomsJsonb: jsonb('symptoms_jsonb').notNull().default([]),
+  branchesJsonb: jsonb('branches_jsonb').notNull().default([]),
+  sourceType: text('source_type').notNull().default('BUILT_IN'),
+  isActive: boolean('is_active').notNull().default(true),
+  createdByUserId: uuid('created_by_user_id').references(() => users.id),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const confirmedFixes = pgTable('confirmed_fixes', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id),
+  dtcCode: text('dtc_code').notNull(),
+  make: text('make').notNull(),
+  model: text('model').notNull(),
+  yearFrom: integer('year_from'),
+  yearTo: integer('year_to'),
+  engine: text('engine'),
+  symptom: text('symptom').notNull(),
+  fixTitle: text('fix_title').notNull(),
+  verifiedPartsJsonb: jsonb('verified_parts_jsonb').notNull().default([]),
+  medianLaborHours: numeric('median_labor_hours', { precision: 5, scale: 2 }).notNull().default('1.00'),
+  successCount: integer('success_count').notNull().default(1),
+  sourceRoId: uuid('source_ro_id').references(() => repairOrders.id),
+  isAutoHarvested: boolean('is_auto_harvested').notNull().default(false),
+  lastConfirmedAt: timestamp('last_confirmed_at', { withTimezone: true }).notNull().defaultNow(),
+  createdByUserId: uuid('created_by_user_id').references(() => users.id),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});

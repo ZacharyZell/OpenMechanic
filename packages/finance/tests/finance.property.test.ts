@@ -11,8 +11,11 @@ import {
 import {
   MAX_MARKETPLACE_COMMISSION_BPS,
   STATE_TAX_PROFILES,
+  assertStockAvailable,
   calculateCampaignRoiMetrics,
   calculateCoreReturnCredit,
+  calculateCycleCountVariance,
+  calculateInventoryExtendedValueCents,
   calculateInvoiceBalance,
   calculateLineSubtotal,
   calculateMarketplaceFeeCents,
@@ -20,6 +23,8 @@ import {
   calculatePoPartsSubtotalCents,
   calculatePromoDiscountCents,
   calculateRoTotalsAndTax,
+  calculateWeightedMovingAverageCostCents,
+  computeInventoryConsumeTransition,
   calculateVirtualRepairEstimateRange,
   computePromisedEtaAt,
   evaluatePoSlaStatus,
@@ -618,6 +623,68 @@ describe('@openmechanic/finance property-based invariants (10,000+ cases)', () =
           });
           expect(roi.attributedRoCount).toBe(1n);
           expect(roi.conversionRateBps).toBe(2_000n);
+        },
+      ),
+      { numRuns: 10000 },
+    );
+  });
+
+  it('Property 10 (10,000 runs): V1.13 BigInt inventory valuation, moving average, cycle count, and reservation transitions preserve non-negativity and exact bounds', () => {
+    fc.assert(
+      fc.property(
+        fc.bigInt({ min: 0n, max: 5_000_000n }),
+        fc.bigInt({ min: 0n, max: 5_000_000n }),
+        fc.bigInt({ min: 1n, max: 500_000n }),
+        fc.bigInt({ min: 1n, max: 500_000n }),
+        fc.bigInt({ min: 0n, max: 5_000_000n }),
+        (existingQty, receivedQty, existingCost, receivedCost, countedQty) => {
+          const ext = calculateInventoryExtendedValueCents(existingQty, existingCost);
+          expect(ext >= 0n).toBe(true);
+
+          const wma = calculateWeightedMovingAverageCostCents({
+            existingQtyMicro: existingQty,
+            existingAvgCostCents: existingCost,
+            receivedQtyMicro: receivedQty,
+            receivedUnitCostCents: receivedCost,
+          });
+          if (existingQty > 0n && receivedQty > 0n) {
+            const minCost = existingCost < receivedCost ? existingCost : receivedCost;
+            const maxCost = existingCost > receivedCost ? existingCost : receivedCost;
+            expect(wma >= minCost && wma <= maxCost).toBe(true);
+          }
+
+          const reserved = existingQty / 2n;
+          const cc = calculateCycleCountVariance({
+            systemQtyOnHandMicro: existingQty,
+            qtyReservedMicro: reserved,
+            countedQtyMicro: countedQty,
+            avgCostCents: existingCost,
+          });
+          expect(cc.violatesReserved).toBe(countedQty < reserved);
+          expect(cc.shrinkageCents >= 0n).toBe(true);
+          if (countedQty < existingQty) {
+            expect(cc.varianceMicro < 0n).toBe(true);
+            expect(cc.varianceValueCents <= 0n).toBe(true);
+          } else {
+            expect(cc.shrinkageCents).toBe(0n);
+          }
+
+          const avail = existingQty - reserved;
+          const resCheck = assertStockAvailable({
+            qtyOnHandMicro: existingQty,
+            qtyReservedMicro: reserved,
+            requestedDeltaMicro: avail,
+          });
+          expect(resCheck.nextReservedMicro).toBe(existingQty);
+          expect(resCheck.availableAfterMicro).toBe(0n);
+
+          const consumed = computeInventoryConsumeTransition({
+            qtyOnHandMicro: existingQty,
+            qtyReservedMicro: reserved,
+            consumeMicro: existingQty,
+          });
+          expect(consumed.nextOnHandMicro).toBe(0n);
+          expect(consumed.nextReservedMicro).toBe(0n);
         },
       ),
       { numRuns: 10000 },

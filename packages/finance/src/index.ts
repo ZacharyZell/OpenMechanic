@@ -9,3 +9,4 @@ export * from './state-machines.js';
 export * from './marketplace.js';
 export * from './virtual-estimate.js';
 export * from './promotions.js';
+export * from './inventory.js';

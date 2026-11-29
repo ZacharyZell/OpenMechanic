@@ -29,6 +29,11 @@ import {
   upsertNhtsaTsbBatch,
 } from './jobs/nhtsa-tsb-sync.js';
 import {
+  runDueNhtsaSyncSchedules,
+  type NhtsaScheduledRunOutcome,
+  type RunDueNhtsaSchedulesResult,
+} from './jobs/nhtsa-scheduler.js';
+import {
   scanShopRetentionFollowups,
   type RetentionScanResult,
 } from './jobs/retention-scanner.js';
@@ -71,6 +76,7 @@ export {
   parseNhtsaTsbStream,
   reconcileCampaignCounters,
   runDailyAccountingBatchJob,
+  runDueNhtsaSyncSchedules,
   runShopAutomationSweep,
   scanShopRetentionFollowups,
   searchShopFsmSnippets,
@@ -86,11 +92,13 @@ export {
   type CampaignDispatchContext,
   type CampaignDispatchResult,
   type DeferredDrainResult,
+  type NhtsaScheduledRunOutcome,
   type QuietHoursCheckResult,
   type RecipientComplianceCustomer,
   type RecipientComplianceGateDecision,
   type RecipientComplianceGateInput,
   type RetentionScanResult,
+  type RunDueNhtsaSchedulesResult,
 };
 
 export interface WorkerRuntimeConfig {
@@ -134,12 +142,48 @@ export function createWorkerRuntime(
   };
 }
 
+export async function tickWorkerOnce(
+  runtime: WorkerRuntime,
+  options: { now?: Date; fetchFn?: typeof fetch } = {},
+): Promise<RunDueNhtsaSchedulesResult> {
+  return runDueNhtsaSyncSchedules(runtime.pool, options);
+}
+
+export function startWorkerLoop(
+  runtime: WorkerRuntime,
+  options: { fetchFn?: typeof fetch; onError?: (err: unknown) => void } = {},
+): () => void {
+  const intervalMs = Math.max(5_000, runtime.config.pollIntervalMs);
+  let running = false;
+
+  const runTick = async () => {
+    if (running) return;
+    running = true;
+    try {
+      await tickWorkerOnce(runtime, { fetchFn: options.fetchFn });
+    } catch (err) {
+      options.onError?.(err);
+    } finally {
+      running = false;
+    }
+  };
+
+  void runTick();
+  const handle = setInterval(() => void runTick(), intervalMs);
+  return () => clearInterval(handle);
+}
+
 const isDirectEntry =
   process.argv[1] !== undefined &&
   import.meta.url === pathToFileURL(process.argv[1]).href;
 
 if (isDirectEntry) {
   const runtime = createWorkerRuntime();
+  const stopLoop = startWorkerLoop(runtime, {
+    onError: (err) => {
+      console.error(JSON.stringify({ level: 'error', msg: err instanceof Error ? err.message : String(err) }));
+    },
+  });
   console.log(
     JSON.stringify({
       service: '@openmechanic/worker',
@@ -150,6 +194,7 @@ if (isDirectEntry) {
   );
 
   const shutdown = async () => {
+    stopLoop();
     await runtime.close();
     process.exit(0);
   };

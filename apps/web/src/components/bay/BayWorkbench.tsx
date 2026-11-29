@@ -13,6 +13,7 @@ import {
   Pause,
   Play,
   RefreshCw,
+  ScanBarcode,
   ShieldAlert,
   Tag,
   Wrench,
@@ -29,6 +30,7 @@ import {
   CardTitle,
   ModalSheet,
   VehicleStatusBadge,
+  VinBarcodeScannerModal,
 } from '@/components/ui';
 import {
   ApiError,
@@ -159,6 +161,14 @@ export function BayWorkbench() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<'queue' | 'timecard'>('queue');
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [scannerOpen, setScannerOpen] = useState(false);
+  const [vinFilter, setVinFilter] = useState<string | null>(null);
+  const [scannedVehicleLabel, setScannedVehicleLabel] = useState<{
+    year?: number | null;
+    make?: string | null;
+    model?: string | null;
+    engine?: string | null;
+  } | null>(null);
 
   // Repair Info Modal state
   const [repairInfoRo, setRepairInfoRo] = useState<BayQueueItem | null>(null);
@@ -273,6 +283,30 @@ export function BayWorkbench() {
       } finally {
         setLoadingAlerts(false);
       }
+    }
+  }
+
+  const displayedQueue = useMemo(() => {
+    if (!vinFilter) return queue;
+    const target = vinFilter.trim().toUpperCase();
+    return queue.filter((q) => (q.vin ?? '').trim().toUpperCase() === target);
+  }, [queue, vinFilter]);
+
+  async function handleBayVinDetected(vin: string) {
+    const clean = vin.trim().toUpperCase();
+    setVinFilter(clean);
+    setActiveTab('queue');
+    setScannedVehicleLabel(null);
+    try {
+      const res = await intakeApi.decodeVin(clean, false);
+      setScannedVehicleLabel({
+        year: res.decode.year,
+        make: res.decode.make,
+        model: res.decode.model,
+        engine: res.decode.engine,
+      });
+    } catch {
+      // Offline or unauthenticated fallback still filters bay queue by VIN
     }
   }
 
@@ -465,15 +499,87 @@ export function BayWorkbench() {
           </Button>
         </div>
 
-        <Button
-          variant="secondary"
-          size="touch"
-          onClick={() => void loadData()}
-          leftIcon={<RefreshCw className="h-4 w-4" aria-hidden="true" />}
-        >
-          Refresh
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            variant="secondary"
+            size="touch"
+            onClick={() => setScannerOpen(true)}
+            leftIcon={<ScanBarcode className="h-4 w-4" aria-hidden="true" />}
+            data-testid="bay-scan-vin-btn"
+          >
+            Scan VIN
+          </Button>
+          <Button
+            variant="secondary"
+            size="touch"
+            onClick={() => void loadData()}
+            leftIcon={<RefreshCw className="h-4 w-4" aria-hidden="true" />}
+          >
+            Refresh
+          </Button>
+        </div>
       </div>
+
+      {vinFilter && (
+        <div
+          data-testid="bay-vin-filter-banner"
+          className="rounded-xl border-2 border-[var(--accent-primary)] bg-[var(--bg-surface-alt)] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm"
+        >
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <Badge variant="accent" size="sm" mono>
+              VIN {vinFilter}
+            </Badge>
+            <span className="font-semibold text-[var(--text-primary)]">
+              {scannedVehicleLabel
+                ? [
+                    scannedVehicleLabel.year,
+                    scannedVehicleLabel.make,
+                    scannedVehicleLabel.model,
+                    scannedVehicleLabel.engine,
+                  ]
+                    .filter(Boolean)
+                    .join(' ') || 'VIN Decoded'
+                : 'Filtered Bay Queue'}
+            </span>
+            <span className="text-[var(--text-secondary)]">
+              ({displayedQueue.length} matching RO{displayedQueue.length === 1 ? '' : 's'})
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <Link
+              href={`/counter/data-hub?${new URLSearchParams({
+                ...(scannedVehicleLabel?.year
+                  ? { year: String(scannedVehicleLabel.year) }
+                  : {}),
+                ...(scannedVehicleLabel?.make
+                  ? { make: scannedVehicleLabel.make }
+                  : {}),
+                ...(scannedVehicleLabel?.model
+                  ? { model: scannedVehicleLabel.model }
+                  : {}),
+                ...(scannedVehicleLabel?.engine
+                  ? { engine: scannedVehicleLabel.engine }
+                  : {}),
+              }).toString()}`}
+              className="font-semibold text-[var(--accent-primary)] hover:underline"
+            >
+              Data Hub Specs →
+            </Link>
+            <Button
+              type="button"
+              variant="secondary"
+              size="compact"
+              onClick={() => {
+                setVinFilter(null);
+                setScannedVehicleLabel(null);
+              }}
+            >
+              Clear VIN
+            </Button>
+          </div>
+        </div>
+      )}
 
       {loading ? (
         <div className="flex flex-col gap-3">
@@ -486,21 +592,25 @@ export function BayWorkbench() {
         </div>
       ) : activeTab === 'queue' ? (
         <section aria-label="Assigned Bay Queue" className="flex flex-col gap-4">
-          {queue.length === 0 ? (
+          {displayedQueue.length === 0 ? (
             <Card density="touch" padding="lg" className="text-center">
               <Wrench
                 className="h-8 w-8 mx-auto mb-2 text-[var(--text-muted)]"
                 aria-hidden="true"
               />
               <h2 className="text-lg font-bold text-[var(--text-primary)]">
-                No vehicles assigned to your bay yet
+                {vinFilter
+                  ? `No bay ROs matched VIN ${vinFilter}`
+                  : 'No vehicles assigned to your bay yet'}
               </h2>
               <p className="text-base text-[var(--text-secondary)] mt-1">
-                When the service counter assigns a repair order or starts an inspection, it will appear here automatically.
+                {vinFilter
+                  ? 'Clear the VIN filter or open Automotive Data Hub Specs above.'
+                  : 'When the service counter assigns a repair order or starts an inspection, it will appear here automatically.'}
               </p>
             </Card>
           ) : (
-            queue.map((item) => (
+            displayedQueue.map((item) => (
               <Card
                 key={item.ro_id}
                 density="touch"
@@ -828,6 +938,13 @@ export function BayWorkbench() {
           </div>
         )}
       </ModalSheet>
+
+      <VinBarcodeScannerModal
+        open={scannerOpen}
+        onClose={() => setScannerOpen(false)}
+        onVinDetected={(vin) => void handleBayVinDetected(vin)}
+        initialVin={vinFilter ?? ''}
+      />
     </div>
   );
 }

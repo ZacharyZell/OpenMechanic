@@ -2,7 +2,7 @@
 
 An all-in-one, self-hostable and cloud-ready open-source **Shop Management System (SMS)**, **Bay Digital Vehicle Inspection (DVI) PWA**, **Customer Approval & Payment Portal**, and **Parts Procurement & Core-Return Ledger** for independent automotive repair shops.
 
-> **Release V1.12 (`v0.12.0`) — Automotive Data Hub, NHTSA Bulk TSBs, Wholesaler Punchout & Commercial Labor-Guide Adapters** — Adds **Automotive Data Hub** (`/counter/data-hub` with 190+ bundled US objective vehicle specs including `transmission_fluid_spec` / `brake_fluid_spec` / `fuel_type`, mileage maintenance evaluation, SSRF-allowlisted `static.nhtsa.gov` NHTSA ODI TSB flat-file sync & 24h cached recalls, and Unified Labor Guide pairing shop `P50`/`P75` actuals with `428`-gated `MOTOR DaaS` / `Autodata` / `HaynesPro` adapters) and **Official Wholesaler Punchout & Commission Ledger** (`/counter/parts` supporting `PartsTech` / `WHI Nexpart` / `Worldpac` `LIVE` API vs badged `SANDBOX` cart preview, `WHOLESALER_CART_IMPORT` idempotency, and zero-markup core pass-through) — building on V1.11 Unified Entry Toggle & Android APK, V1.10 Business Scheduler & TCPA Campaigns, V1.9 `/drivers` PWA, V1.8 `/setup` & Fleet AR, and V1.7 Local Parts Marketplace.
+> **Release V1.13 (`v0.13.0`) — Full R.O. Writer Parity Suite** — Adds **Parts Stockroom Inventory, Cycle Counts & 49 CFR § 574.5 Tire/DOT** (`/counter/inventory` with atomic `FOR UPDATE` RO reserve/consume/release lifecycle, `BigInt` weighted moving-average cost, immutable `inventory_movements` ledger, shrinkage cycle counts, and DOT TIN age advisory + TPMS relearn notes), **QuickBooks Online Two-Way Sync & Stripe Terminal Tap-to-Pay** (`428`-gated `LIVE` + badged `SANDBOX` preview modes, `QBO_SYNC`/`TERMINAL_COLLECT` idempotency, unified `settleStripeTerminalPayment` webhook/collect dedup), **Live 2-Way SMS Inbox** (`/counter/inbox` with TCPA `STOP` `422 SMS_OPTED_OUT` guard & `sms:` fallback), **`2" × 2"` Oil Sticker & `80mm` Thermal POS Receipt** (`/counter/ro/[id]/sticker` & `/receipt`), **Mobile VIN Scanner** across Data Hub & Bay, and **1,316 Objective US Vehicle Specs / 175 Maintenance Schedules / Scheduled NHTSA Sync** — building on V1.12 Automotive Data Hub & Punchout, V1.11 Unified Entry Toggle & Android APK, V1.10 Business Scheduler & TCPA Campaigns, and V1.9 `/drivers` PWA.
 
 ---
 
@@ -85,6 +85,16 @@ An all-in-one, self-hostable and cloud-ready open-source **Shop Management Syste
 | Automotive Data Hub, NHTSA TSBs & Labor Guide (`/counter/data-hub`) | Official Wholesaler Punchout & Core Pass-Through (`/counter/parts`) |
 | --- | --- |
 | ![Automotive Data Hub](docs/screenshots/full-datahub-daylight.png) | ![Wholesaler Punchout](docs/screenshots/full-punchout-daylight.png) |
+
+### Stockroom Inventory, QBO/Terminal, 2-Way SMS Inbox & Thermal POS Print
+
+| Stockroom Inventory, Cycle Counts & Tires/DOT (`/counter/inventory`) | Two-Way Customer SMS Inbox (`/counter/inbox`) |
+| --- | --- |
+| ![Stockroom Inventory & Tires](docs/screenshots/full-inventory-daylight.png) | ![Two-Way SMS Inbox](docs/screenshots/full-inbox-daylight.png) |
+
+| Stripe Terminal Tap-to-Pay Drawer (`Z55`) | `2" × 2"` Oil Sticker & `80mm` Thermal POS Receipt (`Z56`) |
+| --- | --- |
+| ![Stripe Terminal Tap-to-Pay](docs/screenshots/Z55-STRIPE-TERMINAL.png) | ![2x2 Oil Service Sticker](docs/screenshots/Z56-OIL-STICKER-2X2.png) ![80mm Thermal POS Receipt](docs/screenshots/Z56-THERMAL-RECEIPT-80MM.png) |
 
 ---
 

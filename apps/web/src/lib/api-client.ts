@@ -1,6 +1,33 @@
 import type {
+  AccountingSyncEntityType,
+  AccountingSyncMode,
+  AccountingSyncRecordDto,
+  AccountingSyncStatus,
+  AdjustInventoryBody,
   ApplyRoPromoBody,
   AseCertificationCode,
+  CollectTerminalPaymentBody,
+  CommitCycleCountBody,
+  CreateTerminalPaymentIntentBody,
+  CreateTireDotRegistrationBody,
+  CycleCountLine,
+  InboxThreadDto,
+  InventoryCategory,
+  InventoryMovementDto,
+  InventoryMovementType,
+  InventoryPartCondition,
+  PatchTireDotRegistrationBody,
+  QboPullBody,
+  QboSyncBody,
+  SendInboxMessageBody,
+  SmsDeliveryStatus,
+  TerminalConnectionTokenBody,
+  TireDotRegistrationDto,
+  TirePosition,
+  TireRegistrationStatus,
+  TpmsRelearnMode,
+  UpsertInventoryItemBody,
+  UpsertNhtsaSyncScheduleBody,
   AuthorizationChannel,
   AuthorizationEvent,
   AutomationChannel,
@@ -152,7 +179,34 @@ import type {
 } from '@openmechanic/contracts';
 
 export type {
+  AccountingSyncEntityType,
+  AccountingSyncMode,
+  AccountingSyncRecordDto,
+  AccountingSyncStatus,
+  AdjustInventoryBody,
   ApplyRoPromoBody,
+  CollectTerminalPaymentBody,
+  CommitCycleCountBody,
+  CreateTerminalPaymentIntentBody,
+  CreateTireDotRegistrationBody,
+  CycleCountLine,
+  InboxThreadDto,
+  InventoryCategory,
+  InventoryMovementDto,
+  InventoryMovementType,
+  InventoryPartCondition,
+  PatchTireDotRegistrationBody,
+  QboPullBody,
+  QboSyncBody,
+  SendInboxMessageBody,
+  SmsDeliveryStatus,
+  TerminalConnectionTokenBody,
+  TireDotRegistrationDto,
+  TirePosition,
+  TireRegistrationStatus,
+  TpmsRelearnMode,
+  UpsertInventoryItemBody,
+  UpsertNhtsaSyncScheduleBody,
   AseCertificationCode,
   AutomationChannel,
   AutomationRuleDto,
@@ -574,9 +628,19 @@ export interface InventoryItemSummary {
   bin_location: string | null;
   qty_on_hand: number;
   qty_reserved: number;
+  qty_available?: number;
+  reorder_point?: number;
   avg_cost_cents: number;
   default_retail_cents: number;
   default_core_cents: number;
+  extended_cost_cents?: number;
+  is_low_stock?: boolean;
+  category?: InventoryCategory;
+  part_condition?: InventoryPartCondition;
+  tire_size?: string | null;
+  is_tire?: boolean;
+  preferred_vendor_id?: string | null;
+  last_counted_at?: string | null;
 }
 
 export interface ShopProfileSettings {
@@ -1434,6 +1498,8 @@ export interface CustomerMessageRecord {
   from_contact: string | null;
   to_contact: string | null;
   provider_message_sid: string | null;
+  delivery_status?: SmsDeliveryStatus;
+  delivery_error?: string | null;
   read_at: string | null;
   created_at: string;
 }
@@ -3487,6 +3553,7 @@ export const dataHubApi = {
     year?: number;
     fuel_type?: string;
     limit?: number;
+    offset?: number;
   }) => {
     const qs = new URLSearchParams();
     if (params?.q) qs.set('q', params.q);
@@ -3495,11 +3562,25 @@ export const dataHubApi = {
     if (params?.year !== undefined) qs.set('year', String(params.year));
     if (params?.fuel_type) qs.set('fuel_type', params.fuel_type);
     if (params?.limit !== undefined) qs.set('limit', String(params.limit));
+    if (params?.offset !== undefined) qs.set('offset', String(params.offset));
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<{ total: number; items: VehicleServiceSpecRecord[] }>(
-      `/v1/data-hub/specs${suffix}`,
-    );
+    return apiFetch<{
+      total: number;
+      limit?: number;
+      offset?: number;
+      has_more?: boolean;
+      items: VehicleServiceSpecRecord[];
+    }>(`/v1/data-hub/specs${suffix}`);
   },
+  getNhtsaSchedules: () =>
+    apiFetch<{ schedules: NhtsaSyncScheduleRecord[] }>(
+      '/v1/data-hub/nhtsa/schedule',
+    ),
+  upsertNhtsaSchedule: (input: UpsertNhtsaSyncScheduleBody) =>
+    apiFetch<{ schedule: NhtsaSyncScheduleRecord }>(
+      '/v1/data-hub/nhtsa/schedule',
+      { method: 'PUT', body: input },
+    ),
   listTsbs: (params?: {
     make?: string;
     model?: string;
@@ -3575,6 +3656,267 @@ export const wholesalerApi = {
     apiFetch<WholesalerCommissionLedgerResponse>('/v1/wholesaler/commissions'),
 };
 
+export interface NhtsaSyncScheduleRecord {
+  id: string;
+  shop_id: string | null;
+  feed_url: string;
+  interval_minutes: number;
+  is_enabled: boolean;
+  last_run_at: string | null;
+  next_run_at: string;
+  last_sync_run_id: string | null;
+  last_status: string | null;
+  last_error: string | null;
+}
+
+export interface InventoryListResponse {
+  items: InventoryItemSummary[];
+  inventory_items: InventoryItemSummary[];
+  vendors: Vendor[];
+  bins: string[];
+  summary: {
+    total_skus: number;
+    low_stock_count: number;
+    total_inventory_value_cents: number;
+  };
+}
+
+export const inventoryApi = {
+  list: (params?: {
+    q?: string;
+    bin?: string;
+    low_stock?: boolean;
+    is_tire?: boolean;
+    limit?: number;
+    offset?: number;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.q) qs.set('q', params.q);
+    if (params?.bin) qs.set('bin', params.bin);
+    if (params?.low_stock) qs.set('low_stock', 'true');
+    if (params?.is_tire) qs.set('is_tire', 'true');
+    if (params?.limit !== undefined) qs.set('limit', String(params.limit));
+    if (params?.offset !== undefined) qs.set('offset', String(params.offset));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return apiFetch<InventoryListResponse>(`/v1/inventory${suffix}`);
+  },
+  upsert: (input: UpsertInventoryItemBody) =>
+    apiFetch<{ inventory_item: InventoryItemSummary }>('/v1/inventory', {
+      method: 'POST',
+      body: input,
+    }),
+  adjust: (id: string, input: AdjustInventoryBody) =>
+    apiFetch<{
+      inventory_item: InventoryItemSummary;
+      movement: InventoryMovementDto;
+    }>(`/v1/inventory/${encodeURIComponent(id)}/adjust`, {
+      method: 'POST',
+      body: input,
+    }),
+  commitCycleCount: (input: CommitCycleCountBody) =>
+    apiFetch<{
+      results: Array<Record<string, unknown>>;
+      total_variance_value_cents: number;
+      total_shrinkage_cents: number;
+    }>('/v1/inventory/cycle-counts', {
+      method: 'POST',
+      body: input,
+    }),
+  listMovements: (params?: {
+    inventory_item_id?: string;
+    ro_id?: string;
+    movement_type?: string;
+    limit?: number;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.inventory_item_id)
+      qs.set('inventory_item_id', params.inventory_item_id);
+    if (params?.ro_id) qs.set('ro_id', params.ro_id);
+    if (params?.movement_type) qs.set('movement_type', params.movement_type);
+    if (params?.limit !== undefined) qs.set('limit', String(params.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return apiFetch<{ movements: InventoryMovementDto[] }>(
+      `/v1/inventory/movements${suffix}`,
+    );
+  },
+};
+
+export const tiresApi = {
+  listDotRegistrations: (params?: {
+    vehicle_id?: string;
+    ro_id?: string;
+    q?: string;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.vehicle_id) qs.set('vehicle_id', params.vehicle_id);
+    if (params?.ro_id) qs.set('ro_id', params.ro_id);
+    if (params?.q) qs.set('q', params.q);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return apiFetch<{ registrations: TireDotRegistrationDto[] }>(
+      `/v1/tires/dot-registrations${suffix}`,
+    );
+  },
+  registerDot: (input: CreateTireDotRegistrationBody) =>
+    apiFetch<{ registration: TireDotRegistrationDto }>(
+      '/v1/tires/dot-registrations',
+      { method: 'POST', body: input },
+    ),
+  updateDot: (id: string, input: PatchTireDotRegistrationBody) =>
+    apiFetch<{ registration: TireDotRegistrationDto }>(
+      `/v1/tires/dot-registrations/${encodeURIComponent(id)}`,
+      { method: 'PATCH', body: input },
+    ),
+};
+
+export interface QboStatusResponse {
+  connected: boolean;
+  account_label: string | null;
+  masked_preview: string | null;
+  environment: string;
+  missing_fields: string[];
+  counts: { synced: number; failed: number };
+  records: AccountingSyncRecordDto[];
+}
+
+export const qboApi = {
+  getStatus: () => apiFetch<QboStatusResponse>('/v1/accounting/qbo/status'),
+  sync: (
+    input: QboSyncBody,
+    idempotencyKey = generateIdempotencyKey(),
+  ) =>
+    apiFetch<{
+      mode: AccountingSyncMode;
+      synced_count: number;
+      records: AccountingSyncRecordDto[];
+      sandbox_warning?: string;
+      idempotent_replay?: boolean;
+    }>('/v1/accounting/qbo/sync', {
+      method: 'POST',
+      body: {
+        ...input,
+        idempotency_key: input.idempotency_key ?? idempotencyKey,
+      },
+      idempotencyKey,
+    }),
+  pull: (input: QboPullBody) =>
+    apiFetch<{
+      mode: AccountingSyncMode;
+      reconciled_invoices: number;
+      recorded_payments: number;
+      sandbox_warning?: string;
+    }>('/v1/accounting/qbo/pull', {
+      method: 'POST',
+      body: input,
+    }),
+};
+
+export const stripeTerminalApi = {
+  createConnectionToken: (input?: TerminalConnectionTokenBody) =>
+    apiFetch<{
+      secret: string;
+      location_id: string | null;
+      mode: AccountingSyncMode;
+      sandbox_warning?: string;
+    }>('/v1/payments/stripe-terminal/connection-token', {
+      method: 'POST',
+      body: input ?? {},
+    }),
+  createPaymentIntent: (
+    invoiceId: string,
+    input: CreateTerminalPaymentIntentBody,
+    idempotencyKey = generateIdempotencyKey(),
+  ) =>
+    apiFetch<{
+      payment_intent_id: string;
+      client_secret: string;
+      amount_cents: number;
+      tip_cents: number;
+      mode: AccountingSyncMode;
+      sandbox_warning?: string;
+      idempotent_replay?: boolean;
+    }>(`/v1/invoices/${encodeURIComponent(invoiceId)}/stripe-terminal/payment-intent`, {
+      method: 'POST',
+      body: {
+        ...input,
+        idempotency_key: input.idempotency_key ?? idempotencyKey,
+      },
+      idempotencyKey,
+    }),
+  collectPayment: (
+    invoiceId: string,
+    input: CollectTerminalPaymentBody,
+    idempotencyKey = generateIdempotencyKey(),
+  ) =>
+    apiFetch<{
+      payment: Payment;
+      invoice: Invoice;
+      sandbox_warning?: string;
+      idempotent_replay?: boolean;
+    }>(`/v1/invoices/${encodeURIComponent(invoiceId)}/stripe-terminal/collect`, {
+      method: 'POST',
+      body: {
+        ...input,
+        idempotency_key: input.idempotency_key ?? idempotencyKey,
+      },
+      idempotencyKey,
+    }),
+};
+
+export interface InboxThreadDetailResponse {
+  customer: {
+    id: string;
+    first_name: string;
+    last_name: string;
+    company_name: string | null;
+    customer_name: string;
+    phone_e164: string | null;
+    email: string | null;
+    sms_opt_in: boolean;
+    sms_opt_out: boolean;
+    sms_opted_out_at: string | null;
+  };
+  active_ros: Array<{
+    id: string;
+    ro_number: number;
+    lane_status: RoLaneStatus;
+    updated_at: string;
+    year: number | null;
+    make: string | null;
+    model: string | null;
+    license_plate: string | null;
+  }>;
+  messages: CustomerMessageRecord[];
+}
+
+export const inboxApi = {
+  listThreads: (params?: { q?: string; unread_only?: boolean }) => {
+    const qs = new URLSearchParams();
+    if (params?.q) qs.set('q', params.q);
+    if (params?.unread_only) qs.set('unread_only', 'true');
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return apiFetch<{ threads: InboxThreadDto[]; total_unread: number }>(
+      `/v1/inbox/threads${suffix}`,
+    );
+  },
+  getThread: (customerId: string) =>
+    apiFetch<InboxThreadDetailResponse>(
+      `/v1/inbox/threads/${encodeURIComponent(customerId)}`,
+    ),
+  markThreadRead: (customerId: string) =>
+    apiFetch<{ ok: boolean; updated_count: number }>(
+      `/v1/inbox/threads/${encodeURIComponent(customerId)}/read`,
+      { method: 'POST', body: {} },
+    ),
+  sendMessage: (customerId: string, input: SendInboxMessageBody) =>
+    apiFetch<{
+      message: CustomerMessageRecord;
+      smsShareUri?: string;
+    }>(`/v1/inbox/threads/${encodeURIComponent(customerId)}/messages`, {
+      method: 'POST',
+      body: input,
+    }),
+};
+
 export const bootstrapStatus = setupApi.bootstrapStatus;
 export const bootstrapShop = setupApi.bootstrapShop;
 export const createShop = setupApi.createShop;
@@ -3624,4 +3966,9 @@ export const apiClient = {
   repairOrders: roApi,
   dataHub: dataHubApi,
   wholesaler: wholesalerApi,
+  inventory: inventoryApi,
+  tires: tiresApi,
+  qbo: qboApi,
+  stripeTerminal: stripeTerminalApi,
+  inbox: inboxApi,
 };

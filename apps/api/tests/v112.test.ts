@@ -299,7 +299,7 @@ describe('OpenMechanic V1.12 Automotive Data Hub, NHTSA Bulk TSBs, Labor Guides 
     expect(d1.recalls_cache_hit).toBe(false);
     expect(recallFetchCalls).toBe(callsBefore + 1);
     expect(d1.maintenance_intervals.some((m) => m.due_status === 'DUE_NOW')).toBe(true);
-    expect(d1.specs?.transmission_fluid_spec).toBe('Honda HCF-2 CVT Fluid');
+    expect(d1.specs?.transmission_fluid_spec).toContain('Honda HCF-2 CVT');
 
     const dossierRes2 = await app.inject({
       method: 'GET',

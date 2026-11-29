@@ -27,6 +27,13 @@ import {
   legacyRoArchive,
   shopFsmDocuments,
   shopProviderAccounts,
+  inventoryMovements,
+  tireDotRegistrations,
+  accountingSyncRecords,
+  nhtsaSyncSchedules,
+  US_VEHICLE_SERVICE_SPECS,
+  US_MAINTENANCE_SCHEDULES,
+  NHTSA_ODI_TSB_SAMPLES,
 } from './index.js';
 
 interface RecordedQuery {
@@ -143,6 +150,42 @@ describe('Drizzle schema exports', () => {
     expect(getTableName(legacyRoArchive)).toBe('legacy_ro_archive');
     expect(getTableName(shopFsmDocuments)).toBe('shop_fsm_documents');
     expect(getTableName(shopProviderAccounts)).toBe('shop_provider_accounts');
-    expect(Object.keys(schema).length).toBeGreaterThanOrEqual(35);
+    expect(getTableName(inventoryMovements)).toBe('inventory_movements');
+    expect(getTableName(tireDotRegistrations)).toBe('tire_dot_registrations');
+    expect(getTableName(accountingSyncRecords)).toBe('accounting_sync_records');
+    expect(getTableName(nhtsaSyncSchedules)).toBe('nhtsa_sync_schedules');
+    expect(Object.keys(schema).length).toBeGreaterThanOrEqual(45);
+  });
+
+  it('exposes >= 1,000 deduplicated objective vehicle specs, >= 150 maintenance schedules, and >= 25 NHTSA TSBs (DEBRAND_CLEAN)', () => {
+    expect(US_VEHICLE_SERVICE_SPECS.length).toBeGreaterThanOrEqual(1000);
+    expect(US_MAINTENANCE_SCHEDULES.length).toBeGreaterThanOrEqual(150);
+    expect(NHTSA_ODI_TSB_SAMPLES.length).toBeGreaterThanOrEqual(25);
+
+    const specKeys = new Set<string>();
+    for (const s of US_VEHICLE_SERVICE_SPECS) {
+      const k = `${s.make.trim().toLowerCase()}|${s.model.trim().toLowerCase()}|${s.yearFrom}|${s.yearTo}|${s.engine.trim().toLowerCase()}`;
+      expect(specKeys.has(k)).toBe(false);
+      specKeys.add(k);
+    }
+
+    const schedKeys = new Set<string>();
+    for (const m of US_MAINTENANCE_SCHEDULES) {
+      const k = [
+        m.make.trim().toLowerCase(),
+        m.model.trim().toLowerCase(),
+        m.yearFrom ?? 0,
+        m.yearTo ?? 0,
+        (m.fuelType ?? '').trim().toLowerCase(),
+        (m.engine ?? '').trim().toLowerCase(),
+        m.serviceCode.trim(),
+        m.isSevereDuty,
+      ].join('|');
+      expect(schedKeys.has(k)).toBe(false);
+      schedKeys.add(k);
+    }
+
+    const serialized = JSON.stringify([US_VEHICLE_SERVICE_SPECS, US_MAINTENANCE_SCHEDULES, NHTSA_ODI_TSB_SAMPLES]).toLowerCase();
+    expect(serialized).not.toContain('genuine');
   });
 });

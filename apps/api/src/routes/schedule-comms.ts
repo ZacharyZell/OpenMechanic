@@ -1,8 +1,14 @@
 import type { FastifyInstance } from 'fastify';
+import type { PoolClient } from 'pg';
 import { z } from 'zod';
-import { buildSmsShareUri } from '@openmechanic/contracts';
+import {
+  InboxThreadDtoSchema,
+  SendInboxMessageBodySchema,
+  buildSmsShareUri,
+} from '@openmechanic/contracts';
 import { appendAuditLog, ApiError, requireAuth } from '../auth.js';
 import { runTenantTx, type AppContext } from '../db.js';
+import { loadDecryptedIntegrationCredentials } from './integrations.js';
 
 const AppointmentStatusSchema = z.enum([
   'REQUESTED',
@@ -69,7 +75,199 @@ const CreateMessageBodySchema = z.object({
   body: z.string().trim().min(1),
   to_contact: z.string().trim().nullable().optional(),
   from_contact: z.string().trim().nullable().optional(),
+  mode: z.enum(['AUTO', 'LIVE', 'SANDBOX']).optional().default('AUTO'),
 });
+
+async function dispatchAndRecordCustomerMessage(params: {
+  client: PoolClient;
+  ctx: AppContext;
+  shopId: string;
+  userId: string;
+  roId: string | null;
+  customerId: string | null;
+  advisorUserId: string | null;
+  direction: 'INBOUND' | 'OUTBOUND';
+  channel: 'SMS' | 'CALL_NOTE' | 'EMAIL' | 'PORTAL';
+  body: string;
+  toContact: string | null;
+  fromContact: string | null;
+  mode: 'AUTO' | 'LIVE' | 'SANDBOX';
+}) {
+  const { client, ctx, shopId, userId, direction, channel, body, mode } = params;
+  let customerId = params.customerId;
+  let roNumber = 0;
+
+  if (params.roId) {
+    const roRes = await client.query<{
+      customer_id: string;
+      ro_number: number;
+      advisor_user_id: string | null;
+    }>('SELECT customer_id, ro_number, advisor_user_id FROM repair_orders WHERE id = $1', [
+      params.roId,
+    ]);
+    if (!roRes.rows[0]) {
+      throw new ApiError(404, 'RO_NOT_FOUND', 'Repair order not found');
+    }
+    customerId = customerId ?? roRes.rows[0].customer_id;
+    roNumber = roRes.rows[0].ro_number;
+  }
+
+  if (!customerId) {
+    throw new ApiError(400, 'CUSTOMER_REQUIRED', 'customer_id or ro_id is required');
+  }
+
+  const shopRes = await client.query<{ name: string; phone: string | null }>(
+    'SELECT name, phone FROM shops WHERE id = $1',
+    [shopId],
+  );
+  const custRes = await client.query<{
+    first_name: string;
+    last_name: string;
+    company_name: string | null;
+    phone_e164: string | null;
+    sms_opt_in: boolean;
+    sms_opt_out: boolean;
+    sms_opted_out_at: Date | string | null;
+  }>(
+    `SELECT first_name, last_name, company_name, phone_e164,
+            sms_opt_in, sms_opt_out, sms_opted_out_at
+     FROM customers
+     WHERE id = $1`,
+    [customerId],
+  );
+  const cust = custRes.rows[0];
+  if (!cust) {
+    throw new ApiError(404, 'CUSTOMER_NOT_FOUND', 'Customer not found');
+  }
+  const shop = shopRes.rows[0]!;
+
+  // TCPA / A2P 10DLC guard: never send outbound SMS when customer opted out or STOP was received.
+  if (direction === 'OUTBOUND' && channel === 'SMS') {
+    if (cust.sms_opted_out_at !== null || cust.sms_opt_out || !cust.sms_opt_in) {
+      throw new ApiError(
+        422,
+        'SMS_OPTED_OUT',
+        'Customer has opted out of SMS messages. They must reply START before texting.',
+      );
+    }
+  }
+
+  let toContact = params.toContact ?? cust.phone_e164 ?? null;
+  let fromContact = params.fromContact ?? shop.phone ?? null;
+  let deliveryStatus: 'LOCAL' | 'QUEUED' | 'SENT' | 'DELIVERED' | 'FAILED' = 'LOCAL';
+  let providerMessageSid: string | null = null;
+  let deliveryError: string | null = null;
+
+  if (direction === 'OUTBOUND' && channel === 'SMS') {
+    if (mode === 'SANDBOX') {
+      deliveryStatus = 'SENT';
+      providerMessageSid = `SM_SANDBOX_${Date.now().toString(36)}`;
+    } else {
+      const twilioCreds = await loadDecryptedIntegrationCredentials(client, ctx, shopId, 'twilio');
+      const accountSid = twilioCreds?.account_sid?.trim() ?? '';
+      const authToken = twilioCreds?.auth_token?.trim() ?? '';
+      const configuredFrom =
+        twilioCreds?.from_number?.trim() || twilioCreds?.from_phone?.trim() || '';
+
+      if (!accountSid || !authToken || !configuredFrom) {
+        if (mode === 'LIVE') {
+          throw new ApiError(
+            428,
+            'PARTNER_CREDENTIALS_REQUIRED',
+            'Twilio Account SID, Auth Token, and From Number are required in Settings -> Integrations before sending LIVE SMS.',
+          );
+        }
+      } else {
+        if (!toContact) {
+          throw new ApiError(
+            422,
+            'CUSTOMER_PHONE_REQUIRED',
+            'Customer phone_e164 is required to send SMS via Twilio.',
+          );
+        }
+        fromContact = fromContact ?? configuredFrom;
+        const form = new URLSearchParams({
+          To: toContact,
+          From: configuredFrom,
+          Body: body,
+        });
+        const authHeader = Buffer.from(`${accountSid}:${authToken}`, 'utf8').toString('base64');
+        const twRes = await fetch(
+          `https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(accountSid)}/Messages.json`,
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Basic ${authHeader}`,
+              'Content-Type': 'application/x-www-form-urlencoded',
+            },
+            body: form.toString(),
+          },
+        );
+        if (!twRes.ok) {
+          const errText = await twRes.text().catch(() => '');
+          deliveryStatus = 'FAILED';
+          deliveryError = `Twilio HTTP ${twRes.status}${errText ? `: ${errText.slice(0, 200)}` : ''}`;
+          if (mode === 'LIVE') {
+            throw new ApiError(502, 'TWILIO_DISPATCH_FAILED', deliveryError);
+          }
+        } else {
+          const twJson = (await twRes.json().catch(() => ({}))) as {
+            sid?: string;
+            status?: string;
+          };
+          providerMessageSid = twJson.sid ?? null;
+          deliveryStatus = twJson.status?.toLowerCase() === 'sent' ? 'SENT' : 'QUEUED';
+        }
+      }
+    }
+  }
+
+  const ins = await client.query(
+    `INSERT INTO customer_messages (
+       shop_id, ro_id, customer_id, advisor_user_id, direction, channel,
+       body, from_contact, to_contact, provider_message_sid,
+       delivery_status, delivery_error, read_at
+     ) VALUES (
+       $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
+       CASE WHEN $5 = 'OUTBOUND' THEN now() ELSE NULL END
+     )
+     RETURNING *`,
+    [
+      shopId,
+      params.roId ?? null,
+      customerId,
+      params.advisorUserId ?? userId,
+      direction,
+      channel,
+      body,
+      fromContact,
+      toContact,
+      providerMessageSid,
+      deliveryStatus,
+      deliveryError,
+    ],
+  );
+
+  const smsShareUri = toContact
+    ? `sms:${toContact.replace(/[^\d+]/g, '')}?&body=${encodeURIComponent(body)}`
+    : buildSmsShareUri({
+        toPhoneE164: '',
+        shopName: shop.name,
+        roNumber,
+        vehicleLabel: '',
+        approvalUrl: '',
+      }).split('?&body=')[0] + `?&body=${encodeURIComponent(body)}`;
+
+  return {
+    message: {
+      ...ins.rows[0]!,
+      customer_name: cust.company_name || `${cust.first_name} ${cust.last_name}`.trim(),
+      customer_phone: cust.phone_e164 ?? null,
+      ro_number: roNumber || null,
+    },
+    smsShareUri,
+  };
+}
 
 export function registerScheduleCommsRoutes(app: FastifyInstance, ctx: AppContext): void {
   app.get('/v1/appointments', async (request, reply) => {
@@ -571,90 +769,245 @@ export function registerScheduleCommsRoutes(app: FastifyInstance, ctx: AppContex
     const session = requireAuth(request, ctx.config);
     const body = CreateMessageBodySchema.parse(request.body);
 
-    const out = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
-      let customerId = body.customer_id ?? null;
-      let roNumber = 0;
+    const out = await runTenantTx(ctx, session.shopId, session.userId, (client) =>
+      dispatchAndRecordCustomerMessage({
+        client,
+        ctx,
+        shopId: session.shopId,
+        userId: session.userId,
+        roId: body.ro_id ?? null,
+        customerId: body.customer_id ?? null,
+        advisorUserId: body.advisor_user_id ?? null,
+        direction: body.direction,
+        channel: body.channel,
+        body: body.body,
+        toContact: body.to_contact ?? null,
+        fromContact: body.from_contact ?? null,
+        mode: body.mode,
+      }),
+    );
 
-      if (body.ro_id) {
-        const roRes = await client.query<{
-          customer_id: string;
-          ro_number: number;
-          advisor_user_id: string | null;
-        }>('SELECT customer_id, ro_number, advisor_user_id FROM repair_orders WHERE id = $1', [
-          body.ro_id,
-        ]);
-        if (!roRes.rows[0]) {
-          throw new ApiError(404, 'RO_NOT_FOUND', 'Repair order not found');
-        }
-        customerId = customerId ?? roRes.rows[0].customer_id;
-        roNumber = roRes.rows[0].ro_number;
+    ctx.events.publish(session.shopId, 'comms.message_created', {
+      messageId: out.message.id,
+      roId: body.ro_id ?? null,
+      customerId: out.message.customer_id,
+    });
+
+    return reply.code(201).send(out);
+  });
+
+  app.get('/v1/inbox/threads', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+    const query = request.query as { q?: string; unread_only?: string };
+
+    const data = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const clauses: string[] = ['r.rn = 1'];
+      const params: unknown[] = [];
+
+      if (query.unread_only === 'true') {
+        clauses.push('r.unread_count > 0');
+      }
+      if (query.q && query.q.trim().length > 0) {
+        params.push(`%${query.q.trim()}%`);
+        const p = `$${params.length}`;
+        clauses.push(
+          `(c.first_name ILIKE ${p} OR c.last_name ILIKE ${p} OR COALESCE(c.company_name, '') ILIKE ${p} OR COALESCE(c.phone_e164, '') ILIKE ${p} OR r.body ILIKE ${p})`,
+        );
       }
 
-      if (!customerId) {
-        throw new ApiError(400, 'CUSTOMER_REQUIRED', 'customer_id or ro_id is required');
-      }
-
-      const shopRes = await client.query<{ name: string; phone: string | null }>(
-        'SELECT name, phone FROM shops WHERE id = $1',
-        [session.shopId],
+      const res = await client.query<{
+        customer_id: string;
+        customer_name: string;
+        phone_e164: string | null;
+        sms_opt_in: boolean;
+        sms_opt_out: boolean;
+        sms_opted_out_at: Date | string | null;
+        unread_count: number;
+        last_message_body: string;
+        last_message_direction: 'INBOUND' | 'OUTBOUND';
+        last_message_at: Date | string;
+        latest_ro_id: string | null;
+        latest_ro_number: number | null;
+        delivery_status: 'LOCAL' | 'QUEUED' | 'SENT' | 'DELIVERED' | 'FAILED';
+      }>(
+        `WITH ranked AS (
+           SELECT
+             cm.*,
+             ROW_NUMBER() OVER (PARTITION BY cm.customer_id ORDER BY cm.created_at DESC, cm.id DESC) AS rn,
+             COUNT(*) FILTER (WHERE cm.direction = 'INBOUND' AND cm.read_at IS NULL)
+               OVER (PARTITION BY cm.customer_id) AS unread_count
+           FROM customer_messages cm
+         ),
+         latest_ro AS (
+           SELECT DISTINCT ON (ro.customer_id)
+             ro.customer_id,
+             ro.id AS ro_id,
+             ro.ro_number
+           FROM repair_orders ro
+           ORDER BY ro.customer_id, ro.updated_at DESC
+         )
+         SELECT
+           c.id AS customer_id,
+           COALESCE(NULLIF(trim(c.company_name), ''), trim(concat_ws(' ', c.first_name, c.last_name))) AS customer_name,
+           c.phone_e164,
+           c.sms_opt_in,
+           c.sms_opt_out,
+           c.sms_opted_out_at,
+           r.unread_count::int AS unread_count,
+           r.body AS last_message_body,
+           r.direction AS last_message_direction,
+           r.created_at AS last_message_at,
+           COALESCE(r.ro_id, lr.ro_id) AS latest_ro_id,
+           COALESCE(msg_ro.ro_number, lr.ro_number) AS latest_ro_number,
+           r.delivery_status
+         FROM ranked r
+         JOIN customers c ON c.id = r.customer_id
+         LEFT JOIN repair_orders msg_ro ON msg_ro.id = r.ro_id
+         LEFT JOIN latest_ro lr ON lr.customer_id = c.id
+         WHERE ${clauses.join(' AND ')}
+         ORDER BY r.unread_count DESC, r.created_at DESC
+         LIMIT 200`,
+        params,
       );
+
+      const threads = res.rows.map((row) =>
+        InboxThreadDtoSchema.parse({
+          customer_id: row.customer_id,
+          customer_name: row.customer_name,
+          phone_e164: row.phone_e164 ?? null,
+          sms_opt_in: Boolean(row.sms_opt_in),
+          sms_opt_out: Boolean(row.sms_opt_out),
+          sms_opted_out_at: row.sms_opted_out_at
+            ? row.sms_opted_out_at instanceof Date
+              ? row.sms_opted_out_at.toISOString()
+              : String(row.sms_opted_out_at)
+            : null,
+          unread_count: Number(row.unread_count ?? 0),
+          last_message_body: row.last_message_body,
+          last_message_direction: row.last_message_direction,
+          last_message_at:
+            row.last_message_at instanceof Date
+              ? row.last_message_at.toISOString()
+              : String(row.last_message_at),
+          latest_ro_id: row.latest_ro_id ?? null,
+          latest_ro_number: row.latest_ro_number ?? null,
+          delivery_status: row.delivery_status ?? 'LOCAL',
+        }),
+      );
+
+      const totalUnread = threads.reduce((acc, t) => acc + t.unread_count, 0);
+      return { threads, total_unread: totalUnread };
+    });
+
+    return reply.send(data);
+  });
+
+  app.get('/v1/inbox/threads/:customerId', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+    const { customerId } = z.object({ customerId: z.string().uuid() }).parse(request.params);
+
+    const data = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
       const custRes = await client.query<{
+        id: string;
         first_name: string;
         last_name: string;
         company_name: string | null;
         phone_e164: string | null;
-      }>('SELECT first_name, last_name, company_name, phone_e164 FROM customers WHERE id = $1', [
-        customerId,
-      ]);
+        email: string | null;
+        sms_opt_in: boolean;
+        sms_opt_out: boolean;
+        sms_opted_out_at: Date | string | null;
+      }>(
+        `SELECT id, first_name, last_name, company_name, phone_e164, email,
+                sms_opt_in, sms_opt_out, sms_opted_out_at
+         FROM customers
+         WHERE id = $1`,
+        [customerId],
+      );
       const cust = custRes.rows[0];
       if (!cust) {
         throw new ApiError(404, 'CUSTOMER_NOT_FOUND', 'Customer not found');
       }
-      const shop = shopRes.rows[0]!;
 
-      const toContact = body.to_contact ?? cust.phone_e164 ?? null;
-      const fromContact = body.from_contact ?? shop.phone ?? null;
-
-      const ins = await client.query(
-        `INSERT INTO customer_messages (
-           shop_id, ro_id, customer_id, advisor_user_id, direction, channel,
-           body, from_contact, to_contact, read_at
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, CASE WHEN $5 = 'OUTBOUND' THEN now() ELSE NULL END)
-         RETURNING *`,
-        [
-          session.shopId,
-          body.ro_id ?? null,
-          customerId,
-          body.advisor_user_id ?? session.userId,
-          body.direction,
-          body.channel,
-          body.body,
-          fromContact,
-          toContact,
-        ],
+      const rosRes = await client.query(
+        `SELECT ro.id, ro.ro_number, ro.lane_status, ro.updated_at,
+                v.year, v.make, v.model, v.license_plate
+         FROM repair_orders ro
+         LEFT JOIN vehicles v ON v.id = ro.vehicle_id
+         WHERE ro.customer_id = $1 AND ro.lane_status NOT IN ('CLOSED', 'VOIDED')
+         ORDER BY ro.updated_at DESC
+         LIMIT 10`,
+        [customerId],
       );
 
-      const smsShareUri = toContact
-        ? `sms:${toContact.replace(/[^\d+]/g, '')}?&body=${encodeURIComponent(body.body)}`
-        : buildSmsShareUri({
-            toPhoneE164: '',
-            shopName: shop.name,
-            roNumber,
-            vehicleLabel: '',
-            approvalUrl: '',
-          }).split('?&body=')[0] + `?&body=${encodeURIComponent(body.body)}`;
+      const msgsRes = await client.query(
+        `SELECT cm.*, ro.ro_number, u.full_name AS advisor_name
+         FROM customer_messages cm
+         LEFT JOIN repair_orders ro ON ro.id = cm.ro_id
+         LEFT JOIN users u ON u.id = cm.advisor_user_id
+         WHERE cm.customer_id = $1
+         ORDER BY cm.created_at ASC, cm.id ASC
+         LIMIT 500`,
+        [customerId],
+      );
 
       return {
-        message: {
-          ...ins.rows[0]!,
-          customer_name:
-            cust.company_name || `${cust.first_name} ${cust.last_name}`.trim(),
-          customer_phone: cust.phone_e164 ?? null,
-          ro_number: roNumber || null,
+        customer: {
+          ...cust,
+          customer_name: cust.company_name || `${cust.first_name} ${cust.last_name}`.trim(),
         },
-        smsShareUri,
+        active_ros: rosRes.rows,
+        messages: msgsRes.rows,
       };
     });
+
+    return reply.send(data);
+  });
+
+  app.post('/v1/inbox/threads/:customerId/read', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+    const { customerId } = z.object({ customerId: z.string().uuid() }).parse(request.params);
+
+    const out = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const custCheck = await client.query('SELECT id FROM customers WHERE id = $1', [customerId]);
+      if (!custCheck.rows[0]) {
+        throw new ApiError(404, 'CUSTOMER_NOT_FOUND', 'Customer not found');
+      }
+
+      const res = await client.query(
+        `UPDATE customer_messages
+         SET read_at = now()
+         WHERE customer_id = $1 AND direction = 'INBOUND' AND read_at IS NULL`,
+        [customerId],
+      );
+      return { ok: true, updated_count: res.rowCount ?? 0 };
+    });
+
+    return reply.send(out);
+  });
+
+  app.post('/v1/inbox/threads/:customerId/messages', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+    const { customerId } = z.object({ customerId: z.string().uuid() }).parse(request.params);
+    const body = SendInboxMessageBodySchema.parse(request.body);
+
+    const out = await runTenantTx(ctx, session.shopId, session.userId, (client) =>
+      dispatchAndRecordCustomerMessage({
+        client,
+        ctx,
+        shopId: session.shopId,
+        userId: session.userId,
+        roId: body.ro_id ?? null,
+        customerId,
+        advisorUserId: session.userId,
+        direction: 'OUTBOUND',
+        channel: body.channel,
+        body: body.body,
+        toContact: null,
+        fromContact: null,
+        mode: body.mode,
+      }),
+    );
 
     ctx.events.publish(session.shopId, 'comms.message_created', {
       messageId: out.message.id,

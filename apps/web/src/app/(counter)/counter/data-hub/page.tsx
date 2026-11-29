@@ -10,6 +10,7 @@ import {
   ExternalLink,
   Gauge,
   RefreshCw,
+  ScanBarcode,
   Search,
   ShieldCheck,
   Wrench,
@@ -22,11 +23,13 @@ import {
   CardTitle,
   Input,
   Select,
+  VinBarcodeScannerModal,
 } from '@/components/ui';
 import {
   ApiError,
   dataHubApi,
   dispatchApi,
+  intakeApi,
   type CommercialLaborProvider,
   type NhtsaSyncRunDto,
   type UnifiedLaborSearchResponse,
@@ -69,6 +72,8 @@ export default function AutomotiveDataHubPage() {
     'https://static.nhtsa.gov/odi/ffdd/tsbs/TSBS_RECEIVED_2020-2024.txt',
   );
   const [lastSyncRun, setLastSyncRun] = useState<NhtsaSyncRunDto | null>(null);
+  const [scannerOpen, setScannerOpen] = useState(false);
+  const [scannedVin, setScannedVin] = useState('');
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
@@ -255,6 +260,44 @@ export default function AutomotiveDataHubPage() {
     }
   }
 
+  async function handleVinDetected(vin: string) {
+    const clean = vin.trim().toUpperCase();
+    setScannedVin(clean);
+    setBusy(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      const res = await intakeApi.decodeVin(clean, true);
+      const nextYear = res.decode.year ? String(res.decode.year) : year;
+      const nextMake = res.decode.make ?? make;
+      const nextModel = res.decode.model ?? model;
+      const nextEngine = res.decode.engine ?? '';
+      setSelectedRoId('');
+      setYear(nextYear);
+      setMake(nextMake);
+      setModel(nextModel);
+      setEngine(nextEngine);
+      await loadDossierAndLabor({
+        roId: '',
+        y: nextYear,
+        mk: nextMake,
+        md: nextModel,
+        eng: nextEngine,
+      });
+      setSuccessMsg(
+        `Decoded VIN ${clean}: ${nextYear} ${nextMake} ${nextModel}${nextEngine ? ` (${nextEngine})` : ''}.`,
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof ApiError
+          ? err.message
+          : `Unable to decode VIN ${clean}.`,
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const dueCount =
     dossier?.maintenance_intervals.filter((m) => m.due_status === 'DUE_NOW')
       .length ?? 0;
@@ -281,16 +324,28 @@ export default function AutomotiveDataHubPage() {
           </p>
         </div>
 
-        <Button
-          type="button"
-          variant="secondary"
-          size="compact"
-          loading={loading}
-          onClick={() => void loadDossierAndLabor()}
-          leftIcon={<RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />}
-        >
-          Refresh Dossier
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            variant="secondary"
+            size="compact"
+            onClick={() => setScannerOpen(true)}
+            leftIcon={<ScanBarcode className="h-3.5 w-3.5" aria-hidden="true" />}
+            data-testid="datahub-scan-vin-btn"
+          >
+            Scan / Decode VIN
+          </Button>
+          <Button
+            type="button"
+            variant="secondary"
+            size="compact"
+            loading={loading}
+            onClick={() => void loadDossierAndLabor()}
+            leftIcon={<RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />}
+          >
+            Refresh Dossier
+          </Button>
+        </div>
       </div>
 
       {/* IP Firewall & Compliance Banner */}
@@ -943,6 +998,13 @@ export default function AutomotiveDataHubPage() {
           )}
         </Card>
       )}
+
+      <VinBarcodeScannerModal
+        open={scannerOpen}
+        onClose={() => setScannerOpen(false)}
+        onVinDetected={(vin) => void handleVinDetected(vin)}
+        initialVin={scannedVin}
+      />
     </div>
   );
 }

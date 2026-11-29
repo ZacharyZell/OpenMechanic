@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
   FinanceMathError,
+  InsufficientStockError,
   InvalidStateTransitionError,
   MAX_MARKETPLACE_COMMISSION_BPS,
   STATE_TAX_PROFILES,
   ShopSupplyComplianceError,
+  assertStockAvailable,
   assertTransitionCoreCustomerStatus,
   assertTransitionCoreVendorStatus,
   assertTransitionPurchaseOrder,
@@ -12,6 +14,8 @@ import {
   assertTransitionRoRevision,
   calculateCampaignRoiMetrics,
   calculateCoreReturnCredit,
+  calculateCycleCountVariance,
+  calculateInventoryExtendedValueCents,
   calculateInvoiceBalance,
   calculateLineSubtotal,
   calculateMarketplaceFeeCents,
@@ -23,6 +27,8 @@ import {
   calculateRoTotalsAndTax,
   calculateShopSuppliesFee,
   calculateVirtualRepairEstimateRange,
+  calculateWeightedMovingAverageCostCents,
+  computeInventoryConsumeTransition,
   computePromisedEtaAt,
   evaluatePoSlaStatus,
   expandCoreUnitsForLine,
@@ -774,6 +780,77 @@ describe('@openmechanic/finance', () => {
       expect(roi.attributedDiscountCents).toBe(4_000n);
       expect(roi.conversionRateBps).toBe(6_667n);
       expect(roi.revenuePerSentCents).toBe(20_833n);
+    });
+
+    it('computes V1.13 BigInt inventory valuation, weighted moving average cost, cycle count shrinkage, and reservations', () => {
+      // 6.0000 qty @ $46.00 -> $276.00
+      expect(calculateInventoryExtendedValueCents(60_000n, 4_600n)).toBe(27_600n);
+
+      // 4 units @ $50.00 + 4 units @ $60.00 -> $55.00
+      expect(
+        calculateWeightedMovingAverageCostCents({
+          existingQtyMicro: 40_000n,
+          existingAvgCostCents: 5_000n,
+          receivedQtyMicro: 40_000n,
+          receivedUnitCostCents: 6_000n,
+        }),
+      ).toBe(5_500n);
+
+      // Cycle count shrinkage: 8 system -> 6 counted @ $54.00 = -2 * $54 = -$108.00
+      const variance = calculateCycleCountVariance({
+        systemQtyOnHandMicro: 80_000n,
+        qtyReservedMicro: 20_000n,
+        countedQtyMicro: 60_000n,
+        avgCostCents: 5_400n,
+      });
+      expect(variance.varianceMicro).toBe(-20_000n);
+      expect(variance.varianceValueCents).toBe(-10_800n);
+      expect(variance.shrinkageCents).toBe(10_800n);
+      expect(variance.isShrinkage).toBe(true);
+      expect(variance.violatesReserved).toBe(false);
+
+      // Reserved violation check
+      const badCount = calculateCycleCountVariance({
+        systemQtyOnHandMicro: 80_000n,
+        qtyReservedMicro: 50_000n,
+        countedQtyMicro: 40_000n,
+        avgCostCents: 5_400n,
+      });
+      expect(badCount.violatesReserved).toBe(true);
+
+      // Stock reservation & shortfall rejection
+      expect(
+        assertStockAvailable({
+          qtyOnHandMicro: 60_000n,
+          qtyReservedMicro: 20_000n,
+          requestedDeltaMicro: 40_000n,
+        }),
+      ).toEqual({
+        availableBeforeMicro: 40_000n,
+        nextReservedMicro: 60_000n,
+        availableAfterMicro: 0n,
+      });
+
+      expect(() =>
+        assertStockAvailable({
+          qtyOnHandMicro: 60_000n,
+          qtyReservedMicro: 20_000n,
+          requestedDeltaMicro: 40_001n,
+        }),
+      ).toThrow(InsufficientStockError);
+
+      // Consume transition: reserved + unreserved partial consumption
+      expect(
+        computeInventoryConsumeTransition({
+          qtyOnHandMicro: 60_000n,
+          qtyReservedMicro: 20_000n,
+          consumeMicro: 30_000n,
+        }),
+      ).toEqual({
+        nextOnHandMicro: 30_000n,
+        nextReservedMicro: 0n,
+        unreservedConsumedMicro: 10_000n,
+      });
     });
   });
 });

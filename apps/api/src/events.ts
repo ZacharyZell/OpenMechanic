@@ -24,7 +24,9 @@ export type DomainEventType =
   | 'scheduler.updated'
   | 'campaign.updated'
   | 'data_hub.updated'
-  | 'wholesaler.updated';
+  | 'wholesaler.updated'
+  | 'inventory.updated'
+  | 'accounting.synced';
 
 export interface DomainEvent {
   id: string;

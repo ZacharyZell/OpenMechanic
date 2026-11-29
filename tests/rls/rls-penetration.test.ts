@@ -164,6 +164,30 @@ describe('Stage 2A Cross-Tenant RLS Penetration & Least-Privilege Role Enforceme
       }),
     ).rejects.toMatchObject({ code: '42501' });
 
+    // Cross-tenant INSERT into tire_dot_registrations & accounting_sync_records fail closed with 42501
+    await expect(
+      withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+        await client.query(
+          `INSERT INTO tire_dot_registrations (
+             shop_id, vehicle_id, position, dot_tin, plant_code, date_code_wwyy,
+             manufactured_week, manufactured_year
+           ) VALUES ($1, $2, 'FL', 'DOTB7472124', 'B7', '2124', 21, 2024)`,
+          [shopBId, vehicleBId],
+        );
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    await expect(
+      withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+        await client.query(
+          `INSERT INTO accounting_sync_records (
+             shop_id, provider, entity_type, local_entity_id, mode, status, payload_sha256
+           ) VALUES ($1, 'quickbooks', 'INVOICE', $2, 'SANDBOX', 'SYNCED', 'deadbeef')`,
+          [shopBId, randomUUID()],
+        );
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
     // Cross-tenant UPDATE attempting to rewrite Shop A customer's shop_id to Shop B (WITH CHECK)
     await expect(
       withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
@@ -248,8 +272,8 @@ describe('Stage 2A Cross-Tenant RLS Penetration & Least-Privilege Role Enforceme
       );
     });
 
-    // om_app DELETE revoked on protected financial/audit tables
-    for (const tbl of ['audit_logs', 'authorization_events', 'invoices', 'ro_revisions', 'credit_memos', 'payments', 'refunds']) {
+    // om_app DELETE revoked on protected financial/audit/movement tables
+    for (const tbl of ['audit_logs', 'authorization_events', 'invoices', 'ro_revisions', 'credit_memos', 'payments', 'refunds', 'inventory_movements']) {
       await expect(
         withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
           await client.query(`DELETE FROM ${tbl} WHERE id = $1`, [randomUUID()]);
@@ -257,8 +281,8 @@ describe('Stage 2A Cross-Tenant RLS Penetration & Least-Privilege Role Enforceme
       ).rejects.toMatchObject({ code: '42501' });
     }
 
-    // om_app UPDATE revoked on append-only tables
-    for (const tbl of ['audit_logs', 'authorization_events', 'credit_memos']) {
+    // om_app UPDATE revoked on append-only tables (incl. V1.13 inventory_movements)
+    for (const tbl of ['audit_logs', 'authorization_events', 'credit_memos', 'inventory_movements']) {
       await expect(
         withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
           await client.query(`UPDATE ${tbl} SET shop_id = $1`, [shopAId]);
@@ -266,7 +290,7 @@ describe('Stage 2A Cross-Tenant RLS Penetration & Least-Privilege Role Enforceme
       ).rejects.toMatchObject({ code: '42501' });
     }
 
-    // om_portal has zero direct SELECT privileges on any domain table (including V1.10 & V1.12 tables)
+    // om_portal has zero direct SELECT privileges on any domain table (including V1.10, V1.12 & V1.13 tables)
     for (const tbl of [
       'approval_tokens',
       'repair_orders',
@@ -286,6 +310,10 @@ describe('Stage 2A Cross-Tenant RLS Penetration & Least-Privilege Role Enforceme
       'nhtsa_recall_records',
       'nhtsa_sync_runs',
       'wholesaler_punchout_sessions',
+      'inventory_movements',
+      'tire_dot_registrations',
+      'accounting_sync_records',
+      'nhtsa_sync_schedules',
     ]) {
       await expect(pg.portalPool.query(`SELECT count(*) FROM ${tbl}`)).rejects.toMatchObject({
         code: '42501',

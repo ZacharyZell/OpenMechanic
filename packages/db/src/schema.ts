@@ -227,6 +227,8 @@ export const customers = pgTable('customers', {
   phoneE164: text('phone_e164'),
   email: text('email'),
   smsOptIn: boolean('sms_opt_in').notNull().default(false),
+  smsOptedOutAt: timestamp('sms_opted_out_at', { withTimezone: true }),
+  smsOptOut: boolean('sms_opt_out'),
   marketingSmsOptIn: boolean('marketing_sms_opt_in').notNull().default(false),
   marketingEmailOptIn: boolean('marketing_email_opt_in').notNull().default(false),
   marketingOptInUpdatedAt: timestamp('marketing_opt_in_updated_at', { withTimezone: true }),
@@ -324,6 +326,12 @@ export const inventoryItems = pgTable('inventory_items', {
   defaultRetailCents: bigint('default_retail_cents', { mode: 'bigint' }).notNull().default(0n),
   defaultCoreCents: bigint('default_core_cents', { mode: 'bigint' }).notNull().default(0n),
   isConsumableSupply: boolean('is_consumable_supply').notNull().default(false),
+  category: text('category').notNull().default('PART'),
+  partCondition: text('part_condition').notNull().default('NEW_AFTERMARKET'),
+  tireSize: text('tire_size'),
+  isTire: boolean('is_tire').notNull().default(false),
+  preferredVendorId: uuid('preferred_vendor_id').references(() => vendors.id),
+  lastCountedAt: timestamp('last_counted_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
@@ -958,6 +966,8 @@ export const customerMessages = pgTable('customer_messages', {
   fromContact: text('from_contact'),
   toContact: text('to_contact'),
   providerMessageSid: text('provider_message_sid'),
+  deliveryStatus: text('delivery_status').notNull().default('LOCAL'),
+  deliveryError: text('delivery_error'),
   readAt: timestamp('read_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
@@ -1516,6 +1526,100 @@ export const wholesalerPunchoutSessions = pgTable('wholesaler_punchout_sessions'
   createdByUserId: uuid('created_by_user_id').references(() => users.id),
   importedAt: timestamp('imported_at', { withTimezone: true }),
   expiresAt: timestamp('expires_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+// ============================================================================
+// 20. Stockroom Movements, Tire/DOT, QBO Two-Way Sync & NHTSA Schedules (V1.13)
+// ============================================================================
+
+export const inventoryMovements = pgTable('inventory_movements', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id),
+  inventoryItemId: uuid('inventory_item_id')
+    .notNull()
+    .references(() => inventoryItems.id),
+  roId: uuid('ro_id').references(() => repairOrders.id),
+  roLineItemId: uuid('ro_line_item_id').references(() => lineItems.id),
+  poId: uuid('po_id').references(() => purchaseOrders.id),
+  movementType: text('movement_type').notNull(),
+  qtyDelta: numeric('qty_delta', { precision: 10, scale: 4 }).notNull(),
+  qtyAfter: numeric('qty_after', { precision: 10, scale: 4 }).notNull(),
+  reservedAfter: numeric('reserved_after', { precision: 10, scale: 4 }).notNull().default('0.0000'),
+  unitCostCents: bigint('unit_cost_cents', { mode: 'bigint' }).notNull().default(0n),
+  valueDeltaCents: bigint('value_delta_cents', { mode: 'bigint' }).notNull().default(0n),
+  binLocation: text('bin_location'),
+  reason: text('reason'),
+  createdByUserId: uuid('created_by_user_id').references(() => users.id),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const tireDotRegistrations = pgTable('tire_dot_registrations', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id),
+  vehicleId: uuid('vehicle_id')
+    .notNull()
+    .references(() => vehicles.id),
+  roId: uuid('ro_id').references(() => repairOrders.id),
+  inventoryItemId: uuid('inventory_item_id').references(() => inventoryItems.id),
+  position: text('position').notNull(),
+  dotTin: text('dot_tin').notNull(),
+  plantCode: text('plant_code').notNull(),
+  dateCodeWwyy: varchar('date_code_wwyy', { length: 4 }).notNull(),
+  manufacturedWeek: smallint('manufactured_week').notNull(),
+  manufacturedYear: smallint('manufactured_year').notNull(),
+  tireBrand: text('tire_brand'),
+  tireModel: text('tire_model'),
+  tireSize: text('tire_size'),
+  treadDepth32nds: numeric('tread_depth_32nds', { precision: 4, scale: 1 }),
+  mountedOdometer: integer('mounted_odometer'),
+  roadHazardEnrolled: boolean('road_hazard_enrolled').notNull().default(false),
+  roadHazardExpiresAt: timestamp('road_hazard_expires_at', { withTimezone: true }),
+  roadHazardMaxMiles: integer('road_hazard_max_miles'),
+  tpmsSensorId: text('tpms_sensor_id'),
+  tpmsRelearnMode: text('tpms_relearn_mode').notNull().default('OBD_TOOL'),
+  tpmsResetNotes: text('tpms_reset_notes'),
+  registrationStatus: text('registration_status').notNull().default('REGISTERED'),
+  createdByUserId: uuid('created_by_user_id').references(() => users.id),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const accountingSyncRecords = pgTable('accounting_sync_records', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id),
+  provider: text('provider').notNull().default('quickbooks'),
+  entityType: text('entity_type').notNull(),
+  localEntityId: uuid('local_entity_id').notNull(),
+  externalId: text('external_id'),
+  syncToken: text('sync_token'),
+  mode: text('mode').notNull().default('LIVE'),
+  status: text('status').notNull().default('PENDING'),
+  payloadSha256: text('payload_sha256').notNull(),
+  lastError: text('last_error'),
+  syncedAt: timestamp('synced_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const nhtsaSyncSchedules = pgTable('nhtsa_sync_schedules', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id').references(() => shops.id),
+  feedUrl: text('feed_url').notNull(),
+  intervalMinutes: integer('interval_minutes').notNull().default(1440),
+  isEnabled: boolean('is_enabled').notNull().default(true),
+  lastRunAt: timestamp('last_run_at', { withTimezone: true }),
+  nextRunAt: timestamp('next_run_at', { withTimezone: true }).notNull().defaultNow(),
+  lastSyncRunId: uuid('last_sync_run_id').references(() => nhtsaSyncRuns.id),
+  lastStatus: text('last_status'),
+  lastError: text('last_error'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });

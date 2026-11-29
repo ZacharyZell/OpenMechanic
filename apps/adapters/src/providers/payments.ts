@@ -3,6 +3,10 @@ import type {
   NormalizedPaymentEvent,
   PaymentProvider,
   ShopCreds,
+  StripeTerminalAdapter as StripeTerminalAdapterContract,
+  StripeTerminalConnectionTokenResult,
+  StripeTerminalPaymentIntentInput,
+  StripeTerminalPaymentIntentResult,
 } from '@openmechanic/contracts';
 import { formatCentsToDecimal } from './accounting.js';
 
@@ -707,6 +711,175 @@ export class HelcimPaymentProvider implements PaymentProvider {
     return {
       providerRefundId: String(json.transactionId ?? ''),
       status: json.status === 'APPROVED' ? 'SETTLED' : 'PENDING',
+    };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Stripe Terminal (SAQ A Tap-to-Pay Connection Token & Card-Present Intent)
+// ---------------------------------------------------------------------------
+
+export class StripeTerminalAdapter implements StripeTerminalAdapterContract {
+  readonly id = 'stripe_terminal' as const;
+  private readonly fetchFn: typeof fetch;
+
+  constructor(options: { fetchFn?: typeof fetch } = {}) {
+    this.fetchFn = options.fetchFn ?? fetch;
+  }
+
+  private getSecretKey(shopCreds: ShopCreds): string {
+    const plain = shopCreds.plaintextSecrets ?? {};
+    const key = plain.secretKey ?? plain.secret_key;
+    if (!key || key.trim().length === 0) {
+      throw new PaymentAdapterError(
+        'PARTNER_CREDENTIALS_REQUIRED',
+        'Stripe secretKey is required for live Terminal tap-to-pay',
+        428,
+      );
+    }
+    return key.trim();
+  }
+
+  async createConnectionToken(input: {
+    shopCreds: ShopCreds;
+    locationId?: string;
+  }): Promise<StripeTerminalConnectionTokenResult> {
+    assertSaqACompliance(input);
+    const secretKey = this.getSecretKey(input.shopCreds);
+    const params = new URLSearchParams();
+    if (input.locationId?.trim()) {
+      params.set('location', input.locationId.trim());
+    }
+
+    const res = await this.fetchFn('https://api.stripe.com/v1/terminal/connection_tokens', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${secretKey}`,
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: params.toString(),
+    });
+    if (!res.ok) {
+      throw new PaymentAdapterError(
+        'STRIPE_TERMINAL_ERROR',
+        `Stripe Terminal connection_token HTTP ${res.status}`,
+        502,
+      );
+    }
+    const json = (await res.json()) as { secret: string; location?: string | null };
+    return {
+      secret: json.secret,
+      locationId: json.location ?? input.locationId ?? null,
+    };
+  }
+
+  async createTerminalPaymentIntent(
+    input: StripeTerminalPaymentIntentInput,
+  ): Promise<StripeTerminalPaymentIntentResult> {
+    assertSaqACompliance(input);
+    if (!Number.isInteger(input.amountCents) || input.amountCents <= 0) {
+      throw new PaymentAdapterError('INVALID_AMOUNT', 'amountCents must be a positive integer');
+    }
+    const tipCents = input.tipCents ?? 0;
+    if (!Number.isInteger(tipCents) || tipCents < 0) {
+      throw new PaymentAdapterError('INVALID_AMOUNT', 'tipCents must be a non-negative integer');
+    }
+    const totalAmountCents = input.amountCents + tipCents;
+    const secretKey = this.getSecretKey(input.shopCreds);
+
+    const params = new URLSearchParams({
+      amount: String(totalAmountCents),
+      currency: 'usd',
+      'payment_method_types[]': 'card_present',
+      capture_method: 'automatic',
+      'metadata[shop_id]': input.shopId,
+      'metadata[invoice_id]': input.invoiceId,
+      'metadata[ro_id]': input.roId,
+    });
+    if (input.createdByUserId) {
+      params.set('metadata[created_by_user_id]', input.createdByUserId);
+    }
+
+    const res = await this.fetchFn('https://api.stripe.com/v1/payment_intents', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${secretKey}`,
+        'Content-Type': 'application/x-www-form-urlencoded',
+        'Idempotency-Key': input.idempotencyKey,
+      },
+      body: params.toString(),
+    });
+    if (!res.ok) {
+      throw new PaymentAdapterError(
+        'STRIPE_TERMINAL_ERROR',
+        `Stripe Terminal PaymentIntent HTTP ${res.status}`,
+        502,
+      );
+    }
+    const json = (await res.json()) as {
+      id: string;
+      client_secret: string;
+      amount?: number;
+      status?: string;
+    };
+    return {
+      paymentIntentId: json.id,
+      clientSecret: json.client_secret,
+      amountCents: json.amount ?? totalAmountCents,
+      status: json.status ?? 'requires_payment_method',
+    };
+  }
+
+  async retrievePaymentIntent(input: {
+    paymentIntentId: string;
+    shopCreds: ShopCreds;
+  }): Promise<{
+    paymentIntentId: string;
+    status: string;
+    amountReceivedCents: number;
+    cardLast4: string | null;
+    authCode: string | null;
+  }> {
+    assertSaqACompliance(input);
+    const secretKey = this.getSecretKey(input.shopCreds);
+    const res = await this.fetchFn(
+      `https://api.stripe.com/v1/payment_intents/${encodeURIComponent(input.paymentIntentId)}?expand[]=latest_charge`,
+      {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${secretKey}`,
+          Accept: 'application/json',
+        },
+      },
+    );
+    if (!res.ok) {
+      throw new PaymentAdapterError(
+        'STRIPE_TERMINAL_ERROR',
+        `Stripe Terminal retrieve PaymentIntent HTTP ${res.status}`,
+        502,
+      );
+    }
+    const json = (await res.json()) as {
+      id: string;
+      status: string;
+      amount_received?: number;
+      amount?: number;
+      latest_charge?: {
+        payment_method_details?: {
+          card_present?: {
+            last4?: string;
+            authorization_code?: string;
+          };
+        };
+      };
+    };
+    const cp = json.latest_charge?.payment_method_details?.card_present;
+    return {
+      paymentIntentId: json.id,
+      status: json.status,
+      amountReceivedCents: json.amount_received ?? json.amount ?? 0,
+      cardLast4: cp?.last4 && /^\d{4}$/.test(cp.last4) ? cp.last4 : null,
+      authCode: cp?.authorization_code ?? null,
     };
   }
 }

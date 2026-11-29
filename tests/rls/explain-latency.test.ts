@@ -1,4 +1,4 @@
-import { withTenantTx } from '@openmechanic/db';
+import { seedObjectiveCatalogs, withTenantTx } from '@openmechanic/db';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startEphemeralPg17, type EphemeralPgCluster } from './pg-harness.js';
 
@@ -124,5 +124,112 @@ describe('Stage 2A EXPLAIN ANALYZE Composite Index & Latency Proofs (< 15 ms)', 
     console.info(
       `[EXPLAIN ANALYZE] 50-Line RO Query: ${result.plan['Execution Time'].toFixed(3)} ms via ${indexScans[0]!['Index Name']}`,
     );
+  });
+
+  it('executes V1.13 inventory, movement ledger, 1,000+ vehicle specs, and SMS inbox queries in < 15 ms using composite & GIN indexes', async () => {
+    const { shopAId, advisorAId, customerAId } = pg.seed;
+    await seedObjectiveCatalogs(pg.adminPool);
+
+    await withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+      const invRes = await client.query<{ id: string }>(
+        `INSERT INTO inventory_items (shop_id, sku, description, bin_location, qty_on_hand, qty_reserved, reorder_point, avg_cost_cents, category)
+         VALUES ($1, 'SKU-EXP-001', 'Synthetic Filter', 'A1-01', 2.0000, 1.0000, 4.0000, 950, 'PART')
+         RETURNING id`,
+        [shopAId],
+      );
+      const itemId = invRes.rows[0]!.id;
+      await client.query(
+        `INSERT INTO inventory_movements (shop_id, inventory_item_id, movement_type, qty_delta, qty_after, reserved_after, unit_cost_cents, value_delta_cents, bin_location)
+         VALUES ($1, $2, 'OPENING_BALANCE', 2.0000, 2.0000, 1.0000, 950, 1900, 'A1-01')`,
+        [shopAId, itemId],
+      );
+      await client.query(
+        `INSERT INTO customer_messages (shop_id, customer_id, direction, channel, body, delivery_status)
+         VALUES ($1, $2, 'INBOUND', 'SMS', 'Can I drop off at 8am?', 'DELIVERED')`,
+        [shopAId, customerAId],
+      );
+    });
+
+    await pg.adminPool.query('ANALYZE inventory_items, inventory_movements, vehicle_service_specs, customer_messages');
+
+    const plans = await withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+      await client.query('SET LOCAL enable_seqscan = off');
+
+      const invBin = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, sku, bin_location FROM inventory_items
+           WHERE shop_id = $1 AND bin_location = 'A1-01'
+           ORDER BY sku ASC LIMIT 25`,
+          [shopAId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      const invLow = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, sku, reorder_point FROM inventory_items
+           WHERE shop_id = $1 AND (qty_on_hand - qty_reserved) <= reorder_point
+           LIMIT 25`,
+          [shopAId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      const invMoves = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, movement_type, created_at FROM inventory_movements
+           WHERE shop_id = $1 AND inventory_item_id IS NOT NULL
+           ORDER BY created_at DESC LIMIT 25`,
+          [shopAId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      const specsCount = await client.query<{ cnt: number }>('SELECT count(*)::int AS cnt FROM vehicle_service_specs');
+      const specsSort = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, make, model, year_to, engine
+           FROM vehicle_service_specs
+           ORDER BY lower(make), lower(model), year_to DESC NULLS LAST, lower(coalesce(engine, ''))
+           LIMIT 50`,
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      const inboxUnread = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, customer_id, created_at FROM customer_messages
+           WHERE shop_id = $1 AND direction = 'INBOUND' AND read_at IS NULL
+           ORDER BY created_at DESC LIMIT 25`,
+          [shopAId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      return { invBin, invLow, invMoves, specsCount: specsCount.rows[0]!.cnt, specsSort, inboxUnread };
+    });
+
+    expect(plans.specsCount).toBeGreaterThanOrEqual(1000);
+    for (const [label, qPlan, expectedIdx, rel] of [
+      ['inventory_items bin', plans.invBin, 'idx_inventory_items_shop_bin', 'inventory_items'],
+      ['inventory_items low_stock', plans.invLow, 'idx_inventory_items_shop_low_stock', 'inventory_items'],
+      ['inventory_movements history', plans.invMoves, 'idx_inventory_movements_shop_item_created', 'inventory_movements'],
+      ['vehicle_service_specs sort (1000+)', plans.specsSort, 'idx_vehicle_service_specs_sort', 'vehicle_service_specs'],
+      ['customer_messages unread', plans.inboxUnread, 'idx_customer_messages_shop_unread', 'customer_messages'],
+    ] as const) {
+      const nodes = collectPlanNodes(qPlan.Plan);
+      const seqScans = nodes.filter((n) => n['Node Type'] === 'Seq Scan' && n['Relation Name'] === rel);
+      const idxScans = nodes.filter(
+        (n) =>
+          (n['Node Type'] === 'Index Scan' ||
+            n['Node Type'] === 'Index Only Scan' ||
+            n['Node Type'] === 'Bitmap Index Scan') &&
+          n['Index Name'] === expectedIdx,
+      );
+      expect(seqScans, `${label} must not Seq Scan ${rel}`).toHaveLength(0);
+      expect(idxScans.length, `${label} must use ${expectedIdx}`).toBeGreaterThanOrEqual(1);
+      expect(qPlan['Execution Time']).toBeLessThan(15);
+      console.info(`[EXPLAIN ANALYZE] ${label}: ${qPlan['Execution Time'].toFixed(3)} ms via ${expectedIdx}`);
+    }
   });
 });

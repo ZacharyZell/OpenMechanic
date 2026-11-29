@@ -17,6 +17,7 @@ import {
   indexShopFsmDocument,
   isWithinShopQuietHours,
   parseNhtsaTsbStream,
+  runDueNhtsaSyncSchedules,
   runShopAutomationSweep,
   scanShopRetentionFollowups,
   searchShopFsmSnippets,
@@ -1004,6 +1005,72 @@ endstream endobj
         ],
       );
       expect(recallCount).toBe(1);
+    });
+  });
+
+  describe('V1.13 Scheduled NHTSA Background Sync (SSRF-hardened)', () => {
+    it('processes due schedules, blocks SSRF URLs, and advances next_run_at even on failure', async () => {
+      const updates: Array<{ id: string; status: string; nextRunAt: string; error: string | null }> = [];
+      const mockClient = {
+        release: vi.fn(),
+        query: vi.fn(async (sql: string, params: unknown[] = []) => {
+          if (sql.includes('FROM public.nhtsa_sync_schedules')) {
+            return {
+              rows: [
+                {
+                  id: '00000000-0000-0000-0000-000000000s01',
+                  shop_id: '00000000-0000-0000-0000-00000000000a',
+                  feed_url: 'https://static.nhtsa.gov/odi/ffdd/tsbs/TSBS_RECEIVED_2020-2024.txt',
+                  interval_minutes: 1440,
+                },
+                {
+                  id: '00000000-0000-0000-0000-000000000s02',
+                  shop_id: null,
+                  feed_url: 'https://169.254.169.254/odi/ffdd/evil.txt',
+                  interval_minutes: 60,
+                },
+              ],
+            };
+          }
+          if (sql.includes('INSERT INTO public.nhtsa_sync_runs')) {
+            return { rows: [{ id: 'run-1', started_at: '2026-11-28T12:00:00Z' }] };
+          }
+          if (sql.includes('INSERT INTO public.nhtsa_tsb_records')) {
+            return { rowCount: 1, rows: [] };
+          }
+          if (sql.includes('UPDATE public.nhtsa_sync_runs')) {
+            return { rows: [{ finished_at: '2026-11-28T12:00:01Z' }] };
+          }
+          if (sql.includes('UPDATE public.nhtsa_sync_schedules')) {
+            updates.push({
+              id: String(params[5]),
+              status: String(params[3]),
+              nextRunAt: String(params[1]),
+              error: (params[4] as string | null) ?? null,
+            });
+            return { rows: [] };
+          }
+          return { rows: [] };
+        }),
+      } as unknown as PoolClient;
+
+      const tsv = [
+        'NHTSA_ID\tMFR_COMM_ID\tMFR_COMMTYPE\tDATE_RECEIVED\tBULLETIN_NO\tMAKE\tMODEL\tMODEL_YR\tCOMPONENT\tSUMMARY',
+        '10174921\tA20-023\tTSB\t20200414\tA20-023\tHONDA\tACCORD\t2019\tFUEL SYSTEM\tCold start injector check',
+      ].join('\n');
+
+      const result = await runDueNhtsaSyncSchedules(mockClient, {
+        now: new Date('2026-11-28T12:00:00Z'),
+        fetchFn: async () => new Response(tsv, { status: 200 }),
+      });
+
+      expect(result.schedules_checked).toBe(2);
+      expect(result.succeeded_count).toBe(1);
+      expect(result.failed_count).toBe(1);
+      expect(updates[0]).toMatchObject({ status: 'SUCCEEDED', error: null });
+      expect(updates[1]?.status).toBe('FAILED');
+      expect(updates[1]?.error).toContain('INVALID_FEED_URL');
+      expect(updates[1]?.nextRunAt).toBe('2026-11-28T13:00:00.000Z');
     });
   });
 });

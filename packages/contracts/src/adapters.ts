@@ -277,6 +277,50 @@ export interface PaymentProvider {
   }): Promise<{ providerRefundId: string; status: 'PENDING' | 'SETTLED' }>;
 }
 
+export interface StripeTerminalConnectionTokenResult {
+  secret: string;
+  locationId?: string | null;
+}
+
+export interface StripeTerminalPaymentIntentInput {
+  shopId: string;
+  invoiceId: string;
+  roId: string;
+  amountCents: number;
+  tipCents?: number;
+  idempotencyKey: string;
+  createdByUserId?: string;
+  shopCreds: ShopCreds;
+}
+
+export interface StripeTerminalPaymentIntentResult {
+  paymentIntentId: string;
+  clientSecret: string;
+  amountCents: number;
+  status: string;
+}
+
+export interface StripeTerminalAdapter {
+  readonly id: 'stripe_terminal';
+  createConnectionToken(input: {
+    shopCreds: ShopCreds;
+    locationId?: string;
+  }): Promise<StripeTerminalConnectionTokenResult>;
+  createTerminalPaymentIntent(
+    input: StripeTerminalPaymentIntentInput,
+  ): Promise<StripeTerminalPaymentIntentResult>;
+  retrievePaymentIntent(input: {
+    paymentIntentId: string;
+    shopCreds: ShopCreds;
+  }): Promise<{
+    paymentIntentId: string;
+    status: string;
+    amountReceivedCents: number;
+    cardLast4: string | null;
+    authCode: string | null;
+  }>;
+}
+
 // ---------------------------------------------------------------------------
 // 5. AccountingExporter
 // ---------------------------------------------------------------------------
@@ -322,6 +366,65 @@ export interface AccountingExporter {
     toIso: string;
     closedBeforeIso?: string;
   }): Promise<AccountingBatchArtifact>;
+}
+
+export interface QboSyncCredentials {
+  clientId?: string;
+  clientSecret?: string;
+  accessToken: string;
+  refreshToken?: string;
+  realmId: string;
+  sandbox?: boolean;
+}
+
+export interface QboSyncResult {
+  externalId: string;
+  syncToken: string | null;
+  entityType: 'INVOICE' | 'PAYMENT' | 'BILL';
+  payloadSha256: string;
+}
+
+export interface QuickBooksSyncAdapter {
+  readonly id: 'quickbooks';
+  syncInvoice(input: {
+    invoice: Record<string, unknown>;
+    lines: readonly Record<string, unknown>[];
+    customer: Record<string, unknown>;
+    creds: QboSyncCredentials;
+  }): Promise<QboSyncResult>;
+  syncPayment(input: {
+    payment: Record<string, unknown>;
+    qboInvoiceId: string;
+    customer: Record<string, unknown>;
+    creds: QboSyncCredentials;
+  }): Promise<QboSyncResult>;
+  syncBill(input: {
+    po: Record<string, unknown>;
+    poLines: readonly Record<string, unknown>[];
+    vendor: Record<string, unknown>;
+    creds: QboSyncCredentials;
+  }): Promise<QboSyncResult>;
+  pullUpdates(input: {
+    sinceIso?: string;
+    creds: QboSyncCredentials;
+  }): Promise<{
+    payments: Array<{
+      externalPaymentId: string;
+      qboInvoiceId: string | null;
+      docNumber: string | null;
+      amountCents: number;
+      paymentMethod: string | null;
+      txnDate: string;
+      syncToken: string | null;
+    }>;
+    invoices: Array<{
+      externalInvoiceId: string;
+      docNumber: string | null;
+      balanceCents: number;
+      totalCents: number;
+      syncToken: string | null;
+    }>;
+  }>;
 }
 
 // ---------------------------------------------------------------------------

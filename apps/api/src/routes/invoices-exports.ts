@@ -20,6 +20,7 @@ import {
   toSafeNumber,
   type DbLineItemRow,
 } from '../financial-service.js';
+import { consumeRoPartStockAtInvoice } from '../inventory-service.js';
 
 const FinalizeInvoiceBodySchema = z.object({
   odometer_out: z.number().int().nonnegative().optional(),
@@ -210,6 +211,15 @@ export function registerInvoicesExportsRoutes(app: FastifyInstance, ctx: AppCont
           { bar_ceiling: fs.bar_ceiling },
         );
       }
+
+      // Consume stockroom inventory for active tracked PART lines before finalizing invoice
+      await consumeRoPartStockAtInvoice({
+        client,
+        shopId: session.shopId,
+        userId: session.userId,
+        roId: id,
+        lines: linesRes.rows.filter((l) => !declinedIds.has(l.job_id)),
+      });
 
       const invoiceNumber = Math.max(
         shop.next_invoice_number as number,

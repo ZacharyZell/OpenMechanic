@@ -15,6 +15,7 @@ import { loadConfig, type ApiConfig } from './config.js';
 import { createPools, type AppContext } from './db.js';
 import { ShopEventBus } from './events.js';
 import { createMediaStore, type MediaStore } from './media-store.js';
+import { registerAccountingSyncRoutes } from './routes/accounting-sync.js';
 import { registerAuthRoutes } from './routes/auth.js';
 import { registerBackupRoutes } from './routes/backups.js';
 import { registerBayTimecardRoutes } from './routes/bay-timecard.js';
@@ -42,6 +43,8 @@ import { registerScheduleCommsRoutes } from './routes/schedule-comms.js';
 import { registerSchedulerRoutes } from './routes/scheduler.js';
 import { registerSettingsRoutes } from './routes/settings.js';
 import { registerSetupRoutes } from './routes/setup.js';
+import { registerStripeTerminalRoutes } from './routes/stripe-terminal.js';
+import { registerTiresRoutes } from './routes/tires.js';
 import { registerVehicleSpecsRoutes } from './routes/vehicle-specs.js';
 import { registerWebhookRoutes } from './routes/webhooks.js';
 import { registerWholesalerPunchoutRoutes } from './routes/wholesaler-punchout.js';
@@ -274,6 +277,9 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<{
     options.tsbFeedFetcher,
   );
   registerWholesalerPunchoutRoutes(app, ctx);
+  registerTiresRoutes(app, ctx);
+  registerAccountingSyncRoutes(app, ctx);
+  registerStripeTerminalRoutes(app, ctx);
 
   app.addHook('onClose', async () => {
     await events.close();

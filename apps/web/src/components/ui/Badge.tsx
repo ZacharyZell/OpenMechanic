@@ -13,6 +13,7 @@ export type BadgeVariant =
   | 'accent'
   | 'pass'
   | 'monitor'
+  | 'warn'
   | 'urgent'
   | 'outline';
 
@@ -31,6 +32,8 @@ const SOFT_VARIANTS: Record<BadgeVariant, string> = {
   pass: 'bg-[var(--pass-bg)] text-[var(--pass-fg)] border border-[var(--pass-solid)]',
   monitor:
     'bg-[var(--monitor-bg)] text-[var(--monitor-fg)] border border-[var(--monitor-solid)]',
+  warn:
+    'bg-[var(--monitor-bg)] text-[var(--monitor-fg)] border border-[var(--monitor-solid)]',
   urgent:
     'bg-[var(--urgent-bg)] text-[var(--urgent-fg)] border border-[var(--urgent-solid)]',
   outline:
@@ -44,6 +47,8 @@ const SOLID_VARIANTS: Record<BadgeVariant, string> = {
     'bg-[var(--accent-solid)] text-[var(--accent-solid-fg)] border border-transparent',
   pass: 'bg-[var(--pass-solid)] text-[var(--pass-solid-fg)] border border-transparent',
   monitor:
+    'bg-[var(--monitor-solid)] text-[var(--monitor-solid-fg)] border border-transparent',
+  warn:
     'bg-[var(--monitor-solid)] text-[var(--monitor-solid-fg)] border border-transparent',
   urgent:
     'bg-[var(--urgent-solid)] text-[var(--urgent-solid-fg)] border border-transparent',

@@ -24,6 +24,7 @@ import {
   formatCents,
   generateIdempotencyKey,
   invoiceApi,
+  stripeTerminalApi,
   type CreateRevisionResponse,
 } from '@/lib/api-client';
 import {
@@ -237,6 +238,16 @@ export function FinalizeInvoiceModal({
   const [tipDollars, setTipDollars] = useState('0.00');
   const [cardLast4, setCardLast4] = useState('');
   const [authCode, setAuthCode] = useState('');
+  const [terminalMode, setTerminalMode] = useState<'LIVE' | 'SANDBOX'>('LIVE');
+  const [terminalConnected, setTerminalConnected] = useState(false);
+  const [terminalReaderLabel, setTerminalReaderLabel] = useState<string | null>(
+    null,
+  );
+  const [terminalAmountDollars, setTerminalAmountDollars] = useState('');
+  const [terminalStatusMsg, setTerminalStatusMsg] = useState<string | null>(
+    null,
+  );
+  const [terminalBusy, setTerminalBusy] = useState(false);
 
   const requiresOdoOut =
     shop.compliance_profile === 'CA_BAR' || shop.compliance_profile === 'FL_559';
@@ -244,13 +255,17 @@ export function FinalizeInvoiceModal({
   useEffect(() => {
     setInvoiceState(activeInvoice);
     if (activeInvoice) {
-      setAmountDollars((activeInvoice.balance_due_cents / 100).toFixed(2));
+      const dueStr = (activeInvoice.balance_due_cents / 100).toFixed(2);
+      setAmountDollars(dueStr);
+      setTerminalAmountDollars(dueStr);
       invoiceApi
         .get(activeInvoice.id)
         .then((res) => {
           setInvoiceState(res.invoice);
           setPayments(res.payments);
-          setAmountDollars((res.invoice.balance_due_cents / 100).toFixed(2));
+          const refreshedDue = (res.invoice.balance_due_cents / 100).toFixed(2);
+          setAmountDollars(refreshedDue);
+          setTerminalAmountDollars(refreshedDue);
         })
         .catch(() => undefined);
     }
@@ -259,6 +274,9 @@ export function FinalizeInvoiceModal({
   useEffect(() => {
     if (open) {
       setErrorMsg(null);
+      setTerminalConnected(false);
+      setTerminalReaderLabel(null);
+      setTerminalStatusMsg(null);
       setOdometerOut(String(ro.odometer_out ?? ro.odometer_in ?? ''));
     }
   }, [open, ro.odometer_out, ro.odometer_in]);
@@ -347,7 +365,9 @@ export function FinalizeInvoiceModal({
       );
       setInvoiceState(res.invoice);
       setPayments((prev) => [...prev, res.payment]);
-      setAmountDollars((res.invoice.balance_due_cents / 100).toFixed(2));
+      const nextDue = (res.invoice.balance_due_cents / 100).toFixed(2);
+      setAmountDollars(nextDue);
+      setTerminalAmountDollars(nextDue);
       setCardLast4('');
       setAuthCode('');
       await onRefreshRo();
@@ -357,6 +377,89 @@ export function FinalizeInvoiceModal({
       );
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function handleTerminalConnect() {
+    setErrorMsg(null);
+    setTerminalBusy(true);
+    try {
+      const res = await stripeTerminalApi.createConnectionToken({
+        mode: terminalMode,
+      });
+      const label = res.location_id
+        ? `Terminal @ ${res.location_id}`
+        : 'Counter Tap-to-Pay Reader';
+      setTerminalConnected(true);
+      setTerminalReaderLabel(label);
+      setTerminalStatusMsg(
+        res.mode === 'SANDBOX'
+          ? `Paired ${label} (SANDBOX)`
+          : `Paired ${label}`,
+      );
+    } catch (err) {
+      setTerminalConnected(false);
+      setTerminalStatusMsg('Terminal connection blocked');
+      setErrorMsg(
+        err instanceof ApiError
+          ? err.message
+          : 'Failed to pair Stripe Terminal reader.',
+      );
+    } finally {
+      setTerminalBusy(false);
+    }
+  }
+
+  async function handleTerminalCollect() {
+    if (!invoiceState) return;
+    setErrorMsg(null);
+    const amountCents = Math.round(
+      (Number.parseFloat(terminalAmountDollars) || 0) * 100,
+    );
+    if (amountCents <= 0) {
+      setErrorMsg('Terminal tap-to-pay amount must be greater than $0.00.');
+      return;
+    }
+
+    setTerminalBusy(true);
+    try {
+      const intentRes = await stripeTerminalApi.createPaymentIntent(
+        invoiceState.id,
+        {
+          amount_cents: amountCents,
+          tip_cents: 0,
+          mode: terminalMode,
+        },
+      );
+      const collectRes = await stripeTerminalApi.collectPayment(
+        invoiceState.id,
+        {
+          payment_intent_id: intentRes.payment_intent_id,
+          mode: terminalMode,
+          tip_cents: 0,
+          card_last4: '4242',
+          auth_code: 'TAP001',
+        },
+      );
+      setInvoiceState(collectRes.invoice);
+      setPayments((prev) => [...prev, collectRes.payment]);
+      const nextDue = (collectRes.invoice.balance_due_cents / 100).toFixed(2);
+      setAmountDollars(nextDue);
+      setTerminalAmountDollars(nextDue);
+      setTerminalStatusMsg(
+        terminalMode === 'SANDBOX' || Boolean(collectRes.sandbox_warning)
+          ? `Collected ${formatCents(collectRes.payment.amount_cents)} (SANDBOX PREVIEW)`
+          : `Captured ${formatCents(collectRes.payment.amount_cents)} via ${terminalReaderLabel ?? 'Terminal'}`,
+      );
+      await onRefreshRo();
+    } catch (err) {
+      setErrorMsg(
+        err instanceof ApiError
+          ? err.message
+          : 'Stripe Terminal tap-to-pay collection failed.',
+      );
+    } finally {
+      setTerminalBusy(false);
     }
   }
 
@@ -592,6 +695,88 @@ export function FinalizeInvoiceModal({
                 Invoice Paid in Full
               </Badge>
             )}
+
+            {/* Stripe Terminal Tap-to-Pay Drawer */}
+            <div
+              data-testid="z55-stripe-terminal-drawer"
+              className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 flex flex-col gap-2.5"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-bold uppercase tracking-wide flex items-center gap-1.5">
+                    <CreditCard className="h-4 w-4 text-[var(--accent-primary)]" />
+                    Stripe Terminal Reader / Tap-to-Pay
+                  </span>
+                  {terminalMode === 'SANDBOX' && (
+                    <Badge
+                      variant="warn"
+                      size="sm"
+                      mono
+                      data-testid="terminal-sandbox-badge"
+                    >
+                      SANDBOX PREVIEW — NOT LIVE TERMINAL
+                    </Badge>
+                  )}
+                </div>
+                <Badge
+                  variant={terminalConnected ? 'pass' : 'neutral'}
+                  size="sm"
+                  mono
+                  data-testid="terminal-status-badge"
+                >
+                  {terminalStatusMsg ??
+                    (terminalConnected
+                      ? `CONNECTED · ${terminalReaderLabel ?? 'READER'}`
+                      : 'DISCONNECTED')}
+                </Badge>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 items-end">
+                <Select
+                  label="Terminal Mode"
+                  value={terminalMode}
+                  onChange={(e) =>
+                    setTerminalMode(e.target.value as 'LIVE' | 'SANDBOX')
+                  }
+                  data-testid="terminal-mode-select"
+                  options={[
+                    { value: 'LIVE', label: 'LIVE (BYO Stripe)' },
+                    { value: 'SANDBOX', label: 'SANDBOX (Preview)' },
+                  ]}
+                />
+                <Input
+                  label="Tap Amount ($)"
+                  type="number"
+                  step="0.01"
+                  min="0.01"
+                  className="tabular-nums"
+                  value={terminalAmountDollars}
+                  onChange={(e) => setTerminalAmountDollars(e.target.value)}
+                  data-testid="terminal-amount-input"
+                />
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="compact"
+                  loading={terminalBusy}
+                  onClick={() => void handleTerminalConnect()}
+                  data-testid="terminal-connect-btn"
+                >
+                  {terminalConnected ? 'Re-pair Reader' : 'Connect Reader'}
+                </Button>
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="compact"
+                  loading={terminalBusy}
+                  disabled={invoiceState.balance_due_cents <= 0}
+                  onClick={() => void handleTerminalCollect()}
+                  data-testid="terminal-collect-btn"
+                >
+                  Collect Tap Payment
+                </Button>
+              </div>
+            </div>
 
             {/* Recorded Payments Ledger */}
             {payments.length > 0 && (

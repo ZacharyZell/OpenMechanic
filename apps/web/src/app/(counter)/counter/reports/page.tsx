@@ -38,6 +38,7 @@ import {
   type SalesTaxReportResponse,
   type TechEfficiencyReportResponse,
 } from '@/lib/api-client';
+import { QboSyncPanel } from '@/components/counter/QboSyncPanel';
 
 interface NormalizedKpi {
   invoicedCount: number;
@@ -991,6 +992,10 @@ export default function ReportsPage() {
             </div>
           </Card>
         </div>
+      </section>
+
+      <section aria-label="Accounting Integration" className="min-w-0">
+        <QboSyncPanel />
       </section>
     </div>
   );

@@ -3094,8 +3094,291 @@ export async function seedGenuineMotorsDemoExtras(pool: Pool, seed: SeedResult):
     client.release();
   }
 
-  // V1.12 Objective Automotive Data Hub Catalogs (125+ specs, 45+ intervals, 28+ NHTSA TSBs)
+  // V1.12 Objective Automotive Data Hub Catalogs (1,000+ specs, 150+ intervals, 28+ NHTSA TSBs)
   await seedObjectiveCatalogs(pool);
+
+  // V1.13 Stockroom Tires, Opening Movements, DOT TIN Registrations & NHTSA Sync Schedule
+  await seedV113DemoExtras(pool, seed);
+}
+
+export interface SeedV113DemoExtrasResult {
+  tireSkusSeeded: number;
+  openingMovementsInserted: number;
+  dotRegistrationsSeeded: number;
+  schedulesSeeded: number;
+}
+
+/**
+ * Idempotently populates V1.13 Shop A stockroom tire SKUs, opening inventory movements,
+ * 49 CFR § 574.5 DOT TIN registrations (1 recent, 1 aged > 6 yrs), and 1 NHTSA schedule.
+ * Leaves seedTwoShops() untouched.
+ */
+export async function seedV113DemoExtras(
+  poolOrClient: Pool | PoolClient,
+  seed: Pick<SeedResult, 'shopAId' | 'advisorAId' | 'vehicleAId'>,
+): Promise<SeedV113DemoExtrasResult> {
+  const isPool = !('release' in poolOrClient && typeof (poolOrClient as PoolClient).release === 'function');
+  const client: PoolClient = isPool
+    ? await (poolOrClient as Pool).connect()
+    : (poolOrClient as PoolClient);
+
+  try {
+    if (isPool) {
+      await client.query('BEGIN');
+    }
+
+    // 1. Tag baseline Shop A inventory items with accurate V1.13 categories
+    await client.query(
+      `UPDATE public.inventory_items
+       SET category = 'BATTERY'
+       WHERE shop_id = $1 AND sku = 'ACD-48AGM' AND category = 'PART'`,
+      [seed.shopAId],
+    );
+    await client.query(
+      `UPDATE public.inventory_items
+       SET category = 'FLUID'
+       WHERE shop_id = $1 AND sku = 'MOB-5W30-DEX' AND category = 'PART'`,
+      [seed.shopAId],
+    );
+
+    // 2. Seed 4 TIRE stockroom SKUs with positive stock
+    const tireSkus = [
+      {
+        sku: 'MICH-DEF2-2256517',
+        brand: 'Michelin',
+        desc: 'Defender 2 All-Season Touring Tire',
+        size: '225/65R17',
+        bin: 'TIRE-R1',
+        qty: '8.0000',
+        reorder: '4.0000',
+        cost: 13800,
+        retail: 19400,
+      },
+      {
+        sku: 'GY-ASSUR-2355518',
+        brand: 'Goodyear',
+        desc: 'Assurance WeatherReady All-Weather Tire',
+        size: '235/55R18',
+        bin: 'TIRE-R1',
+        qty: '8.0000',
+        reorder: '4.0000',
+        cost: 14900,
+        retail: 20900,
+      },
+      {
+        sku: 'BFG-KO2-2657017',
+        brand: 'BFGoodrich',
+        desc: 'All-Terrain T/A KO2 Light Truck Tire',
+        size: '265/70R17',
+        bin: 'TIRE-R2',
+        qty: '6.0000',
+        reorder: '4.0000',
+        cost: 21800,
+        retail: 28900,
+      },
+      {
+        sku: 'CONT-DWS06-2454018',
+        brand: 'Continental',
+        desc: 'ExtremeContact DWS06 Plus UHP Tire',
+        size: '245/40R18',
+        bin: 'TIRE-R2',
+        qty: '4.0000',
+        reorder: '2.0000',
+        cost: 16400,
+        retail: 22900,
+      },
+    ];
+
+    let tireSkusSeeded = 0;
+    for (const t of tireSkus) {
+      const res = await client.query(
+        `INSERT INTO public.inventory_items (
+           shop_id, sku, brand, description, bin_location,
+           qty_on_hand, reorder_point, avg_cost_cents, default_retail_cents,
+           default_core_cents, category, part_condition, tire_size, is_tire
+         ) VALUES (
+           $1, $2, $3, $4, $5,
+           $6, $7, $8, $9,
+           0, 'TIRE', 'NEW_AFTERMARKET', $10, true
+         )
+         ON CONFLICT (shop_id, sku) DO NOTHING`,
+        [seed.shopAId, t.sku, t.brand, t.desc, t.bin, t.qty, t.reorder, t.cost, t.retail, t.size],
+      );
+      tireSkusSeeded += res.rowCount ?? 0;
+    }
+
+    // 3. Seed OPENING_BALANCE ledger rows if Shop A has zero inventory_movements yet
+    let openingMovementsInserted = 0;
+    const existingMovements = await client.query<{ cnt: number }>(
+      `SELECT count(*)::int AS cnt FROM public.inventory_movements WHERE shop_id = $1`,
+      [seed.shopAId],
+    );
+    if ((existingMovements.rows[0]?.cnt ?? 0) === 0) {
+      const itemsRes = await client.query<{
+        id: string;
+        qty_on_hand: string;
+        qty_reserved: string;
+        avg_cost_cents: string;
+        bin_location: string | null;
+      }>(
+        `SELECT id, qty_on_hand, qty_reserved, avg_cost_cents, bin_location
+         FROM public.inventory_items
+         WHERE shop_id = $1
+         ORDER BY sku ASC`,
+        [seed.shopAId],
+      );
+      for (const item of itemsRes.rows) {
+        const qtyScaled = BigInt(Math.round(Number(item.qty_on_hand) * 10000));
+        const unitCost = BigInt(item.avg_cost_cents ?? '0');
+        const valueDelta = (qtyScaled * unitCost + 5000n) / 10000n;
+        await client.query(
+          `INSERT INTO public.inventory_movements (
+             shop_id, inventory_item_id, movement_type,
+             qty_delta, qty_after, reserved_after,
+             unit_cost_cents, value_delta_cents, bin_location, reason, created_by_user_id
+           ) VALUES ($1, $2, 'OPENING_BALANCE', $3, $4, $5, $6, $7, $8, $9, $10)`,
+          [
+            seed.shopAId,
+            item.id,
+            item.qty_on_hand,
+            item.qty_on_hand,
+            item.qty_reserved,
+            unitCost.toString(),
+            valueDelta.toString(),
+            item.bin_location,
+            'Initial stockroom balance import',
+            seed.advisorAId,
+          ],
+        );
+        openingMovementsInserted += 1;
+      }
+    }
+
+    // 4. Seed 2 Tire DOT TIN registrations (1 recent + 1 aged > 6 years) on Shop A demo vehicles
+    const michelinItemRes = await client.query<{ id: string }>(
+      `SELECT id FROM public.inventory_items WHERE shop_id = $1 AND sku = 'MICH-DEF2-2256517' LIMIT 1`,
+      [seed.shopAId],
+    );
+    const michelinId = michelinItemRes.rows[0]?.id ?? null;
+
+    const dotSeeds = [
+      {
+        vehicleId: seed.vehicleAId,
+        position: 'FL',
+        dotTin: 'B94WH82X2425',
+        plantCode: 'B94WH82X',
+        wwyy: '2425',
+        week: 24,
+        year: 2025,
+        brand: 'Michelin',
+        model: 'Defender 2',
+        size: '225/65R17',
+        tread: '10.0',
+        odo: 48200,
+        roadHazard: true,
+        tpmsMode: 'AUTO_DRIVE',
+        tpmsNotes: 'Drive above 16 mph for 10 minutes after tire pressure calibration.',
+      },
+      {
+        vehicleId: seed.vehicleAId,
+        position: 'SPARE',
+        dotTin: 'AP8J1118',
+        plantCode: 'AP8J',
+        wwyy: '1118',
+        week: 11,
+        year: 2018,
+        brand: 'Michelin',
+        model: 'Defender LTX',
+        size: '225/65R17',
+        tread: '7.5',
+        odo: 48200,
+        roadHazard: false,
+        tpmsMode: 'OBD_TOOL',
+        tpmsNotes: 'Tire exceeds 6-year age threshold — recommend replacement quote.',
+      },
+    ];
+
+    let dotRegistrationsSeeded = 0;
+    for (const d of dotSeeds) {
+      const res = await client.query(
+        `INSERT INTO public.tire_dot_registrations (
+           shop_id, vehicle_id, inventory_item_id, position,
+           dot_tin, plant_code, date_code_wwyy, manufactured_week, manufactured_year,
+           tire_brand, tire_model, tire_size, tread_depth_32nds, mounted_odometer,
+           road_hazard_enrolled, road_hazard_expires_at, road_hazard_max_miles,
+           tpms_relearn_mode, tpms_reset_notes, registration_status, created_by_user_id
+         )
+         SELECT
+           $1, $2, $3, $4,
+           $5, $6, $7, $8, $9,
+           $10, $11, $12, $13, $14,
+           $15, CASE WHEN $15 THEN now() + interval '3 years' ELSE NULL END, CASE WHEN $15 THEN 45000 ELSE NULL END,
+           $16, $17, 'REGISTERED', $18
+         WHERE NOT EXISTS (
+           SELECT 1 FROM public.tire_dot_registrations
+           WHERE shop_id = $1 AND vehicle_id = $2 AND dot_tin = $5
+         )`,
+        [
+          seed.shopAId,
+          d.vehicleId,
+          michelinId,
+          d.position,
+          d.dotTin,
+          d.plantCode,
+          d.wwyy,
+          d.week,
+          d.year,
+          d.brand,
+          d.model,
+          d.size,
+          d.tread,
+          d.odo,
+          d.roadHazard,
+          d.tpmsMode,
+          d.tpmsNotes,
+          seed.advisorAId,
+        ],
+      );
+      dotRegistrationsSeeded += res.rowCount ?? 0;
+    }
+
+    // 5. Seed 1 SSRF-allowlisted NHTSA ODI background sync schedule for Shop A
+    const schedRes = await client.query(
+      `INSERT INTO public.nhtsa_sync_schedules (
+         shop_id, feed_url, interval_minutes, is_enabled, next_run_at
+       ) VALUES (
+         $1, 'https://static.nhtsa.gov/odi/ffdd/tsbs/TSBS_RECEIVED_2020-2024.txt', 1440, true, now() + interval '1 day'
+       )
+       ON CONFLICT (coalesce(shop_id, '00000000-0000-0000-0000-000000000000'::uuid), feed_url)
+       DO NOTHING`,
+      [seed.shopAId],
+    );
+    const schedulesSeeded = schedRes.rowCount ?? 0;
+
+    if (isPool) {
+      await client.query('COMMIT');
+    }
+
+    return {
+      tireSkusSeeded,
+      openingMovementsInserted,
+      dotRegistrationsSeeded,
+      schedulesSeeded,
+    };
+  } catch (err) {
+    if (isPool) {
+      try {
+        await client.query('ROLLBACK');
+      } catch {
+        // ignore rollback error
+      }
+    }
+    throw err;
+  } finally {
+    if (isPool) {
+      client.release();
+    }
+  }
 }
 
 export interface SeedObjectiveCatalogsResult {
@@ -3105,9 +3388,9 @@ export interface SeedObjectiveCatalogsResult {
 }
 
 /**
- * Idempotently populates objective North American vehicle service specs (125+ trims),
- * maintenance intervals (45+ schedules), and public-domain NHTSA ODI TSB summaries (28+ rows).
- * Leaves seedTwoShops() completely untouched.
+ * Idempotently populates objective North American vehicle service specs (1,000+ trims),
+ * maintenance intervals (150+ schedules), and public-domain NHTSA ODI TSB summaries (28+ rows)
+ * using UNNEST batch SQL. Leaves seedTwoShops() completely untouched.
  */
 export async function seedObjectiveCatalogs(
   poolOrClient: Pool | PoolClient,
@@ -3125,7 +3408,8 @@ export async function seedObjectiveCatalogs(
     }
 
     let specsUpserted = 0;
-    for (const s of US_VEHICLE_SERVICE_SPECS_ALL) {
+    for (let i = 0; i < US_VEHICLE_SERVICE_SPECS_ALL.length; i += 250) {
+      const chunk = US_VEHICLE_SERVICE_SPECS_ALL.slice(i, i + 250);
       await client.query(
         `INSERT INTO public.vehicle_service_specs (
            year_from, year_to, make, model, engine, fuel_type,
@@ -3134,13 +3418,14 @@ export async function seedObjectiveCatalogs(
            tire_psi_front, tire_psi_rear, coolant_spec,
            transmission_fluid_spec, brake_fluid_spec,
            spark_plug_gap_in, battery_bci_group, notes
-         ) VALUES (
-           $1, $2, $3, $4, $5, $6,
-           $7, $8, $9,
-           $10, $11,
-           $12, $13, $14,
-           $15, $16,
-           $17, $18, $19
+         )
+         SELECT * FROM UNNEST(
+           $1::int[], $2::int[], $3::text[], $4::text[], $5::text[], $6::text[],
+           $7::text[], $8::text[], $9::text[],
+           $10::int[], $11::int[],
+           $12::int[], $13::int[], $14::text[],
+           $15::text[], $16::text[],
+           $17::text[], $18::text[], $19::text[]
          )
          ON CONFLICT (lower(make), lower(model), year_from, year_to, coalesce(lower(engine), ''))
          DO UPDATE SET
@@ -3149,38 +3434,44 @@ export async function seedObjectiveCatalogs(
            brake_fluid_spec = COALESCE(vehicle_service_specs.brake_fluid_spec, EXCLUDED.brake_fluid_spec),
            updated_at = now()`,
         [
-          s.yearFrom,
-          s.yearTo,
-          s.make,
-          s.model,
-          s.engine,
-          s.fuelType,
-          s.oilViscosity,
-          s.oilCapacityQuarts,
-          s.oilFilterPart,
-          s.drainPlugTorqueFtLb,
-          s.lugNutTorqueFtLb,
-          s.tirePsiFront,
-          s.tirePsiRear,
-          s.coolantSpec,
-          s.transmissionFluidSpec,
-          s.brakeFluidSpec,
-          s.sparkPlugGapIn,
-          s.batteryBciGroup,
-          s.notes,
+          chunk.map((s) => s.yearFrom),
+          chunk.map((s) => s.yearTo),
+          chunk.map((s) => s.make),
+          chunk.map((s) => s.model),
+          chunk.map((s) => s.engine),
+          chunk.map((s) => s.fuelType),
+          chunk.map((s) => s.oilViscosity),
+          chunk.map((s) => s.oilCapacityQuarts),
+          chunk.map((s) => s.oilFilterPart),
+          chunk.map((s) => s.drainPlugTorqueFtLb),
+          chunk.map((s) => s.lugNutTorqueFtLb),
+          chunk.map((s) => s.tirePsiFront),
+          chunk.map((s) => s.tirePsiRear),
+          chunk.map((s) => s.coolantSpec),
+          chunk.map((s) => s.transmissionFluidSpec),
+          chunk.map((s) => s.brakeFluidSpec),
+          chunk.map((s) => s.sparkPlugGapIn),
+          chunk.map((s) => s.batteryBciGroup),
+          chunk.map((s) => s.notes),
         ],
       );
-      specsUpserted += 1;
+      specsUpserted += chunk.length;
     }
 
     let maintenanceSchedulesInserted = 0;
-    for (const m of US_MAINTENANCE_SCHEDULES) {
+    for (let i = 0; i < US_MAINTENANCE_SCHEDULES.length; i += 250) {
+      const chunk = US_MAINTENANCE_SCHEDULES.slice(i, i + 250);
       const res = await client.query(
         `INSERT INTO public.vehicle_maintenance_schedules (
            shop_id, year_from, year_to, make, model, engine, fuel_type,
            service_code, title, category, interval_miles, interval_months,
            is_severe_duty, notes
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+         )
+         SELECT * FROM UNNEST(
+           $1::uuid[], $2::int[], $3::int[], $4::text[], $5::text[], $6::text[], $7::text[],
+           $8::text[], $9::text[], $10::text[], $11::int[], $12::int[],
+           $13::boolean[], $14::text[]
+         )
          ON CONFLICT (
            coalesce(shop_id, '00000000-0000-0000-0000-000000000000'::uuid),
            lower(make),
@@ -3193,32 +3484,37 @@ export async function seedObjectiveCatalogs(
            is_severe_duty
          ) DO NOTHING`,
         [
-          shopId,
-          m.yearFrom,
-          m.yearTo,
-          m.make,
-          m.model,
-          m.engine,
-          m.fuelType,
-          m.serviceCode,
-          m.title,
-          m.category,
-          m.intervalMiles,
-          m.intervalMonths,
-          m.isSevereDuty,
-          m.notes,
+          chunk.map(() => shopId),
+          chunk.map((m) => m.yearFrom),
+          chunk.map((m) => m.yearTo),
+          chunk.map((m) => m.make),
+          chunk.map((m) => m.model),
+          chunk.map((m) => m.engine),
+          chunk.map((m) => m.fuelType),
+          chunk.map((m) => m.serviceCode),
+          chunk.map((m) => m.title),
+          chunk.map((m) => m.category),
+          chunk.map((m) => m.intervalMiles),
+          chunk.map((m) => m.intervalMonths),
+          chunk.map((m) => m.isSevereDuty),
+          chunk.map((m) => m.notes),
         ],
       );
       maintenanceSchedulesInserted += res.rowCount ?? 0;
     }
 
     let tsbsUpserted = 0;
-    for (const t of NHTSA_ODI_TSB_SAMPLES) {
+    for (let i = 0; i < NHTSA_ODI_TSB_SAMPLES.length; i += 250) {
+      const chunk = NHTSA_ODI_TSB_SAMPLES.slice(i, i + 250);
       await client.query(
         `INSERT INTO public.nhtsa_tsb_records (
            tsb_id, nhtsa_id, document_id, make, model, model_year,
            component, summary, issue_date, mfr_comm_type, source_url
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+         )
+         SELECT * FROM UNNEST(
+           $1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::int[],
+           $7::text[], $8::text[], $9::text[], $10::text[], $11::text[]
+         )
          ON CONFLICT (lower(make), lower(model), coalesce(model_year, 0), tsb_id, coalesce(nhtsa_id, ''))
          DO UPDATE SET
            document_id = COALESCE(EXCLUDED.document_id, nhtsa_tsb_records.document_id),
@@ -3229,20 +3525,20 @@ export async function seedObjectiveCatalogs(
            source_url = EXCLUDED.source_url,
            updated_at = now()`,
         [
-          t.tsbId,
-          t.nhtsaId,
-          t.documentId,
-          t.make,
-          t.model,
-          t.modelYear,
-          t.component,
-          t.summary,
-          t.issueDate,
-          t.mfrCommType,
-          t.sourceUrl,
+          chunk.map((t) => t.tsbId),
+          chunk.map((t) => t.nhtsaId),
+          chunk.map((t) => t.documentId),
+          chunk.map((t) => t.make),
+          chunk.map((t) => t.model),
+          chunk.map((t) => t.modelYear),
+          chunk.map((t) => t.component),
+          chunk.map((t) => t.summary),
+          chunk.map((t) => t.issueDate),
+          chunk.map((t) => t.mfrCommType),
+          chunk.map((t) => t.sourceUrl),
         ],
       );
-      tsbsUpserted += 1;
+      tsbsUpserted += chunk.length;
     }
 
     if (isPool) {

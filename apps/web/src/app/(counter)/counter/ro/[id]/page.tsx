@@ -570,6 +570,34 @@ export default function RoBuilderPage() {
             </Button>
           </Link>
 
+          <Link
+            href={`/counter/ro/${ro.id}/sticker`}
+            data-testid="ro-sticker-2x2-link"
+          >
+            <Button
+              type="button"
+              variant="secondary"
+              size="compact"
+              leftIcon={<Tag className="h-3.5 w-3.5" aria-hidden="true" />}
+            >
+              2x2 Sticker
+            </Button>
+          </Link>
+
+          <Link
+            href={`/counter/ro/${ro.id}/receipt`}
+            data-testid="ro-receipt-80mm-link"
+          >
+            <Button
+              type="button"
+              variant="secondary"
+              size="compact"
+              leftIcon={<Printer className="h-3.5 w-3.5" aria-hidden="true" />}
+            >
+              80mm Receipt
+            </Button>
+          </Link>
+
           <Button
             type="button"
             variant={detail.promo_coupon_id ? 'pass' : 'secondary'}

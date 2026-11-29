@@ -19,6 +19,7 @@ export const INTEGRATION_PROVIDERS = [
   'motor_daas',
   'autodata',
   'haynespro',
+  'quickbooks',
 ] as const;
 
 export type IntegrationProvider = (typeof INTEGRATION_PROVIDERS)[number];
@@ -53,6 +54,11 @@ const PutIntegrationBodySchema = z.object({
   distributor_id: z.string().trim().optional(),
   api_token: z.string().trim().optional(),
   seller_id: z.string().trim().optional(),
+  realm_id: z.string().trim().optional(),
+  refresh_token: z.string().trim().optional(),
+  access_token: z.string().trim().optional(),
+  environment: z.string().trim().optional(),
+  terminal_location_id: z.string().trim().optional(),
 });
 
 export function maskSecretValue(value: string | undefined | null): string {
@@ -97,6 +103,11 @@ function extractNormalizedCredentials(
     'distributor_id',
     'api_token',
     'seller_id',
+    'realm_id',
+    'refresh_token',
+    'access_token',
+    'environment',
+    'terminal_location_id',
   ] as const;
   for (const k of flatKeys) {
     const val = body[k];
@@ -127,6 +138,12 @@ function buildMaskedPreview(
     const fromEmail = creds['from_email'] || creds['username'];
     const parts = [host || null, fromEmail || null].filter(Boolean);
     return parts.join(' • ') || maskSecretValue(creds['password']);
+  }
+  if (provider === 'quickbooks') {
+    const realmId = creds['realm_id'] || creds['realmId'];
+    const envLabel = creds['environment'] || 'production';
+    const parts = [realmId ? `Realm ${maskSecretValue(realmId)}` : null, envLabel].filter(Boolean);
+    return parts.join(' • ') || 'Configured';
   }
   if (provider === 'motor_daas' || provider === 'autodata' || provider === 'haynespro') {
     const key = creds['api_key'] || creds['client_id'];

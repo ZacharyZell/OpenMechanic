@@ -12,9 +12,11 @@ import {
   PartsAdapterError,
   PartsTechAdapter,
   PaymentAdapterError,
+  QuickBooksAdapter,
   SmsUriFallbackNotifier,
   SquarePaymentProvider,
   StripePaymentProvider,
+  StripeTerminalAdapter,
   WorldpacAdapter,
   assertOfficialLaborApiOnly,
   buildAdaptersServer,
@@ -680,6 +682,143 @@ describe('OpenMechanic @openmechanic/adapters (Apache-2.0 out-of-process runtime
         },
       );
       expect(haynesEntries[0]).toMatchObject({ source: 'HAYNESPRO', laborHours: 1.3 });
+    });
+  });
+
+  describe('V1.13 QuickBooks Online Two-Way Sync & Stripe Terminal SAQ A Adapters', () => {
+    it('builds exact decimal QBO Invoice, Payment, and Bill payloads and enforces 428 creds', async () => {
+      const seenUrls: string[] = [];
+      const qbo = new QuickBooksAdapter({
+        fetchFn: async (input: string | URL | Request) => {
+          const u = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+          seenUrls.push(u);
+          if (u.includes('/query')) {
+            return new Response(
+              JSON.stringify({
+                QueryResponse: {
+                  Payment: [
+                    {
+                      Id: 'qbo-pay-7',
+                      SyncToken: '1',
+                      TotalAmt: 245.5,
+                      TxnDate: '2026-11-28',
+                      PaymentRefNum: 'CHK-101',
+                      PaymentMethodRef: { name: 'Check' },
+                      Line: [{ LinkedTxn: [{ TxnId: 'qbo-inv-9', TxnType: 'Invoice' }] }],
+                    },
+                  ],
+                  Invoice: [],
+                },
+              }),
+              { status: 200 },
+            );
+          }
+          return new Response(JSON.stringify({ Invoice: { Id: 'qbo-inv-9', SyncToken: '0' } }), {
+            status: 200,
+          });
+        },
+      });
+
+      await expect(
+        qbo.syncInvoice({
+          invoice: { id: 'inv-1', invoice_number: 1001, tax_cents: 1200, grand_total_cents: 15200 },
+          lines: [{ line_type: 'PART', description: 'Brake Pad', qty: 1, line_subtotal_cents: 14000 }],
+          customer: { id: 'cust-1', first_name: 'Elena', last_name: 'Vance' },
+          creds: { accessToken: '', realmId: '' },
+        }),
+      ).rejects.toThrow(AccountingAdapterError);
+
+      const syncRes = await qbo.syncInvoice({
+        invoice: { id: 'inv-1', invoice_number: 1001, tax_cents: 1200, discount_cents: 0, grand_total_cents: 15200 },
+        lines: [{ line_type: 'PART', description: 'Brake Pad', qty: 1, line_subtotal_cents: 14000 }],
+        customer: { id: 'cust-1', first_name: 'Elena', last_name: 'Vance' },
+        creds: { accessToken: 'tok', realmId: 'realm-1', sandbox: true },
+      });
+      expect(syncRes).toMatchObject({ externalId: 'qbo-inv-9', entityType: 'INVOICE' });
+      expect(seenUrls[0]).toContain('https://sandbox-quickbooks.api.intuit.com/v3/company/realm-1/invoice');
+
+      const pulled = await qbo.pullUpdates({
+        sinceIso: '2026-11-01T00:00:00Z',
+        creds: { accessToken: 'tok', realmId: 'realm-1', sandbox: true },
+      });
+      expect(pulled.payments[0]).toMatchObject({
+        externalPaymentId: 'qbo-pay-7',
+        qboInvoiceId: 'qbo-inv-9',
+        amountCents: 24550,
+      });
+    });
+
+    it('enforces 428 creds and SAQ A PAN blocking on StripeTerminalAdapter', async () => {
+      const terminal = new StripeTerminalAdapter({
+        fetchFn: async (input: string | URL | Request) => {
+          const u = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+          if (u.includes('connection_tokens')) {
+            return new Response(JSON.stringify({ secret: 'pst_live_mock' }), { status: 200 });
+          }
+          if (u.includes('payment_intents/pi_term_1')) {
+            return new Response(
+              JSON.stringify({
+                id: 'pi_term_1',
+                status: 'succeeded',
+                amount_received: 12500,
+                latest_charge: {
+                  payment_method_details: {
+                    card_present: { last4: '4242', authorization_code: 'AUTH99' },
+                  },
+                },
+              }),
+              { status: 200 },
+            );
+          }
+          return new Response(
+            JSON.stringify({
+              id: 'pi_term_1',
+              client_secret: 'pi_term_1_secret_x',
+              amount: 12500,
+              status: 'requires_payment_method',
+            }),
+            { status: 200 },
+          );
+        },
+      });
+
+      await expect(
+        terminal.createConnectionToken({ shopCreds: { shopId: 's-1', encryptedSecrets: null } }),
+      ).rejects.toThrow(PaymentAdapterError);
+
+      await expect(
+        terminal.createTerminalPaymentIntent({
+          shopId: 's-1',
+          invoiceId: 'inv-1',
+          roId: 'ro-1',
+          amountCents: 12500,
+          idempotencyKey: 'term-1',
+          shopCreds: { shopId: 's-1', encryptedSecrets: null, plaintextSecrets: { pan: '4111', secretKey: 'sk_mock' } },
+        } as never),
+      ).rejects.toThrow(/SAQ A/);
+
+      const conn = await terminal.createConnectionToken({
+        shopCreds: { shopId: 's-1', encryptedSecrets: null, plaintextSecrets: { secretKey: 'sk_mock' } },
+        locationId: 'tml_1',
+      });
+      expect(conn.secret).toBe('pst_live_mock');
+
+      const pi = await terminal.createTerminalPaymentIntent({
+        shopId: 's-1',
+        invoiceId: 'inv-1',
+        roId: 'ro-1',
+        amountCents: 12000,
+        tipCents: 500,
+        idempotencyKey: 'term-1',
+        shopCreds: { shopId: 's-1', encryptedSecrets: null, plaintextSecrets: { secretKey: 'sk_mock' } },
+      });
+      expect(pi).toMatchObject({ paymentIntentId: 'pi_term_1', amountCents: 12500 });
+
+      const settled = await terminal.retrievePaymentIntent({
+        paymentIntentId: 'pi_term_1',
+        shopCreds: { shopId: 's-1', encryptedSecrets: null, plaintextSecrets: { secretKey: 'sk_mock' } },
+      });
+      expect(settled).toMatchObject({ status: 'succeeded', cardLast4: '4242', authCode: 'AUTH99' });
     });
   });
 });

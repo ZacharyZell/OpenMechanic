@@ -10,6 +10,7 @@ import {
   TriggerNhtsaSyncBodySchema,
   UnifiedLaborEntrySchema,
   UnifiedLaborSearchResponseSchema,
+  UpsertNhtsaSyncScheduleBodySchema,
   VehicleDossierResponseSchema,
   VehicleServiceSpecRecordSchema,
   evaluateMaintenanceIntervals,
@@ -568,9 +569,14 @@ export function registerDataHubRoutes(
         [...params, limit, offset],
       );
 
+      const total = Number(countRes.rows[0]?.total ?? '0');
+      const items = listRes.rows.map((r) => formatSpecRecord(r));
       return {
-        total: Number(countRes.rows[0]?.total ?? '0'),
-        items: listRes.rows.map((r) => formatSpecRecord(r)),
+        total,
+        limit,
+        offset,
+        has_more: offset + items.length < total,
+        items,
       };
     });
 
@@ -1422,5 +1428,94 @@ export function registerDataHubRoutes(
     });
 
     return reply.send(result);
+  });
+
+  app.get('/v1/data-hub/nhtsa/schedule', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+
+    const schedules = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const res = await client.query(
+        `SELECT * FROM nhtsa_sync_schedules
+         ORDER BY CASE WHEN shop_id IS NOT NULL THEN 0 ELSE 1 END, feed_url ASC`,
+      );
+      return res.rows.map((r) => ({
+        ...r,
+        last_run_at: r.last_run_at ? new Date(String(r.last_run_at)).toISOString() : null,
+        next_run_at: new Date(String(r.next_run_at)).toISOString(),
+        created_at: new Date(String(r.created_at)).toISOString(),
+        updated_at: new Date(String(r.updated_at)).toISOString(),
+      }));
+    });
+
+    return reply.send({ schedules });
+  });
+
+  app.put('/v1/data-hub/nhtsa/schedule', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+    requireRoles(session, ['OWNER', 'MANAGER', 'SERVICE_ADVISOR']);
+    const rawBody = (request.body ?? {}) as Record<string, unknown>;
+    if (typeof rawBody['feed_url'] === 'string') {
+      assertAllowedNhtsaFeedUrl(rawBody['feed_url']);
+    }
+    const body = UpsertNhtsaSyncScheduleBodySchema.parse(rawBody);
+    assertAllowedNhtsaFeedUrl(body.feed_url);
+
+    const schedule = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const existingRes = await client.query<{ id: string }>(
+        `SELECT id FROM nhtsa_sync_schedules
+         WHERE shop_id = $1 AND feed_url = $2
+         FOR UPDATE`,
+        [session.shopId, body.feed_url],
+      );
+
+      let saved;
+      if (existingRes.rows[0]) {
+        const upd = await client.query(
+          `UPDATE nhtsa_sync_schedules
+           SET interval_minutes = $1,
+               is_enabled = $2,
+               updated_at = now()
+           WHERE id = $3
+           RETURNING *`,
+          [body.interval_minutes, body.is_enabled, existingRes.rows[0].id],
+        );
+        saved = upd.rows[0]!;
+      } else {
+        const ins = await client.query(
+          `INSERT INTO nhtsa_sync_schedules (
+             shop_id, feed_url, interval_minutes, is_enabled, next_run_at
+           ) VALUES ($1, $2, $3, $4, now())
+           RETURNING *`,
+          [session.shopId, body.feed_url, body.interval_minutes, body.is_enabled],
+        );
+        saved = ins.rows[0]!;
+      }
+
+      await appendAuditLog(client, {
+        shopId: session.shopId,
+        actorUserId: session.userId,
+        actorRole: session.roleCode,
+        entityType: 'nhtsa_sync_schedule',
+        entityId: String(saved.id),
+        action: 'UPSERT_NHTSA_SYNC_SCHEDULE',
+        after: {
+          feed_url: body.feed_url,
+          interval_minutes: body.interval_minutes,
+          is_enabled: body.is_enabled,
+        },
+        ipAddress: request.ip,
+      });
+
+      return {
+        ...saved,
+        last_run_at: saved.last_run_at ? new Date(String(saved.last_run_at)).toISOString() : null,
+        next_run_at: new Date(String(saved.next_run_at)).toISOString(),
+        created_at: new Date(String(saved.created_at)).toISOString(),
+        updated_at: new Date(String(saved.updated_at)).toISOString(),
+      };
+    });
+
+    ctx.events.publish(session.shopId, 'data_hub.updated', { scheduleId: schedule.id });
+    return reply.send({ schedule });
   });
 }

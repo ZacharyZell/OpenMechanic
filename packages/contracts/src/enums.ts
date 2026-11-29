@@ -336,6 +336,8 @@ export const IdempotencyScopeValues = [
   'CAMPAIGN_SEND',
   'PROMO_REDEEM',
   'WHOLESALER_CART_IMPORT',
+  'QBO_SYNC',
+  'TERMINAL_COLLECT',
 ] as const;
 export const IdempotencyScopeSchema = z.enum(IdempotencyScopeValues);
 export type IdempotencyScope = z.infer<typeof IdempotencyScopeSchema>;
@@ -514,6 +516,7 @@ export const ShopIntegrationProviderValues = [
   'motor_daas',
   'autodata',
   'haynespro',
+  'quickbooks',
 ] as const;
 export const ShopIntegrationProviderSchema = z.enum(ShopIntegrationProviderValues);
 export type ShopIntegrationProvider = z.infer<typeof ShopIntegrationProviderSchema>;
@@ -553,3 +556,71 @@ export type UnifiedLaborSource = z.infer<typeof UnifiedLaborSourceSchema>;
 export const NhtsaSyncRunStatusValues = ['RUNNING', 'SUCCEEDED', 'FAILED'] as const;
 export const NhtsaSyncRunStatusSchema = z.enum(NhtsaSyncRunStatusValues);
 export type NhtsaSyncRunStatus = z.infer<typeof NhtsaSyncRunStatusSchema>;
+
+// V1.13 Inventory, Tire/DOT, QBO Two-Way Sync, Stripe Terminal & 2-Way SMS Inbox Enums
+
+export const InventoryCategoryValues = [
+  'PART',
+  'TIRE',
+  'FLUID',
+  'SUPPLY',
+  'BATTERY',
+  'CORE',
+] as const;
+export const InventoryCategorySchema = z.enum(InventoryCategoryValues);
+export type InventoryCategory = z.infer<typeof InventoryCategorySchema>;
+
+export const InventoryPartConditionValues = [
+  'NEW_OEM',
+  'NEW_AFTERMARKET',
+  'REMAN',
+  'USED',
+  'CUSTOMER_SUPPLIED',
+] as const;
+export const InventoryPartConditionSchema = z.enum(InventoryPartConditionValues);
+export type InventoryPartCondition = z.infer<typeof InventoryPartConditionSchema>;
+
+export const InventoryMovementTypeValues = [
+  'OPENING_BALANCE',
+  'RECEIVE_PO',
+  'RO_RESERVE',
+  'RO_RELEASE',
+  'RO_CONSUME',
+  'CYCLE_COUNT',
+  'ADJUSTMENT',
+] as const;
+export const InventoryMovementTypeSchema = z.enum(InventoryMovementTypeValues);
+export type InventoryMovementType = z.infer<typeof InventoryMovementTypeSchema>;
+
+export const TirePositionValues = ['FL', 'FR', 'RL', 'RR', 'SPARE'] as const;
+export const TirePositionSchema = z.enum(TirePositionValues);
+export type TirePosition = z.infer<typeof TirePositionSchema>;
+
+export const TpmsRelearnModeValues = [
+  'AUTO_DRIVE',
+  'OBD_TOOL',
+  'STATIONARY',
+  'INDIRECT_ABS',
+] as const;
+export const TpmsRelearnModeSchema = z.enum(TpmsRelearnModeValues);
+export type TpmsRelearnMode = z.infer<typeof TpmsRelearnModeSchema>;
+
+export const TireRegistrationStatusValues = ['REGISTERED', 'SUBMITTED', 'RETIRED'] as const;
+export const TireRegistrationStatusSchema = z.enum(TireRegistrationStatusValues);
+export type TireRegistrationStatus = z.infer<typeof TireRegistrationStatusSchema>;
+
+export const AccountingSyncEntityTypeValues = ['INVOICE', 'PAYMENT', 'BILL'] as const;
+export const AccountingSyncEntityTypeSchema = z.enum(AccountingSyncEntityTypeValues);
+export type AccountingSyncEntityType = z.infer<typeof AccountingSyncEntityTypeSchema>;
+
+export const AccountingSyncStatusValues = ['PENDING', 'SYNCED', 'FAILED'] as const;
+export const AccountingSyncStatusSchema = z.enum(AccountingSyncStatusValues);
+export type AccountingSyncStatus = z.infer<typeof AccountingSyncStatusSchema>;
+
+export const AccountingSyncModeValues = ['LIVE', 'SANDBOX'] as const;
+export const AccountingSyncModeSchema = z.enum(AccountingSyncModeValues);
+export type AccountingSyncMode = z.infer<typeof AccountingSyncModeSchema>;
+
+export const SmsDeliveryStatusValues = ['LOCAL', 'QUEUED', 'SENT', 'DELIVERED', 'FAILED'] as const;
+export const SmsDeliveryStatusSchema = z.enum(SmsDeliveryStatusValues);
+export type SmsDeliveryStatus = z.infer<typeof SmsDeliveryStatusSchema>;

@@ -126,6 +126,11 @@ const BYO_PROVIDER_SPECS: Array<{
         secret: true,
         placeholder: 'Enter Webhook Signing Secret',
       },
+      {
+        key: 'terminal_location_id',
+        label: 'Terminal Location ID (optional)',
+        placeholder: 'tml_...',
+      },
     ],
   },
   {
@@ -202,6 +207,40 @@ const BYO_PROVIDER_SPECS: Array<{
     fields: [
       { key: 'api_key', label: 'HaynesPro API Key', secret: true, placeholder: 'Enter HaynesPro API Key' },
       { key: 'distributor_id', label: 'Distributor ID', placeholder: 'Distributor ID' },
+    ],
+  },
+  {
+    provider: 'quickbooks',
+    title: 'QuickBooks Online (QBO)',
+    category: 'Accounting Sync',
+    description:
+      'Two-way Invoice, Payment, and PO Bill sync via Intuit QBO v3 API (428-gated).',
+    fields: [
+      { key: 'client_id', label: 'Client ID', placeholder: 'Intuit OAuth Client ID' },
+      {
+        key: 'client_secret',
+        label: 'Client Secret',
+        secret: true,
+        placeholder: 'Intuit Client Secret',
+      },
+      { key: 'realm_id', label: 'Company Realm ID', placeholder: '934145...' },
+      {
+        key: 'access_token',
+        label: 'OAuth Access Token',
+        secret: true,
+        placeholder: 'Enter QBO Access Token',
+      },
+      {
+        key: 'refresh_token',
+        label: 'Refresh Token (optional)',
+        secret: true,
+        placeholder: 'Enter Refresh Token',
+      },
+      {
+        key: 'environment',
+        label: 'Environment (production | sandbox)',
+        placeholder: 'sandbox',
+      },
     ],
   },
 ];

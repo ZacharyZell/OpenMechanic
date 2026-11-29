@@ -4,6 +4,7 @@ import { normalizeSmsComplianceKeyword } from '@openmechanic/contracts';
 import { appendAuditLog, ApiError } from '../auth.js';
 import { runTenantTx, type AppContext } from '../db.js';
 import { loadDecryptedIntegrationCredentials } from './integrations.js';
+import { settleStripeTerminalPayment } from './stripe-terminal.js';
 
 function safeEqualText(a: string, b: string): boolean {
   const bufA = Buffer.from(a, 'utf8');
@@ -220,6 +221,34 @@ export function registerWebhookRoutes(app: FastifyInstance, ctx: AppContext): vo
         let messageCreated = false;
         let roIdForEvent: string | null = null;
         let customerIdForEvent: string | null = null;
+        let paymentSettledInvoiceId: string | null = null;
+        let paymentSettledRoId: string | null = null;
+
+        if (normalizedProvider === 'stripe' && eventType === 'payment_intent.succeeded') {
+          const dataObj = (payload['data'] as { object?: Record<string, unknown> } | undefined)?.object;
+          const piId = typeof dataObj?.['id'] === 'string' ? dataObj['id'] : null;
+          const meta = (dataObj?.['metadata'] ?? {}) as Record<string, unknown>;
+          const metaInvoiceId = typeof meta['invoice_id'] === 'string' ? meta['invoice_id'] : null;
+          const metaActorId =
+            typeof meta['created_by_user_id'] === 'string' ? meta['created_by_user_id'] : null;
+          const amountCents = Number(dataObj?.['amount_received'] ?? dataObj?.['amount'] ?? 0);
+
+          if (piId && metaInvoiceId && Number.isFinite(amountCents) && amountCents > 0) {
+            const settled = await settleStripeTerminalPayment({
+              client,
+              shopId,
+              invoiceId: metaInvoiceId,
+              paymentIntentId: piId,
+              amountCents: Math.trunc(amountCents),
+              actorUserId: metaActorId,
+              ipAddress: request.ip,
+            });
+            if (!settled.idempotent_replay) {
+              paymentSettledInvoiceId = metaInvoiceId;
+              paymentSettledRoId = settled.roId;
+            }
+          }
+        }
 
         if (normalizedProvider === 'twilio' && typeof payload['Body'] === 'string' && payload['Body'].trim()) {
           const fromRaw = String(payload['From'] ?? '');
@@ -250,6 +279,7 @@ export function registerWebhookRoutes(app: FastifyInstance, ctx: AppContext): vo
                 `UPDATE customers
                  SET marketing_sms_opt_in = false,
                      sms_opt_in = false,
+                     sms_opted_out_at = now(),
                      marketing_opt_in_updated_at = now()
                  WHERE id = ANY($1::uuid[])`,
                 [matchedIds],
@@ -271,6 +301,7 @@ export function registerWebhookRoutes(app: FastifyInstance, ctx: AppContext): vo
                 `UPDATE customers
                  SET marketing_sms_opt_in = true,
                      sms_opt_in = true,
+                     sms_opted_out_at = NULL,
                      marketing_opt_in_updated_at = now()
                  WHERE id = ANY($1::uuid[])`,
                 [matchedIds],
@@ -332,6 +363,8 @@ export function registerWebhookRoutes(app: FastifyInstance, ctx: AppContext): vo
           message_created: messageCreated,
           roIdForEvent,
           customerIdForEvent,
+          paymentSettledInvoiceId,
+          paymentSettledRoId,
         };
       });
 
@@ -339,6 +372,12 @@ export function registerWebhookRoutes(app: FastifyInstance, ctx: AppContext): vo
         ctx.events.publish(shopId, 'comms.message_created', {
           roId: result.roIdForEvent,
           customerId: result.customerIdForEvent,
+        });
+      }
+      if (result.paymentSettledInvoiceId && result.paymentSettledRoId) {
+        ctx.events.publish(shopId, 'invoice.payment_recorded', {
+          invoiceId: result.paymentSettledInvoiceId,
+          roId: result.paymentSettledRoId,
         });
       }
 

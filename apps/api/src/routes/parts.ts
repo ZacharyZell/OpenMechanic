@@ -2,9 +2,13 @@ import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import {
+  AdjustInventoryBodySchema,
+  CommitCycleCountBodySchema,
   CoreCustomerStatusSchema,
   CoreVendorStatusSchema,
+  InventoryMovementDtoSchema,
   UpdatePoDeliveryBodySchema,
+  UpsertInventoryItemBodySchema,
 } from '@openmechanic/contracts';
 import {
   assertTransitionCoreCustomerStatus,
@@ -12,9 +16,12 @@ import {
   assertTransitionPurchaseOrder,
   assertTransitionRepairOrder,
   calculateCoreReturnCredit,
+  calculateCycleCountVariance,
+  calculateInventoryExtendedValueCents,
   calculateInvoiceBalance,
   calculateMarketplaceFeeCents,
   calculatePoPartsSubtotalCents,
+  calculateWeightedMovingAverageCostCents,
   evaluatePoSlaStatus,
   expandCoreUnitsForLine,
   qtyToMicro,
@@ -22,6 +29,13 @@ import {
 import { appendAuditLog, ApiError, requireAuth } from '../auth.js';
 import { runTenantTx, type AppContext } from '../db.js';
 import { loadShopPricingContext, sha256Json, toBigInt, toSafeNumber } from '../financial-service.js';
+import {
+  insertInventoryMovement,
+  lockInventoryItemsSorted,
+  microToNumeric4,
+  runStockMath,
+  type DbInventoryItemRow,
+} from '../inventory-service.js';
 
 const CreateInventoryBodySchema = z.object({
   sku: z.string().trim().min(1),
@@ -88,38 +102,108 @@ const PatchCoreReturnBodySchema = z.object({
 export function registerPartsRoutes(app: FastifyInstance, ctx: AppContext): void {
   app.get('/v1/inventory', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    const query = request.query as { q?: string };
+    const query = request.query as {
+      q?: string;
+      bin?: string;
+      low_stock?: string;
+      is_low_stock?: string;
+      is_tire?: string;
+      limit?: string;
+      offset?: string;
+    };
+
+    const limit = Math.min(200, Math.max(1, Number(query.limit ?? 100) || 100));
+    const offset = Math.max(0, Number(query.offset ?? 0) || 0);
 
     const data = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const clauses: string[] = [];
+      const params: unknown[] = [];
+
       const q = query.q?.trim();
-      const invRes = q
-        ? await client.query(
-            `SELECT * FROM inventory_items
-             WHERE sku ILIKE $1 OR description ILIKE $1 OR brand ILIKE $1
-             ORDER BY sku ASC LIMIT 100`,
-            [`%${q}%`],
-          )
-        : await client.query('SELECT * FROM inventory_items ORDER BY sku ASC LIMIT 200');
+      if (q) {
+        params.push(`%${q}%`);
+        clauses.push(
+          `(sku ILIKE $${params.length} OR description ILIKE $${params.length} OR COALESCE(brand, '') ILIKE $${params.length} OR COALESCE(tire_size, '') ILIKE $${params.length})`,
+        );
+      }
+      if (query.bin?.trim()) {
+        params.push(query.bin.trim());
+        clauses.push(`bin_location = $${params.length}`);
+      }
+      if (query.low_stock === 'true' || query.is_low_stock === 'true') {
+        clauses.push(`(qty_on_hand - qty_reserved) <= reorder_point`);
+      }
+      if (query.is_tire === 'true') {
+        clauses.push(`is_tire = true`);
+      }
+
+      const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+      const invRes = await client.query<DbInventoryItemRow>(
+        `SELECT * FROM inventory_items ${whereSql} ORDER BY sku ASC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+        [...params, limit, offset],
+      );
       const vendorsRes = await client.query(
         'SELECT id, shop_id, name, account_number, adapter_type, payment_terms, is_active FROM vendors WHERE is_active = true ORDER BY name ASC',
       );
-      return { inventory_items: invRes.rows, vendors: vendorsRes.rows };
+      const binsRes = await client.query<{ bin_location: string }>(
+        `SELECT DISTINCT bin_location FROM inventory_items WHERE bin_location IS NOT NULL AND trim(bin_location) <> '' ORDER BY bin_location ASC`,
+      );
+      const allSummaryRes = await client.query<{
+        qty_on_hand: string;
+        qty_reserved: string;
+        reorder_point: string;
+        avg_cost_cents: string;
+      }>('SELECT qty_on_hand, qty_reserved, reorder_point, avg_cost_cents FROM inventory_items');
+
+      let lowStockCount = 0;
+      let totalValueCents = 0n;
+      for (const r of allSummaryRes.rows) {
+        const onHandMicro = qtyToMicro(r.qty_on_hand);
+        const reservedMicro = qtyToMicro(r.qty_reserved);
+        const reorderMicro = qtyToMicro(r.reorder_point);
+        if (onHandMicro - reservedMicro <= reorderMicro) lowStockCount += 1;
+        totalValueCents += calculateInventoryExtendedValueCents(onHandMicro, toBigInt(r.avg_cost_cents));
+      }
+
+      return {
+        inventory_items: invRes.rows,
+        vendors: vendorsRes.rows,
+        bins: binsRes.rows.map((b) => b.bin_location),
+        summary: {
+          total_skus: allSummaryRes.rows.length,
+          low_stock_count: lowStockCount,
+          total_inventory_value_cents: toSafeNumber(totalValueCents),
+        },
+      };
     });
 
-    const mappedItems = data.inventory_items.map((item) => ({
-      ...item,
-      qty_on_hand: Number(item.qty_on_hand),
-      qty_reserved: Number(item.qty_reserved),
-      reorder_point: Number(item.reorder_point),
-      avg_cost_cents: toSafeNumber(item.avg_cost_cents),
-      default_retail_cents: toSafeNumber(item.default_retail_cents),
-      default_core_cents: toSafeNumber(item.default_core_cents),
-    }));
+    const mappedItems = data.inventory_items.map((item) => {
+      const onHandMicro = qtyToMicro(item.qty_on_hand);
+      const reservedMicro = qtyToMicro(item.qty_reserved);
+      const availableMicro = onHandMicro - reservedMicro;
+      const reorderMicro = qtyToMicro(item.reorder_point);
+      const avgCost = toBigInt(item.avg_cost_cents);
+      return {
+        ...item,
+        qty_on_hand: Number(item.qty_on_hand),
+        qty_reserved: Number(item.qty_reserved),
+        qty_available: Number(availableMicro) / 10_000,
+        reorder_point: Number(item.reorder_point),
+        avg_cost_cents: toSafeNumber(item.avg_cost_cents),
+        default_retail_cents: toSafeNumber(item.default_retail_cents),
+        default_core_cents: toSafeNumber(item.default_core_cents),
+        extended_cost_cents: toSafeNumber(calculateInventoryExtendedValueCents(onHandMicro, avgCost)),
+        is_low_stock: availableMicro <= reorderMicro,
+        last_counted_at: item.last_counted_at ? new Date(item.last_counted_at).toISOString() : null,
+      };
+    });
 
     return reply.send({
       items: mappedItems,
       inventory_items: mappedItems,
       vendors: data.vendors,
+      bins: data.bins,
+      summary: data.summary,
     });
   });
 
@@ -136,22 +220,45 @@ export function registerPartsRoutes(app: FastifyInstance, ctx: AppContext): void
 
   app.post('/v1/inventory', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    const body = CreateInventoryBodySchema.parse(request.body);
+    const body = UpsertInventoryItemBodySchema.parse(request.body ?? {});
 
     const item = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
-      const res = await client.query(
+      const existingRes = await client.query<DbInventoryItemRow>(
+        'SELECT * FROM inventory_items WHERE shop_id = $1 AND sku = $2 FOR UPDATE',
+        [session.shopId, body.sku],
+      );
+      const existing = existingRes.rows[0];
+      const nextOnHandMicro = qtyToMicro(body.qty_on_hand);
+      const existingReservedMicro = existing ? qtyToMicro(existing.qty_reserved) : 0n;
+      if (nextOnHandMicro < existingReservedMicro) {
+        throw new ApiError(
+          409,
+          'INSUFFICIENT_STOCK',
+          `Cannot set qty_on_hand (${body.qty_on_hand}) below reserved qty (${Number(existingReservedMicro) / 10_000})`,
+        );
+      }
+
+      const res = await client.query<DbInventoryItemRow>(
         `INSERT INTO inventory_items (
            shop_id, sku, brand, description, bin_location, qty_on_hand, reorder_point,
-           avg_cost_cents, default_retail_cents, default_core_cents, is_consumable_supply
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+           avg_cost_cents, default_retail_cents, default_core_cents, is_consumable_supply,
+           category, part_condition, tire_size, is_tire, preferred_vendor_id
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
          ON CONFLICT (shop_id, sku) DO UPDATE SET
            brand = EXCLUDED.brand,
            description = EXCLUDED.description,
            bin_location = COALESCE(EXCLUDED.bin_location, inventory_items.bin_location),
            qty_on_hand = EXCLUDED.qty_on_hand,
+           reorder_point = EXCLUDED.reorder_point,
            avg_cost_cents = EXCLUDED.avg_cost_cents,
            default_retail_cents = EXCLUDED.default_retail_cents,
            default_core_cents = EXCLUDED.default_core_cents,
+           is_consumable_supply = EXCLUDED.is_consumable_supply,
+           category = EXCLUDED.category,
+           part_condition = EXCLUDED.part_condition,
+           tire_size = COALESCE(EXCLUDED.tire_size, inventory_items.tire_size),
+           is_tire = EXCLUDED.is_tire,
+           preferred_vendor_id = COALESCE(EXCLUDED.preferred_vendor_id, inventory_items.preferred_vendor_id),
            updated_at = now()
          RETURNING *`,
         [
@@ -166,22 +273,315 @@ export function registerPartsRoutes(app: FastifyInstance, ctx: AppContext): void
           body.default_retail_cents,
           body.default_core_cents,
           body.is_consumable_supply,
+          body.category,
+          body.part_condition,
+          body.tire_size ?? null,
+          body.is_tire || body.category === 'TIRE',
+          body.preferred_vendor_id ?? null,
         ],
       );
-      return res.rows[0]!;
+      const saved = res.rows[0]!;
+      const prevOnHandMicro = existing ? qtyToMicro(existing.qty_on_hand) : 0n;
+      const deltaMicro = nextOnHandMicro - prevOnHandMicro;
+      if (!existing || deltaMicro !== 0n) {
+        const avgCost = toBigInt(saved.avg_cost_cents);
+        const absVal = calculateInventoryExtendedValueCents(
+          deltaMicro < 0n ? -deltaMicro : deltaMicro,
+          avgCost,
+        );
+        await insertInventoryMovement(client, {
+          shopId: session.shopId,
+          inventoryItemId: saved.id,
+          movementType: existing ? 'ADJUSTMENT' : 'OPENING_BALANCE',
+          qtyDeltaMicro: deltaMicro,
+          qtyAfterMicro: nextOnHandMicro,
+          reservedAfterMicro: qtyToMicro(saved.qty_reserved),
+          unitCostCents: avgCost,
+          valueDeltaCents: deltaMicro < 0n ? -absVal : absVal,
+          binLocation: saved.bin_location,
+          reason: body.reason ?? (existing ? 'Stock SKU updated' : 'Initial opening balance'),
+          createdByUserId: session.userId,
+        });
+      }
+      return saved;
     });
 
+    ctx.events.publish(session.shopId, 'inventory.updated', { itemId: item.id });
     return reply.code(201).send({
       inventory_item: {
         ...item,
         qty_on_hand: Number(item.qty_on_hand),
         qty_reserved: Number(item.qty_reserved),
+        qty_available: Number(qtyToMicro(item.qty_on_hand) - qtyToMicro(item.qty_reserved)) / 10_000,
         reorder_point: Number(item.reorder_point),
         avg_cost_cents: toSafeNumber(item.avg_cost_cents),
         default_retail_cents: toSafeNumber(item.default_retail_cents),
         default_core_cents: toSafeNumber(item.default_core_cents),
       },
     });
+  });
+
+  app.post('/v1/inventory/:id/adjust', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+    const { id } = request.params as { id: string };
+    const body = AdjustInventoryBodySchema.parse(request.body ?? {});
+
+    const out = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const locked = await lockInventoryItemsSorted(client, [id]);
+      const item = locked.get(id);
+      if (!item) {
+        throw new ApiError(404, 'INVENTORY_ITEM_NOT_FOUND', 'Inventory item not found');
+      }
+
+      const prevOnHandMicro = qtyToMicro(item.qty_on_hand);
+      const reservedMicro = qtyToMicro(item.qty_reserved);
+      const deltaMicro =
+        body.qty_delta >= 0 ? qtyToMicro(body.qty_delta) : -qtyToMicro(Math.abs(body.qty_delta));
+      const nextOnHandMicro = prevOnHandMicro + deltaMicro;
+
+      if (nextOnHandMicro < 0n || nextOnHandMicro < reservedMicro) {
+        throw new ApiError(
+          409,
+          'INSUFFICIENT_STOCK',
+          `Adjustment leaves on-hand (${microToNumeric4(nextOnHandMicro)}) below reserved (${microToNumeric4(reservedMicro)})`,
+        );
+      }
+
+      const unitCost =
+        body.unit_cost_cents !== undefined ? BigInt(body.unit_cost_cents) : toBigInt(item.avg_cost_cents);
+      const upd = await client.query<DbInventoryItemRow>(
+        `UPDATE inventory_items
+         SET qty_on_hand = $1,
+             bin_location = COALESCE($2, bin_location),
+             avg_cost_cents = COALESCE($3, avg_cost_cents),
+             updated_at = now()
+         WHERE id = $4
+         RETURNING *`,
+        [
+          microToNumeric4(nextOnHandMicro),
+          body.bin_location ?? null,
+          body.unit_cost_cents !== undefined ? body.unit_cost_cents : null,
+          id,
+        ],
+      );
+      const updated = upd.rows[0]!;
+      const absVal = calculateInventoryExtendedValueCents(
+        deltaMicro < 0n ? -deltaMicro : deltaMicro,
+        unitCost,
+      );
+      const mov = await insertInventoryMovement(client, {
+        shopId: session.shopId,
+        inventoryItemId: id,
+        movementType: 'ADJUSTMENT',
+        qtyDeltaMicro: deltaMicro,
+        qtyAfterMicro: nextOnHandMicro,
+        reservedAfterMicro: reservedMicro,
+        unitCostCents: unitCost,
+        valueDeltaCents: deltaMicro < 0n ? -absVal : absVal,
+        binLocation: updated.bin_location,
+        reason: body.reason,
+        createdByUserId: session.userId,
+      });
+
+      await appendAuditLog(client, {
+        shopId: session.shopId,
+        actorUserId: session.userId,
+        actorRole: session.roleCode,
+        entityType: 'inventory_item',
+        entityId: id,
+        action: 'ADJUST_INVENTORY',
+        before: { qty_on_hand: item.qty_on_hand },
+        after: { qty_on_hand: updated.qty_on_hand, reason: body.reason },
+        ipAddress: request.ip,
+      });
+
+      return {
+        inventory_item: {
+          ...updated,
+          qty_on_hand: Number(updated.qty_on_hand),
+          qty_reserved: Number(updated.qty_reserved),
+          qty_available: Number(nextOnHandMicro - reservedMicro) / 10_000,
+          reorder_point: Number(updated.reorder_point),
+          avg_cost_cents: toSafeNumber(updated.avg_cost_cents),
+          default_retail_cents: toSafeNumber(updated.default_retail_cents),
+          default_core_cents: toSafeNumber(updated.default_core_cents),
+        },
+        movement: InventoryMovementDtoSchema.parse({
+          ...mov,
+          qty_delta: String(mov.qty_delta),
+          qty_after: String(mov.qty_after),
+          reserved_after: String(mov.reserved_after),
+          unit_cost_cents: toSafeNumber(mov.unit_cost_cents as string),
+          value_delta_cents: toSafeNumber(mov.value_delta_cents as string),
+          created_at: new Date(String(mov.created_at)).toISOString(),
+        }),
+      };
+    });
+
+    ctx.events.publish(session.shopId, 'inventory.updated', { itemId: id });
+    return reply.send(out);
+  });
+
+  app.post('/v1/inventory/cycle-counts', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+    const body = CommitCycleCountBodySchema.parse(request.body ?? {});
+
+    const out = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const locked = await lockInventoryItemsSorted(
+        client,
+        body.counts.map((c) => c.inventory_item_id),
+      );
+
+      let totalVarianceValueCents = 0n;
+      let totalShrinkageCents = 0n;
+      const results: Array<Record<string, unknown>> = [];
+
+      for (const line of body.counts) {
+        const item = locked.get(line.inventory_item_id);
+        if (!item) {
+          throw new ApiError(
+            404,
+            'INVENTORY_ITEM_NOT_FOUND',
+            `Inventory item ${line.inventory_item_id} not found`,
+          );
+        }
+
+        const systemOnHandMicro = qtyToMicro(item.qty_on_hand);
+        const reservedMicro = qtyToMicro(item.qty_reserved);
+        const countedMicro = qtyToMicro(line.counted_qty);
+        const avgCostCents = toBigInt(item.avg_cost_cents);
+
+        const variance = runStockMath(() =>
+          calculateCycleCountVariance({
+            systemQtyOnHandMicro: systemOnHandMicro,
+            qtyReservedMicro: reservedMicro,
+            countedQtyMicro: countedMicro,
+            avgCostCents,
+          }),
+        );
+        if (variance.violatesReserved) {
+          throw new ApiError(
+            409,
+            'INSUFFICIENT_STOCK',
+            `Cycle count (${line.counted_qty}) for ${item.sku} is below active reserved qty (${Number(reservedMicro) / 10_000})`,
+          );
+        }
+
+        await client.query(
+          `UPDATE inventory_items
+           SET qty_on_hand = $1,
+               last_counted_at = now(),
+               updated_at = now()
+           WHERE id = $2`,
+          [microToNumeric4(countedMicro), item.id],
+        );
+
+        await insertInventoryMovement(client, {
+          shopId: session.shopId,
+          inventoryItemId: item.id,
+          movementType: 'CYCLE_COUNT',
+          qtyDeltaMicro: variance.varianceMicro,
+          qtyAfterMicro: countedMicro,
+          reservedAfterMicro: reservedMicro,
+          unitCostCents: avgCostCents,
+          valueDeltaCents: variance.varianceValueCents,
+          binLocation: item.bin_location,
+          reason: line.notes ?? body.reason ?? 'Physical cycle count reconciliation',
+          createdByUserId: session.userId,
+        });
+
+        totalVarianceValueCents += variance.varianceValueCents;
+        totalShrinkageCents += variance.shrinkageCents;
+
+        results.push({
+          inventory_item_id: item.id,
+          sku: item.sku,
+          previous_qty_on_hand: Number(item.qty_on_hand),
+          counted_qty: line.counted_qty,
+          variance_qty: Number(variance.varianceMicro) / 10_000,
+          variance_value_cents: toSafeNumber(variance.varianceValueCents),
+          shrinkage_cents: toSafeNumber(variance.shrinkageCents),
+          is_shrinkage: variance.isShrinkage,
+        });
+      }
+
+      await appendAuditLog(client, {
+        shopId: session.shopId,
+        actorUserId: session.userId,
+        actorRole: session.roleCode,
+        entityType: 'inventory_cycle_count',
+        entityId: session.shopId,
+        action: 'COMMIT_CYCLE_COUNT',
+        after: {
+          count_lines: results.length,
+          total_variance_value_cents: toSafeNumber(totalVarianceValueCents),
+          total_shrinkage_cents: toSafeNumber(totalShrinkageCents),
+        },
+        ipAddress: request.ip,
+      });
+
+      return {
+        results,
+        total_variance_value_cents: toSafeNumber(totalVarianceValueCents),
+        total_shrinkage_cents: toSafeNumber(totalShrinkageCents),
+      };
+    });
+
+    ctx.events.publish(session.shopId, 'inventory.updated', { kind: 'cycle_count' });
+    return reply.send(out);
+  });
+
+  app.get('/v1/inventory/movements', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+    const query = request.query as {
+      inventory_item_id?: string;
+      ro_id?: string;
+      movement_type?: string;
+      limit?: string;
+    };
+    const limit = Math.min(200, Math.max(1, Number(query.limit ?? 100) || 100));
+
+    const movements = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const clauses: string[] = [];
+      const params: unknown[] = [];
+
+      if (query.inventory_item_id?.trim()) {
+        params.push(query.inventory_item_id.trim());
+        clauses.push(`im.inventory_item_id = $${params.length}`);
+      }
+      if (query.ro_id?.trim()) {
+        params.push(query.ro_id.trim());
+        clauses.push(`im.ro_id = $${params.length}`);
+      }
+      if (query.movement_type?.trim()) {
+        params.push(query.movement_type.trim());
+        clauses.push(`im.movement_type = $${params.length}`);
+      }
+
+      const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+      const res = await client.query(
+        `SELECT im.*, ii.sku, ii.description
+         FROM inventory_movements im
+         JOIN inventory_items ii ON ii.id = im.inventory_item_id
+         ${whereSql}
+         ORDER BY im.created_at DESC
+         LIMIT $${params.length + 1}`,
+        [...params, limit],
+      );
+      return res.rows.map((m) =>
+        InventoryMovementDtoSchema.parse({
+          ...m,
+          qty_delta: String(m.qty_delta),
+          qty_after: String(m.qty_after),
+          reserved_after: String(m.reserved_after),
+          unit_cost_cents: toSafeNumber(m.unit_cost_cents),
+          value_delta_cents: toSafeNumber(m.value_delta_cents),
+          created_at: new Date(String(m.created_at)).toISOString(),
+        }),
+      );
+    });
+
+    return reply.send({ movements });
   });
 
   app.get('/v1/purchase-orders', async (request, reply) => {
@@ -570,26 +970,62 @@ export function registerPartsRoutes(app: FastifyInstance, ctx: AppContext): void
           }
         }
 
-        // Update stock inventory for good received units if not directly tied to an RO line item
+        // Update stock inventory with weighted moving-average BigInt cost + ledger movement
         if (!line.ro_line_item_id && item.qty_received > 0) {
-          await client.query(
+          const existingInvRes = await client.query<DbInventoryItemRow>(
+            `SELECT * FROM inventory_items WHERE shop_id = $1 AND sku = $2 FOR UPDATE`,
+            [session.shopId, line.sku],
+          );
+          const existingInv = existingInvRes.rows[0];
+          const recvQtyMicro = qtyToMicro(item.qty_received);
+          const recvUnitCost = toBigInt(line.unit_cost_cents);
+          const nextAvgCost = existingInv
+            ? calculateWeightedMovingAverageCostCents({
+                existingQtyMicro: qtyToMicro(existingInv.qty_on_hand),
+                existingAvgCostCents: toBigInt(existingInv.avg_cost_cents),
+                receivedQtyMicro: recvQtyMicro,
+                receivedUnitCostCents: recvUnitCost,
+              })
+            : recvUnitCost;
+
+          const invUpsertRes = await client.query<DbInventoryItemRow>(
             `INSERT INTO inventory_items (
-               shop_id, sku, brand, description, bin_location, qty_on_hand, avg_cost_cents
-             ) VALUES ($1, $2, $3, $4, $5, $6, $7)
+               shop_id, sku, brand, description, bin_location, qty_on_hand, avg_cost_cents,
+               preferred_vendor_id
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
              ON CONFLICT (shop_id, sku) DO UPDATE SET
                qty_on_hand = inventory_items.qty_on_hand + EXCLUDED.qty_on_hand,
-               avg_cost_cents = EXCLUDED.avg_cost_cents,
-               updated_at = now()`,
+               bin_location = COALESCE(EXCLUDED.bin_location, inventory_items.bin_location),
+               avg_cost_cents = $7,
+               preferred_vendor_id = COALESCE(inventory_items.preferred_vendor_id, EXCLUDED.preferred_vendor_id),
+               updated_at = now()
+             RETURNING *`,
             [
               session.shopId,
               line.sku,
               line.brand,
               line.description,
               item.bin_location ?? line.bin_location ?? null,
-              item.qty_received.toFixed(4),
-              line.unit_cost_cents,
+              microToNumeric4(recvQtyMicro),
+              nextAvgCost.toString(),
+              po.vendor_id,
             ],
           );
+          const savedInv = invUpsertRes.rows[0]!;
+          await insertInventoryMovement(client, {
+            shopId: session.shopId,
+            inventoryItemId: savedInv.id,
+            poId: id,
+            movementType: 'RECEIVE_PO',
+            qtyDeltaMicro: recvQtyMicro,
+            qtyAfterMicro: qtyToMicro(savedInv.qty_on_hand),
+            reservedAfterMicro: qtyToMicro(savedInv.qty_reserved),
+            unitCostCents: recvUnitCost,
+            valueDeltaCents: calculateInventoryExtendedValueCents(recvQtyMicro, recvUnitCost),
+            binLocation: savedInv.bin_location,
+            reason: `Received PO ${po.po_number}`,
+            createdByUserId: session.userId,
+          });
         }
 
         // Auto-generate 1 core_returns row per unit (unit_index = 1..qty) when core_cost > 0 or customer core_price > 0

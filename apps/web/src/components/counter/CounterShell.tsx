@@ -13,6 +13,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import {
   BarChart3,
   BellRing,
+  Boxes,
   Building2,
   CalendarClock,
   CalendarRange,
@@ -28,6 +29,7 @@ import {
   LogOut,
   Megaphone,
   Menu,
+  MessageSquare,
   Package,
   Search,
   Settings,
@@ -43,6 +45,8 @@ import {
   authApi,
   dispatchApi,
   exportApi,
+  getEventsStreamUrl,
+  inboxApi,
   resolveApiAssetUrl,
   setupApi,
   type AuthSessionResponse,
@@ -109,6 +113,7 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
   const [newShopSlug, setNewShopSlug] = useState('');
   const [addingShop, setAddingShop] = useState(false);
   const [addShopError, setAddShopError] = useState<string | null>(null);
+  const [unreadInboxCount, setUnreadInboxCount] = useState<number>(0);
 
   const setSlashHandler = useCallback((fn: (() => void) | null) => {
     setSlashHandlerState(() => fn);
@@ -165,6 +170,42 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     void refreshSession();
   }, [refreshSession]);
+
+  // Load SMS Inbox unread badge and refresh on incoming/read SSE messages
+  const refreshUnreadInbox = useCallback(async () => {
+    if (!session) {
+      setUnreadInboxCount(0);
+      return;
+    }
+    try {
+      const res = await inboxApi.listThreads();
+      setUnreadInboxCount(res.total_unread);
+    } catch {
+      // Ignore if unauthenticated or inbox unavailable
+    }
+  }, [session]);
+
+  useEffect(() => {
+    void refreshUnreadInbox();
+  }, [refreshUnreadInbox, pathname]);
+
+  useEffect(() => {
+    if (!session) return undefined;
+    let es: EventSource | null = null;
+    try {
+      es = new EventSource(getEventsStreamUrl(), { withCredentials: true });
+      const onMsg = () => {
+        void refreshUnreadInbox();
+      };
+      es.addEventListener('comms.message_created', onMsg);
+      return () => {
+        es?.removeEventListener('comms.message_created', onMsg);
+        es?.close();
+      };
+    } catch {
+      return undefined;
+    }
+  }, [session, refreshUnreadInbox]);
 
   // Listen for live shop logo / branding updates from Settings
   useEffect(() => {
@@ -331,7 +372,9 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
         ? 'Shop Hours & Staff Roster'
         : pathname.startsWith('/counter/campaigns')
           ? 'Specials, Retention & Campaigns'
-          : pathname.startsWith('/counter/data-hub')
+          : pathname.startsWith('/counter/inbox')
+            ? 'SMS Inbox'
+            : pathname.startsWith('/counter/data-hub')
             ? 'Automotive Data Hub'
             : pathname.startsWith('/counter/schedule')
             ? 'Appointments & Messages'
@@ -339,7 +382,9 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
           ? 'Follow-Up Calls'
           : pathname.startsWith('/counter/customers')
             ? 'Customers & Cars'
-            : pathname.startsWith('/counter/parts')
+            : pathname.startsWith('/counter/inventory')
+              ? 'Inventory & Tires'
+              : pathname.startsWith('/counter/parts')
               ? 'Parts & Orders'
               : pathname.startsWith('/counter/reports')
                 ? 'Money & Reports'
@@ -356,6 +401,7 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
     active: boolean;
     Icon: LucideIcon;
     testId?: string;
+    badgeCount?: number;
   }> = [
     {
       href: '/counter',
@@ -394,11 +440,28 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
       Icon: Package,
     },
     {
+      href: '/counter/inventory',
+      label: 'Inventory & Tires',
+      shortcut: null,
+      active: pathname.startsWith('/counter/inventory'),
+      Icon: Boxes,
+      testId: 'nav-inventory',
+    },
+    {
       href: '/counter/followups',
       label: 'Follow-Up Calls',
       shortcut: null,
       active: pathname.startsWith('/counter/followups'),
       Icon: BellRing,
+    },
+    {
+      href: '/counter/inbox',
+      label: 'SMS Inbox',
+      shortcut: null,
+      active: pathname.startsWith('/counter/inbox'),
+      Icon: MessageSquare,
+      testId: 'nav-inbox',
+      badgeCount: unreadInboxCount,
     },
     {
       href: '/counter/data-hub',
@@ -526,7 +589,7 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
                 Daily Desk
               </div>
             )}
-            {dailyDeskLinks.map(({ href, label, shortcut, active, Icon, testId }) => (
+            {dailyDeskLinks.map(({ href, label, shortcut, active, Icon, testId, badgeCount }) => (
               <Link
                 key={href}
                 href={href}
@@ -545,16 +608,30 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
                   <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
                   {!isCollapsed && <span className="truncate">{label}</span>}
                 </span>
-                {!isCollapsed && uiMode === 'pro' && shortcut && (
-                  <span
-                    className={[
-                      'mono-code text-[10px] px-1 rounded shrink-0',
-                      active
-                        ? 'bg-black/20 text-white'
-                        : 'bg-[var(--bg-surface-alt)] text-[var(--text-muted)]',
-                    ].join(' ')}
-                  >
-                    {shortcut}
+                {!isCollapsed && (
+                  <span className="flex items-center gap-1 shrink-0">
+                    {badgeCount && badgeCount > 0 ? (
+                      <Badge
+                        variant={active ? 'neutral' : 'urgent'}
+                        size="sm"
+                        mono
+                        data-testid="nav-inbox-unread-badge"
+                      >
+                        {badgeCount}
+                      </Badge>
+                    ) : null}
+                    {uiMode === 'pro' && shortcut && (
+                      <span
+                        className={[
+                          'mono-code text-[10px] px-1 rounded shrink-0',
+                          active
+                            ? 'bg-black/20 text-white'
+                            : 'bg-[var(--bg-surface-alt)] text-[var(--text-muted)]',
+                        ].join(' ')}
+                      >
+                        {shortcut}
+                      </span>
+                    )}
                   </span>
                 )}
               </Link>

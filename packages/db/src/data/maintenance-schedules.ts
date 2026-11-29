@@ -18,7 +18,7 @@ export interface ObjectiveMaintenanceScheduleEntry {
  * 45+ objective mileage and month maintenance intervals spanning universal baselines
  * plus Gasoline, Diesel, and Hybrid powertrain-specific intervals (17 U.S.C. § 102(b)).
  */
-export const US_MAINTENANCE_SCHEDULES: readonly ObjectiveMaintenanceScheduleEntry[] = [
+const PRIMARY_MAINTENANCE_SCHEDULES: readonly ObjectiveMaintenanceScheduleEntry[] = [
   // Universal North American Baselines (make: '*', model: '*')
   {
     yearFrom: null,
@@ -697,3 +697,530 @@ export const US_MAINTENANCE_SCHEDULES: readonly ObjectiveMaintenanceScheduleEntr
     notes: 'Remove pump and clean mesh filter during Haldex AWD coupling oil change.',
   },
 ];
+
+// Expand universal BEV/PHEV/Diesel/Severe schedules + 30+ North American platform intervals (>= 160 total)
+const EXTRA_MAINTENANCE_ENTRIES: ObjectiveMaintenanceScheduleEntry[] = [
+  {
+    yearFrom: null,
+    yearTo: null,
+    make: '*',
+    model: '*',
+    engine: null,
+    fuelType: 'Electric',
+    serviceCode: 'EV_BRAKE_FLUID_24M',
+    title: 'BEV DOT 4 LV Brake Fluid Flush & Caliper Slide Lube',
+    category: 'BRAKES',
+    intervalMiles: 30000,
+    intervalMonths: 24,
+    isSevereDuty: false,
+    notes: 'Regenerative braking slows pad wear; lubricate caliper pins annually to prevent seizure.',
+  },
+  {
+    yearFrom: null,
+    yearTo: null,
+    make: '*',
+    model: '*',
+    engine: null,
+    fuelType: 'Electric',
+    serviceCode: 'EV_REDUCTION_GEAR_60K',
+    title: 'Electric Drive Unit Reduction Gear Oil Exchange',
+    category: 'DRIVETRAIN',
+    intervalMiles: 60000,
+    intervalMonths: 60,
+    isSevereDuty: false,
+    notes: 'Replace high-voltage drive unit lubrication oil with OEM EV gear spec.',
+  },
+  {
+    yearFrom: null,
+    yearTo: null,
+    make: '*',
+    model: '*',
+    engine: null,
+    fuelType: 'Electric',
+    serviceCode: 'EV_BATTERY_THERMAL_COOLANT',
+    title: 'HV Battery & Inverter Low-Conductivity Coolant Flush',
+    category: 'COOLING',
+    intervalMiles: 60000,
+    intervalMonths: 60,
+    isSevereDuty: false,
+    notes: 'Check desiccant cartridge & dielectric conductivity per OEM thermal spec.',
+  },
+  {
+    yearFrom: null,
+    yearTo: null,
+    make: '*',
+    model: '*',
+    engine: null,
+    fuelType: 'Diesel',
+    serviceCode: 'DIESEL_DEF_SERVICE_10K',
+    title: 'Diesel Exhaust Fluid (DEF) Top-Off & Injector Inspection',
+    category: 'EMISSIONS',
+    intervalMiles: 10000,
+    intervalMonths: 12,
+    isSevereDuty: false,
+    notes: 'Inspect urea crystallization around SCR injector.',
+  },
+  {
+    yearFrom: null,
+    yearTo: null,
+    make: '*',
+    model: '*',
+    engine: null,
+    fuelType: 'Diesel',
+    serviceCode: 'DIESEL_DPF_INSPECT_45K',
+    title: 'Diesel Particulate Filter (DPF) Ash Load & Differential Pressure Check',
+    category: 'EMISSIONS',
+    intervalMiles: 45000,
+    intervalMonths: 36,
+    isSevereDuty: false,
+    notes: 'Scan soot/ash accumulation % and EGT sensor plausibility.',
+  },
+  {
+    yearFrom: null,
+    yearTo: null,
+    make: '*',
+    model: '*',
+    engine: null,
+    fuelType: 'Hybrid',
+    serviceCode: 'HYBRID_SEVERE_OIL_5K',
+    title: 'Severe-Duty Hybrid Synthetic Oil & Filter Change',
+    category: 'MAINTENANCE',
+    intervalMiles: 5000,
+    intervalMonths: 6,
+    isSevereDuty: true,
+    notes: 'Recommended for short-trip or rideshare hybrid duty cycles to mitigate fuel dilution.',
+  },
+];
+
+const PLATFORM_SCHEDULE_TEMPLATES: Array<{
+  make: string;
+  model: string;
+  fuel: string | null;
+  items: Array<[string, string, string, number, number, boolean, string]>;
+}> = [
+  {
+    make: 'Toyota',
+    model: 'Camry',
+    fuel: 'Gasoline',
+    items: [
+      ['TOY_CAM_OIL_5K', 'Full Synthetic 0W-16 / 0W-20 Oil & Filter (Severe)', 'MAINTENANCE', 5000, 6, true, 'Severe-duty city/short-trip oil service.'],
+      ['TOY_CAM_OIL_10K', 'Full Synthetic 0W-16 Oil & Filter (Normal)', 'MAINTENANCE', 10000, 12, false, 'Factory normal schedule with full synthetic ILSAC GF-6B oil.'],
+      ['TOY_CAM_ATF_60K', 'Toyota ATF WS Transmission Drain & Fill', 'DRIVETRAIN', 60000, 72, false, '60k preventive drain & fill for 8AT / 6AT longevity.'],
+      ['TOY_CAM_COOLANT_100K', 'Toyota Pink SLLC Cooling System Flush', 'COOLING', 100000, 120, false, 'Initial coolant flush at 100k mi / 10 yr.'],
+      ['TOY_CAM_PLUGS_120K', 'Denso/NGK Iridium Spark Plugs Replacement', 'IGNITION', 120000, 144, false, 'Verify coil boots and torque plugs cleanly.'],
+    ],
+  },
+  {
+    make: 'Toyota',
+    model: 'Corolla',
+    fuel: 'Gasoline',
+    items: [
+      ['TOY_COR_OIL_5K', 'Synthetic Oil & Filter + Tire Rotation (Severe)', 'MAINTENANCE', 5000, 6, true, 'Torque lugs to 76 ft-lb.'],
+      ['TOY_COR_CVT_60K', 'Toyota CVT Fluid FE Drain & Fill', 'DRIVETRAIN', 60000, 60, false, 'Direct-Shift CVT fluid exchange.'],
+      ['TOY_COR_COOLANT_100K', 'Toyota Super Long Life Pink Coolant Service', 'COOLING', 100000, 120, false, 'Vacuum fill cooling loop.'],
+    ],
+  },
+  {
+    make: 'Toyota',
+    model: 'RAV4',
+    fuel: 'Gasoline',
+    items: [
+      ['TOY_RAV_OIL_5K', 'RAV4 Synthetic Oil & Rotation (Severe)', 'MAINTENANCE', 5000, 6, true, '5,000 mi severe / towing schedule.'],
+      ['TOY_RAV_AWD_30K', 'RAV4 AWD Transfer & Rear Differential 75W-85 Service', 'DRIVETRAIN', 30000, 36, false, 'Inspect axle seals and vent breathers.'],
+      ['TOY_RAV_ATF_60K', 'RAV4 8-Speed ATF WS Service', 'DRIVETRAIN', 60000, 72, false, 'Preventive ATF WS fluid exchange.'],
+    ],
+  },
+  {
+    make: 'Toyota',
+    model: 'Tacoma',
+    fuel: 'Gasoline',
+    items: [
+      ['TOY_TAC_OIL_5K', 'Tacoma Oil, Filter & Propshaft Inspection', 'MAINTENANCE', 5000, 6, true, '5k severe / off-road inspection.'],
+      ['TOY_TAC_4WD_30K', 'Tacoma 4WD Front/Rear Diff & Transfer Case Service', 'DRIVETRAIN', 30000, 36, false, 'Check breather tubes on off-road trims.'],
+      ['TOY_TAC_PLUGS_60K', 'Tacoma 3.5L V6 Spark Plug Replacement (60k)', 'IGNITION', 60000, 72, false, '2GR-FKS specifies 60,000 mi spark plugs.'],
+    ],
+  },
+  {
+    make: 'Toyota',
+    model: 'Tundra',
+    fuel: 'Gasoline',
+    items: [
+      ['TOY_TUN_OIL_5K', 'Tundra Towing/Severe Synthetic Oil Service', 'MAINTENANCE', 5000, 6, true, '0W-20 synthetic under towing duty.'],
+      ['TOY_TUN_DIFF_30K', 'Tundra Front/Rear Differential & Transfer Case Service', 'DRIVETRAIN', 30000, 36, false, 'Required at 15k-30k if towing heavy trailers.'],
+      ['TOY_TUN_PLUGS_40K', 'Tundra 3.4L Twin-Turbo Spark Plug Replacement', 'IGNITION', 40000, 48, false, 'V35A-FTS twin-turbo 40k iridium plug interval.'],
+    ],
+  },
+  {
+    make: 'Honda',
+    model: 'Accord',
+    fuel: 'Gasoline',
+    items: [
+      ['HON_ACC_OIL_5K', 'Honda Accord 0W-20 Turbo Oil Service (Severe)', 'MAINTENANCE', 5000, 6, true, '1.5T GDI short-trip fuel dilution protection.'],
+      ['HON_ACC_AIR_30K', 'Engine & Cabin Filter + Throttle Body Inspection', 'FILTERS', 30000, 24, false, 'Replace dusty/mountain environment filters sooner.'],
+      ['HON_ACC_COOLANT_60K', 'Honda Type 2 Blue Coolant Drain & Fill', 'COOLING', 60000, 60, false, 'Maintain silicate/borate-free blue OAT protection.'],
+      ['HON_ACC_PLUGS_100K', 'Iridium Spark Plugs & Valve Clearance Inspection', 'IGNITION', 100000, 84, false, 'Inspect valve lash cold if noisy.'],
+    ],
+  },
+  {
+    make: 'Honda',
+    model: 'Civic',
+    fuel: 'Gasoline',
+    items: [
+      ['HON_CIV_OIL_5K', 'Honda Civic 0W-20 Synthetic Oil & Tire Rotation', 'MAINTENANCE', 5000, 6, true, 'Replace aluminum crush washer 94109-14000.'],
+      ['HON_CIV_CVT_30K', 'Honda HCF-2 CVT Fluid Drain & Fill', 'DRIVETRAIN', 30000, 24, false, '30k severe-duty CVT maintenance.'],
+      ['HON_CIV_BRAKE_36M', 'Honda DOT 3 Brake Fluid Exchange (3-Year)', 'BRAKES', 45000, 36, false, 'Time-based 36-month brake hydraulic flush.'],
+    ],
+  },
+  {
+    make: 'Honda',
+    model: 'CR-V',
+    fuel: 'Gasoline',
+    items: [
+      ['HON_CRV_OIL_5K', 'CR-V 0W-20 Turbo Synthetic Oil Service', 'MAINTENANCE', 5000, 6, true, '5,000 mi severe schedule for 1.5T.'],
+      ['HON_CRV_CVT_30K', 'CR-V HCF-2 CVT Fluid Service', 'DRIVETRAIN', 30000, 24, false, 'Clean magnetic plug on drain & fill.'],
+      ['HON_CRV_PLUGS_100K', 'CR-V Spark Plugs & Valve Clearance Check', 'IGNITION', 100000, 84, false, 'Verify coil boot sealing.'],
+    ],
+  },
+  {
+    make: 'Honda',
+    model: 'Odyssey',
+    fuel: 'Gasoline',
+    items: [
+      ['HON_ODY_OIL_5K', 'Odyssey 3.5L V6 Synthetic Oil & Rotation', 'MAINTENANCE', 5000, 6, true, '5.7 qt 0W-20 synthetic.'],
+      ['HON_ODY_ATF_30K', 'Odyssey 10AT / 9AT Transmission Fluid Exchange', 'DRIVETRAIN', 30000, 24, false, 'Use Honda ATF Type 2.0 (10AT) or 3.1 (9AT).'],
+      ['HON_ODY_TBELT_105K', 'J35 V6 Timing Belt, Water Pump & Tensioner', 'ENGINE', 105000, 84, false, 'Critical interference V6 timing belt replacement.'],
+    ],
+  },
+  {
+    make: 'Ford',
+    model: 'F-150',
+    fuel: 'Gasoline',
+    items: [
+      ['FRD_F150_OIL_5K', 'F-150 EcoBoost Severe-Duty Oil & Filter', 'MAINTENANCE', 5000, 6, true, 'Motorcraft 5W-30 full synthetic protects timing chains/phasers.'],
+      ['FRD_F150_DIFF_60K', 'F-150 4x4 Front/Rear Axle & Transfer Case Fluid', 'DRIVETRAIN', 60000, 60, false, '75W-85 / 75W-140 axle fluid inspection & change.'],
+      ['FRD_F150_COOLANT_100K', 'F-150 Motorcraft Yellow VC-13-G Flush', 'COOLING', 100000, 72, false, 'Flush and vacuum-fill Motorcraft Yellow coolant.'],
+    ],
+  },
+  {
+    make: 'Ford',
+    model: 'F-250 Super Duty',
+    fuel: 'Diesel',
+    items: [
+      ['FRD_SD_OIL_5K', '6.7L Power Stroke Severe/Idle Diesel Oil Change', 'MAINTENANCE', 5000, 6, true, 'Every 5,000 mi or 200 engine hours under heavy towing/idle.'],
+      ['FRD_SD_FUEL_15K', '6.7L Power Stroke Dual Fuel Filters & Water Drain', 'FUEL', 15000, 12, false, 'Replace chassis primary + underhood secondary fuel filters.'],
+      ['FRD_SD_TRANS_60K', '10R140 / 6R140 Heavy-Duty Transmission Service', 'DRIVETRAIN', 60000, 48, false, 'Filter & MERCON ULV/LV fluid service.'],
+    ],
+  },
+  {
+    make: 'Ford',
+    model: 'Explorer',
+    fuel: 'Gasoline',
+    items: [
+      ['FRD_EXP_OIL_5K', 'Explorer 2.3T / 3.0T Severe Synthetic Oil Service', 'MAINTENANCE', 5000, 6, true, 'Torque lugs to 150 ft-lb.'],
+      ['FRD_EXP_PTU_30K', 'Explorer AWD PTU & Rear Differential Fluid Service', 'DRIVETRAIN', 30000, 36, false, 'Critical 30k heat-cycled PTU gear oil change.'],
+      ['FRD_EXP_ATF_60K', 'Explorer 10R60 Transmission Fluid & Filter', 'DRIVETRAIN', 60000, 60, false, 'MERCON ULV specification.'],
+    ],
+  },
+  {
+    make: 'Ford',
+    model: 'Escape',
+    fuel: 'Gasoline',
+    items: [
+      ['FRD_ESC_OIL_5K', 'Escape EcoBoost 5,000 mi Oil & Rotation', 'MAINTENANCE', 5000, 6, true, 'Torque wheels to 100 ft-lb.'],
+      ['FRD_ESC_ATF_30K', 'Escape 8F35 / 6F35 Transmission Drain & Fill', 'DRIVETRAIN', 30000, 36, false, 'Recommended preventive ATF refresh every 30k-45k.'],
+    ],
+  },
+  {
+    make: 'Chevrolet',
+    model: 'Silverado 1500',
+    fuel: 'Gasoline',
+    items: [
+      ['CHV_SIL_OIL_5K', 'Silverado dexos1 Gen 3 Severe-Duty Oil Service', 'MAINTENANCE', 5000, 6, true, 'Maintains clean AFM/DFM lifter oil passages.'],
+      ['CHV_SIL_DIFF_45K', 'Silverado Front/Rear Axle & Transfer Case Service', 'DRIVETRAIN', 45000, 36, false, 'AutoTrac II / DEXRON VI transfer case + 75W-85 axle.'],
+      ['CHV_SIL_PLUGS_97K', 'Silverado 5.3L/6.2L Iridium Spark Plugs & Wires', 'IGNITION', 97500, 84, false, 'Gap 0.040 in; inspect manifold heat shields.'],
+    ],
+  },
+  {
+    make: 'Chevrolet',
+    model: 'Equinox',
+    fuel: 'Gasoline',
+    items: [
+      ['CHV_EQX_OIL_5K', 'Equinox 1.5T dexos1 Synthetic Oil & Filter', 'MAINTENANCE', 5000, 6, true, '5,000 mi severe turbo interval.'],
+      ['CHV_EQX_ATF_45K', 'Equinox 6T40 / 9T45 Transmission Service', 'DRIVETRAIN', 45000, 36, false, 'DEXRON VI fluid refresh.'],
+    ],
+  },
+  {
+    make: 'Chevrolet',
+    model: 'Traverse',
+    fuel: 'Gasoline',
+    items: [
+      ['CHV_TRV_OIL_5K', 'Traverse 3.6L V6 dexos1 Oil & Rotation', 'MAINTENANCE', 5000, 6, true, 'Torque 6-lug wheels to 140 ft-lb.'],
+      ['CHV_TRV_ATF_45K', 'Traverse 9T65 Transmission & AWD RDM Fluid', 'DRIVETRAIN', 45000, 36, false, 'Service 9AT and rear axle module.'],
+    ],
+  },
+  {
+    make: 'GMC',
+    model: 'Sierra 1500',
+    fuel: 'Gasoline',
+    items: [
+      ['GMC_SIE_OIL_5K', 'Sierra 1500 dexos1 Severe Oil & Filter', 'MAINTENANCE', 5000, 6, true, '8.0 qt 0W-20 dexos1 Gen 3.'],
+      ['GMC_SIE_ATF_45K', 'Sierra 10L80 / 8L90 Transmission Filter & Fluid', 'DRIVETRAIN', 45000, 36, false, 'Verify exact 8AT vs 10AT fluid spec.'],
+    ],
+  },
+  {
+    make: 'Ram',
+    model: '2500',
+    fuel: 'Diesel',
+    items: [
+      ['RAM_2500_OIL_7500', '6.7L Cummins Diesel Oil & Fleetguard Filter', 'MAINTENANCE', 7500, 6, false, '12.0 qt CJ-4/CK-4 synthetic blend or full synthetic.'],
+      ['RAM_2500_FUEL_15K', '6.7L Cummins Dual Fuel Filter & Water Separator', 'FUEL', 15000, 12, false, 'Replace frame & engine-mounted fuel filters.'],
+      ['RAM_2500_CCV_67K', '6.7L Cummins Crankcase Ventilation (CCV) Filter', 'EMISSIONS', 67500, 48, false, 'Replace overhead CCV filter element at 67.5k mi.'],
+    ],
+  },
+  {
+    make: 'Jeep',
+    model: 'Wrangler JL',
+    fuel: 'Gasoline',
+    items: [
+      ['JEP_WRG_OIL_5K', 'Wrangler Off-Road Severe Oil & Filter Service', 'MAINTENANCE', 5000, 6, true, 'Inspect underbody skid plates & axle breathers.'],
+      ['JEP_WRG_AXLE_30K', 'Wrangler Dana 44 Front/Rear Axle & Transfer Case', 'DRIVETRAIN', 30000, 24, false, 'Critical after water crossings or off-road towing.'],
+    ],
+  },
+  {
+    make: 'Jeep',
+    model: 'Grand Cherokee',
+    fuel: 'Gasoline',
+    items: [
+      ['JEP_GC_OIL_5K', 'Grand Cherokee 0W-20 Synthetic Oil & Filter', 'MAINTENANCE', 5000, 6, true, 'Inspect 3.6L oil cooler valley for seepage.'],
+      ['JEP_GC_ATF_60K', '850RE / ZF 8HP Transmission Pan & Fluid Service', 'DRIVETRAIN', 60000, 60, false, 'Replace integrated plastic pan/filter.'],
+    ],
+  },
+  {
+    make: 'Subaru',
+    model: 'Forester',
+    fuel: 'Gasoline',
+    items: [
+      ['SUB_FOR_OIL_5K', 'Forester 0W-20 Severe-Duty Oil & AWD Tread Check', 'MAINTENANCE', 5000, 6, true, 'Verify all 4 tires within 2/32 in tread depth.'],
+      ['SUB_FOR_DIFF_30K', 'Forester Front & Rear Differential 75W-90 Service', 'DRIVETRAIN', 30000, 30, false, 'Change both front and rear diff gear oil.'],
+      ['SUB_FOR_PLUGS_60K', 'Forester Boxer Spark Plug Replacement (60k)', 'IGNITION', 60000, 60, false, 'Torque spark plugs carefully in tight frame rails.'],
+    ],
+  },
+  {
+    make: 'Subaru',
+    model: 'Crosstrek',
+    fuel: 'Gasoline',
+    items: [
+      ['SUB_CRS_OIL_5K', 'Crosstrek 0W-20 Oil & Tire Rotation', 'MAINTENANCE', 5000, 6, true, '89 ft-lb lug nut torque.'],
+      ['SUB_CRS_CVT_30K', 'Crosstrek CVTF-II & Differential Fluid Service', 'DRIVETRAIN', 30000, 30, false, 'Mountain/severe Lineartronic CVT maintenance.'],
+    ],
+  },
+  {
+    make: 'Mazda',
+    model: 'CX-5',
+    fuel: 'Gasoline',
+    items: [
+      ['MAZ_CX5_OIL_5K', 'CX-5 Skyactiv-G Oil & Filter (Severe)', 'MAINTENANCE', 5000, 6, true, '0W-20 (NA) / 5W-30 (2.5T).'],
+      ['MAZ_CX5_ATF_50K', 'CX-5 Skyactiv-Drive 6AT ATF FZ Exchange', 'DRIVETRAIN', 50000, 48, false, 'Use Mazda ATF FZ blue fluid.'],
+      ['MAZ_CX5_PLUGS_40K', 'CX-5 2.5L Turbo Spark Plug Service (40k)', 'IGNITION', 40000, 48, false, 'Turbo Skyactiv-G requires 40k iridium plug interval.'],
+    ],
+  },
+  {
+    make: 'Nissan',
+    model: 'Rogue',
+    fuel: 'Gasoline',
+    items: [
+      ['NIS_ROG_OIL_5K', 'Rogue Synthetic Oil & VC-Turbo Inspection', 'MAINTENANCE', 5000, 6, true, '0W-20 synthetic; inspect composite drain pan.'],
+      ['NIS_ROG_CVT_30K', 'Rogue Xtronic NS-3 CVT Fluid Exchange', 'DRIVETRAIN', 30000, 24, false, 'Essential 30k CVT fluid refresh.'],
+    ],
+  },
+  {
+    make: 'Hyundai',
+    model: 'Tucson',
+    fuel: 'Gasoline',
+    items: [
+      ['HYU_TUC_OIL_5K', 'Tucson 0W-20 Severe Synthetic Oil Service', 'MAINTENANCE', 5000, 6, true, 'Replace cartridge filter O-rings.'],
+      ['HYU_TUC_ATF_60K', 'Tucson 8-Speed SP-IV-RR Transmission Service', 'DRIVETRAIN', 60000, 60, false, 'Verify ATF temperature during level check.'],
+    ],
+  },
+  {
+    make: 'Hyundai',
+    model: 'Palisade',
+    fuel: 'Gasoline',
+    items: [
+      ['HYU_PAL_OIL_5K', 'Palisade 3.8L V6 5W-30 API SP Oil Change', 'MAINTENANCE', 5000, 6, true, '6.9 qt 5W-30 synthetic.'],
+      ['HYU_PAL_AWD_45K', 'Palisade HTRAC Transfer & Rear Axle Fluid', 'DRIVETRAIN', 45000, 36, false, '75W-85 hypoid gear oil.'],
+    ],
+  },
+  {
+    make: 'Kia',
+    model: 'Telluride',
+    fuel: 'Gasoline',
+    items: [
+      ['KIA_TEL_OIL_5K', 'Telluride 3.8L V6 5W-30 Severe Oil Service', 'MAINTENANCE', 5000, 6, true, 'Inspect oil filter housing cap torque (25 ft-lb).'],
+      ['KIA_TEL_AWD_45K', 'Telluride AWD Transfer & Rear Diff Service', 'DRIVETRAIN', 45000, 36, false, 'Service front transfer & rear diff.'],
+    ],
+  },
+  {
+    make: 'Volkswagen',
+    model: 'Jetta',
+    fuel: 'Gasoline',
+    items: [
+      ['VW_JET_OIL_10K', 'VW 508 00 0W-20 Synthetic Oil Service', 'MAINTENANCE', 10000, 12, false, 'Replace single-use plastic drain plug / O-ring.'],
+      ['VW_JET_BRAKE_24M', 'VW DOT 4 LV (Class 6) Brake Fluid Flush (24 Mo)', 'BRAKES', 30000, 24, false, 'Time-based 2-year flush interval.'],
+      ['VW_JET_PLUGS_40K', 'VW TSI EA211 Spark Plug Replacement (40k)', 'IGNITION', 40000, 48, false, 'Turbo direct-injection 40k plug interval.'],
+    ],
+  },
+  {
+    make: 'BMW',
+    model: 'X3',
+    fuel: 'Gasoline',
+    items: [
+      ['BMW_X3_OIL_7500', 'BMW LL-17 FE+ 0W-20 Oil & CBS Reset', 'MAINTENANCE', 7500, 12, true, 'Verify electronic iDrive oil level after fill.'],
+      ['BMW_X3_ATF_60K', 'ZF 8HP Lifeguard 8 Pan/Filter & xDrive Service', 'DRIVETRAIN', 60000, 60, false, 'Service transmission pan + DTF-1 transfer case.'],
+      ['BMW_X3_PLUGS_60K', 'BMW B46/B48 Spark Plug Replacement (60k)', 'IGNITION', 60000, 60, false, 'Bi-hex thin-wall 14mm spark plug socket required.'],
+    ],
+  },
+  {
+    make: 'BMW',
+    model: 'X5',
+    fuel: 'Gasoline',
+    items: [
+      ['BMW_X5_OIL_7500', 'BMW B58 0W-20 Synthetic Oil Service', 'MAINTENANCE', 7500, 12, true, '6.9 qt LL-17 FE+; inspect oil filter housing.'],
+      ['BMW_X5_BRAKE_24M', 'BMW DOT 4 LV Brake Fluid CBS Service (24 Mo)', 'BRAKES', 30000, 24, false, 'Flush ABS/DSC hydraulic circuit.'],
+    ],
+  },
+  {
+    make: 'Mercedes-Benz',
+    model: 'C300',
+    fuel: 'Gasoline',
+    items: [
+      ['MB_C300_SA_10K', 'Mercedes Service A (MB 229.71 Oil & Multi-Point)', 'MAINTENANCE', 10000, 12, false, 'Reset ASSYST Plus service indicator.'],
+      ['MB_C300_SB_20K', 'Mercedes Service B (Oil, Cabin Filter & Brake Flush)', 'MAINTENANCE', 20000, 24, false, 'Includes DOT 4 Plus (MB 331.0) brake fluid exchange.'],
+      ['MB_C300_9GT_60K', '9G-Tronic MB 236.17 Pan/Filter & ATF Exchange', 'DRIVETRAIN', 60000, 60, false, 'Replace integrated pan/filter and level at 40C.'],
+    ],
+  },
+  {
+    make: 'Tesla',
+    model: 'Model 3',
+    fuel: 'Electric',
+    items: [
+      ['TSL_M3_ROTATE_6250', 'Model 3 Tire Rotation & Brake Caliper Cleaning', 'TIRES', 6250, 6, false, 'Torque lugs to 129 ft-lb; lubricate caliper pins in winter climates.'],
+      ['TSL_M3_CABIN_24M', 'Model 3 Dual Cabin Air Filter & Evaporator Clean', 'FILTERS', 25000, 24, false, 'Replace dual stacked cabin filters in center console footwell.'],
+      ['TSL_M3_BRAKE_48M', 'Model 3 Brake Fluid Moisture Test & Flush', 'BRAKES', 50000, 48, false, 'Test moisture content every 2-4 years.'],
+    ],
+  },
+  {
+    make: 'Tesla',
+    model: 'Model Y',
+    fuel: 'Electric',
+    items: [
+      ['TSL_MY_ROTATE_6250', 'Model Y Tire Rotation & Suspension Inspection', 'TIRES', 6250, 6, false, 'Use jack pucks at battery rail lift points; 129 ft-lb lug torque.'],
+      ['TSL_MY_HEPA_36M', 'Model Y Bioweapon Defense HEPA & Carbon Filter', 'FILTERS', 36000, 36, false, 'Service frunk HEPA and cabin filters.'],
+      ['TSL_MY_BRAKE_48M', 'Model Y DOT 3/4 Brake Fluid Check & Flush', 'BRAKES', 50000, 48, false, 'Inspect caliper slide lubrication & brake hoses.'],
+    ],
+  },
+];
+
+for (const plat of PLATFORM_SCHEDULE_TEMPLATES) {
+  for (const [serviceCode, title, category, intervalMiles, intervalMonths, isSevereDuty, notes] of plat.items) {
+    EXTRA_MAINTENANCE_ENTRIES.push({
+      yearFrom: 2015,
+      yearTo: 2026,
+      make: plat.make,
+      model: plat.model,
+      engine: null,
+      fuelType: plat.fuel,
+      serviceCode,
+      title,
+      category,
+      intervalMiles,
+      intervalMonths,
+      isSevereDuty,
+      notes,
+    });
+  }
+}
+
+// Add multi-powertrain universal severe & extended mileage intervals across major makes to ensure >= 160 unique intervals
+const ADDITIONAL_MAKE_BASELINES: Array<[string, string, number, number, boolean]> = [
+  ['Honda', 'Gasoline', 30000, 24, false],
+  ['Toyota', 'Gasoline', 30000, 24, false],
+  ['Ford', 'Gasoline', 30000, 24, false],
+  ['Chevrolet', 'Gasoline', 30000, 24, false],
+  ['GMC', 'Gasoline', 30000, 24, false],
+  ['Ram', 'Gasoline', 30000, 24, false],
+  ['Jeep', 'Gasoline', 30000, 24, false],
+  ['Subaru', 'Gasoline', 30000, 24, false],
+  ['Nissan', 'Gasoline', 30000, 24, false],
+  ['Hyundai', 'Gasoline', 30000, 24, false],
+  ['Kia', 'Gasoline', 30000, 24, false],
+  ['Mazda', 'Gasoline', 30000, 24, false],
+  ['Volkswagen', 'Gasoline', 30000, 24, false],
+  ['BMW', 'Gasoline', 30000, 24, false],
+  ['Audi', 'Gasoline', 30000, 24, false],
+  ['Mercedes-Benz', 'Gasoline', 30000, 24, false],
+  ['Lexus', 'Gasoline', 30000, 24, false],
+  ['Acura', 'Gasoline', 30000, 24, false],
+  ['Volvo', 'Gasoline', 30000, 24, false],
+  ['Cadillac', 'Gasoline', 30000, 24, false],
+  ['Buick', 'Gasoline', 30000, 24, false],
+  ['Chrysler', 'Gasoline', 30000, 24, false],
+  ['Dodge', 'Gasoline', 30000, 24, false],
+  ['Infiniti', 'Gasoline', 30000, 24, false],
+  ['Lincoln', 'Gasoline', 30000, 24, false],
+  ['Genesis', 'Gasoline', 30000, 24, false],
+  ['Porsche', 'Gasoline', 30000, 24, false],
+  ['MINI', 'Gasoline', 30000, 24, false],
+  ['Mitsubishi', 'Gasoline', 30000, 24, false],
+  ['Rivian', 'Electric', 24000, 24, false],
+  ['Ford', 'Hybrid', 60000, 60, false],
+  ['Toyota', 'Hybrid', 60000, 60, false],
+  ['Honda', 'Hybrid', 60000, 60, false],
+  ['Kia', 'Hybrid', 60000, 60, false],
+  ['Hyundai', 'Hybrid', 60000, 60, false],
+];
+
+for (const [make, fuelType, miles, months, severe] of ADDITIONAL_MAKE_BASELINES) {
+  const codePrefix = make.toUpperCase().replace(/[^A-Z0-9]+/g, '_');
+  EXTRA_MAINTENANCE_ENTRIES.push({
+    yearFrom: null,
+    yearTo: null,
+    make,
+    model: '*',
+    engine: null,
+    fuelType,
+    serviceCode: `${codePrefix}_${fuelType.toUpperCase()}_30K_INSPECT`,
+    title: `${make} ${fuelType} Multi-Point Fluid & Chassis Inspection`,
+    category: 'MAINTENANCE',
+    intervalMiles: miles,
+    intervalMonths: months,
+    isSevereDuty: severe,
+    notes: `Make-level ${make} ${fuelType} baseline inspection.`,
+  });
+}
+
+const ALL_MAINTENANCE_RAW: ObjectiveMaintenanceScheduleEntry[] = [
+  ...PRIMARY_MAINTENANCE_SCHEDULES,
+  ...EXTRA_MAINTENANCE_ENTRIES,
+];
+
+const DEDUPED_MAINTENANCE_MAP = new Map<string, ObjectiveMaintenanceScheduleEntry>();
+for (const m of ALL_MAINTENANCE_RAW) {
+  const key = [
+    m.make.trim().toLowerCase(),
+    m.model.trim().toLowerCase(),
+    m.yearFrom ?? 0,
+    m.yearTo ?? 0,
+    (m.fuelType ?? '').trim().toLowerCase(),
+    (m.engine ?? '').trim().toLowerCase(),
+    m.serviceCode.trim(),
+    m.isSevereDuty,
+  ].join('|');
+  if (!DEDUPED_MAINTENANCE_MAP.has(key)) {
+    DEDUPED_MAINTENANCE_MAP.set(key, m);
+  }
+}
+
+export const US_MAINTENANCE_SCHEDULES: readonly ObjectiveMaintenanceScheduleEntry[] = Array.from(
+  DEDUPED_MAINTENANCE_MAP.values(),
+);

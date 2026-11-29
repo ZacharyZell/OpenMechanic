@@ -3,12 +3,15 @@ import { describe, expect, it } from 'vitest';
 import {
   ApplyRoPromoBodySchema,
   AuthorizedTeardownMetaSchema,
+  CommitCycleCountBodySchema,
   CreateCampaignBodySchema,
   CreateJobIntelPlaybookBodySchema,
   CreateMarketplaceOrderBodySchema,
   CreatePromoCouponBodySchema,
   CreateSupplierPartReviewBodySchema,
+  CreateTerminalPaymentIntentBodySchema,
   CreateTimeOffBodySchema,
+  CreateTireDotRegistrationBodySchema,
   CreateWholesalerPunchoutBodySchema,
   EmployeeDayScheduleInputSchema,
   ExternalDeepLinkLauncher,
@@ -20,13 +23,16 @@ import {
   PublicShopSpecialDTOSchema,
   PublicUnsubscribeStatusDTOSchema,
   PublicVirtualDiagnosisDTOSchema,
+  QboSyncBodySchema,
   SafeHttpUrlSchema,
+  SendInboxMessageBodySchema,
   ShopComplianceProfileSchema,
   ShopIntegrationProviderValues,
   SparseInspectionItemPatchSchema,
   TeardownMetaSchema,
   TenantSecretCryptoError,
   TriggerNhtsaSyncBodySchema,
+  UpsertNhtsaSyncScheduleBodySchema,
   UpsertScheduleExceptionBodySchema,
   buildApprovalCopyPayload,
   buildSmsShareUri,
@@ -46,8 +52,10 @@ import {
   isWithinTcpQuietHours,
   mergeSparseInspectionItem,
   nextLegalMarketingWindow,
+  normalizeDotTin,
   normalizeSmsComplianceKeyword,
   normalizeVin,
+  parseDotTin,
   parseEncryptionKeyringFromEnv,
   parseTimeToMinutes,
   renderCampaignTemplate,
@@ -973,7 +981,7 @@ describe('@openmechanic/contracts', () => {
 
   describe('V1.12 Automotive Data Hub, SSRF Guards & Maintenance Interval Evaluator', () => {
     it('preserves all 8 idempotency_keys scopes and all 10 shop_integrations providers', () => {
-      expect(IdempotencyScopeValues).toEqual([
+      for (const scope of [
         'PO_SUBMIT',
         'MARKETPLACE_ORDER',
         'PAYMENT',
@@ -982,8 +990,10 @@ describe('@openmechanic/contracts', () => {
         'CAMPAIGN_SEND',
         'PROMO_REDEEM',
         'WHOLESALER_CART_IMPORT',
-      ]);
-      expect(ShopIntegrationProviderValues).toEqual([
+      ] as const) {
+        expect(IdempotencyScopeValues).toContain(scope);
+      }
+      for (const provider of [
         'twilio',
         'stripe',
         'partstech',
@@ -994,7 +1004,9 @@ describe('@openmechanic/contracts', () => {
         'motor_daas',
         'autodata',
         'haynespro',
-      ]);
+      ] as const) {
+        expect(ShopIntegrationProviderValues).toContain(provider);
+      }
     });
 
     it('blocks unsafe callback_url schemes/SSRF hosts and restricts NHTSA sync URLs to static.nhtsa.gov/odi/ffdd/', () => {
@@ -1114,6 +1126,112 @@ describe('@openmechanic/contracts', () => {
       // Missing odometer -> safe OK fallback
       const noOdo = evaluateMaintenanceIntervals(null, intervals);
       expect(noOdo.every((i) => i.due_status === 'OK')).toBe(true);
+    });
+  });
+
+  describe('V1.13 R.O. Writer Parity: DOT TIN, Inventory, QBO, Terminal, Inbox & NHTSA Schedule', () => {
+    it('preserves all 10 idempotency_keys scopes and all 11 shop_integrations providers', () => {
+      expect(IdempotencyScopeValues).toEqual([
+        'PO_SUBMIT',
+        'MARKETPLACE_ORDER',
+        'PAYMENT',
+        'PORTAL_AUTH',
+        'BATCH_PAYMENT',
+        'CAMPAIGN_SEND',
+        'PROMO_REDEEM',
+        'WHOLESALER_CART_IMPORT',
+        'QBO_SYNC',
+        'TERMINAL_COLLECT',
+      ]);
+      expect(ShopIntegrationProviderValues).toEqual([
+        'twilio',
+        'stripe',
+        'partstech',
+        'worldpac',
+        'nexpart',
+        'carfax',
+        'smtp',
+        'motor_daas',
+        'autodata',
+        'haynespro',
+        'quickbooks',
+      ]);
+    });
+
+    it('validates 49 CFR § 574.5 DOT TINs (8-13 alphanum, WW 01-53, 6-year age advisory)', () => {
+      expect(normalizeDotTin('  dot b94w-h82x-2425 ')).toBe('B94WH82X2425');
+
+      const fresh = parseDotTin('DOT B94WH82X2425', new Date('2026-11-28T00:00:00Z'));
+      expect(fresh).toMatchObject({
+        normalizedTin: 'B94WH82X2425',
+        plantCode: 'B94WH82X',
+        dateCodeWwYy: '2425',
+        manufacturedWeek: 24,
+        manufacturedYear: 2025,
+        isAgedWarning: false,
+      });
+
+      const aged = parseDotTin('AP8J1119', new Date('2026-11-28T00:00:00Z'));
+      expect(aged).toMatchObject({
+        normalizedTin: 'AP8J1119',
+        plantCode: 'AP8J',
+        dateCodeWwYy: '1119',
+        manufacturedWeek: 11,
+        manufacturedYear: 2019,
+        isAgedWarning: true,
+      });
+
+      expect(parseDotTin('B94WH82X0024')).toBeNull(); // week 00 invalid
+      expect(parseDotTin('B94WH82X5424')).toBeNull(); // week 54 invalid
+      expect(parseDotTin('SHORT12')).toBeNull(); // too short (< 8)
+
+      const parsedBody = CreateTireDotRegistrationBodySchema.parse({
+        vehicle_id: SHOP_ID,
+        position: 'FL',
+        dot_tin: 'dot b94w h82x 2425',
+        tpms_relearn_mode: 'OBD_TOOL',
+      });
+      expect(parsedBody.dot_tin).toBe('B94WH82X2425');
+
+      expect(() =>
+        CreateTireDotRegistrationBodySchema.parse({
+          vehicle_id: SHOP_ID,
+          position: 'FL',
+          dot_tin: 'INVALID0025',
+        }),
+      ).toThrow();
+    });
+
+    it('validates inventory cycle count, QBO sync, Stripe Terminal, Inbox, and SSRF-gated NHTSA schedule schemas', () => {
+      expect(
+        CommitCycleCountBodySchema.parse({
+          counts: [{ inventory_item_id: SHOP_ID, counted_qty: 6 }],
+        }).counts,
+      ).toHaveLength(1);
+
+      expect(QboSyncBodySchema.parse({ mode: 'SANDBOX' }).limit).toBe(25);
+      expect(
+        CreateTerminalPaymentIntentBodySchema.parse({ amount_cents: 12500, mode: 'SANDBOX' }).tip_cents,
+      ).toBe(0);
+      expect(
+        SendInboxMessageBodySchema.parse({ body: 'Your brakes are ready for pickup.' }).channel,
+      ).toBe('SMS');
+
+      expect(
+        UpsertNhtsaSyncScheduleBodySchema.parse({
+          feed_url: 'https://static.nhtsa.gov/odi/ffdd/tsbs/TSBS_RECEIVED_2020-2024.txt',
+          interval_minutes: 1440,
+          is_enabled: true,
+        }).interval_minutes,
+      ).toBe(1440);
+
+      expect(() =>
+        UpsertNhtsaSyncScheduleBodySchema.parse({
+          feed_url: 'https://169.254.169.254/odi/ffdd/x.txt',
+          interval_minutes: 1440,
+          is_enabled: true,
+        }),
+      ).toThrow();
     });
   });
 });

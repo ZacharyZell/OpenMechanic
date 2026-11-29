@@ -22,6 +22,8 @@ import {
   toSafeNumber,
   type DbLineItemRow,
 } from '../financial-service.js';
+import { reconcileRoPartStock, type RoStockReservationDelta } from '../inventory-service.js';
+import { qtyToMicro } from '@openmechanic/finance';
 import { loadDecryptedIntegrationCredentials } from './integrations.js';
 import { buildShopLogoUrl } from './settings.js';
 
@@ -323,8 +325,11 @@ export function registerPortalRoutes(app: FastifyInstance, ctx: AppContext): voi
       const declineSet = new Set(body.declined_job_ids ?? []);
 
       const declinedIds = new Set<string>();
+      const stockTransitionDeltas: RoStockReservationDelta[] = [];
       for (const job of jobsRes.rows) {
         const jobId = job.id as string;
+        const wasActive =
+          job.approval_status !== 'DECLINED' && job.approval_status !== 'DEFERRED';
         let nextApproval: 'AUTHORIZED' | 'DECLINED';
         if (declineSet.has(jobId)) {
           nextApproval = 'DECLINED';
@@ -335,6 +340,7 @@ export function registerPortalRoutes(app: FastifyInstance, ctx: AppContext): voi
         } else {
           nextApproval = 'AUTHORIZED';
         }
+        const nextActive = nextApproval !== 'DECLINED';
 
         await client.query(
           `UPDATE jobs
@@ -351,6 +357,41 @@ export function registerPortalRoutes(app: FastifyInstance, ctx: AppContext): voi
             [jobId],
           );
         }
+
+        if (wasActive !== nextActive) {
+          const trackedRes = await client.query<{
+            id: string;
+            inventory_item_id: string;
+            qty: string;
+          }>(
+            `SELECT id, inventory_item_id, qty
+             FROM line_items
+             WHERE job_id = $1 AND line_type = 'PART' AND inventory_item_id IS NOT NULL`,
+            [jobId],
+          );
+          for (const li of trackedRes.rows) {
+            const qMicro = qtyToMicro(li.qty);
+            if (qMicro <= 0n) continue;
+            stockTransitionDeltas.push({
+              inventoryItemId: li.inventory_item_id,
+              reserveDeltaMicro: nextActive ? qMicro : -qMicro,
+              roId: ro.id as string,
+              roLineItemId: li.id,
+              reason: nextActive
+                ? 'Customer portal approved previously declined job'
+                : 'Customer declined job via portal',
+            });
+          }
+        }
+      }
+
+      if (stockTransitionDeltas.length > 0) {
+        await reconcileRoPartStock({
+          client,
+          shopId: resolved.shop_id,
+          userId: null,
+          deltas: stockTransitionDeltas,
+        });
       }
 
       const linesRes = await client.query<DbLineItemRow>(

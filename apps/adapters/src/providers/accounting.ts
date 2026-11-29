@@ -1,6 +1,10 @@
+import { createHash } from 'node:crypto';
 import type {
   ChartOfAccountsMapping,
   CoaValidationReport,
+  QboSyncCredentials,
+  QboSyncResult,
+  QuickBooksSyncAdapter,
 } from '@openmechanic/contracts';
 import { z } from 'zod';
 
@@ -412,5 +416,371 @@ export async function dispatchAccountingJournal(input: {
     };
   } finally {
     clearTimeout(timer);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// QuickBooks Online (QBO) v3 Two-Way Entity Sync Adapter
+// ---------------------------------------------------------------------------
+
+function centsNumberFromRecord(raw: unknown): bigint {
+  if (typeof raw === 'bigint') return raw;
+  if (typeof raw === 'number' && Number.isFinite(raw)) return BigInt(Math.trunc(raw));
+  if (typeof raw === 'string' && /^-?\d+$/.test(raw.trim())) return BigInt(raw.trim());
+  return 0n;
+}
+
+function sha256Hex(value: unknown): string {
+  return createHash('sha256').update(JSON.stringify(value)).digest('hex');
+}
+
+export class QuickBooksAdapter implements QuickBooksSyncAdapter {
+  readonly id = 'quickbooks' as const;
+  private readonly fetchFn: typeof fetch;
+  private readonly timeoutMs: number;
+
+  constructor(options: { fetchFn?: typeof fetch; timeoutMs?: number } = {}) {
+    this.fetchFn = options.fetchFn ?? fetch;
+    this.timeoutMs = options.timeoutMs ?? 8000;
+  }
+
+  private assertCreds(creds: QboSyncCredentials): {
+    accessToken: string;
+    realmId: string;
+    baseUrl: string;
+  } {
+    if (!creds?.accessToken?.trim() || !creds?.realmId?.trim()) {
+      throw new AccountingAdapterError(
+        'PARTNER_CREDENTIALS_REQUIRED',
+        'QuickBooks Online accessToken and realmId are required',
+        428,
+      );
+    }
+    const host = creds.sandbox
+      ? 'https://sandbox-quickbooks.api.intuit.com'
+      : 'https://quickbooks.api.intuit.com';
+    return {
+      accessToken: creds.accessToken.trim(),
+      realmId: creds.realmId.trim(),
+      baseUrl: `${host}/v3/company/${encodeURIComponent(creds.realmId.trim())}`,
+    };
+  }
+
+  buildQboInvoicePayload(
+    invoice: Record<string, unknown>,
+    lines: readonly Record<string, unknown>[],
+    customer: Record<string, unknown>,
+  ): Record<string, unknown> {
+    const docNum = String(invoice.invoice_number ?? invoice.id ?? 'INV');
+    const txnDate = String(invoice.finalized_at ?? invoice.created_at ?? new Date().toISOString()).slice(0, 10);
+    const dueDate = String(invoice.ar_due_date ?? txnDate).slice(0, 10);
+    const taxCents = centsNumberFromRecord(invoice.tax_cents);
+    const discountCents = centsNumberFromRecord(invoice.discount_cents);
+    const customerName =
+      String(customer.company_name ?? '').trim() ||
+      `${String(customer.first_name ?? 'Customer')} ${String(customer.last_name ?? '')}`.trim();
+
+    const qboLines: Array<Record<string, unknown>> = lines.map((line, idx) => {
+      const lineSubCents = centsNumberFromRecord(line.line_subtotal_cents);
+      const amountDecimal = formatCentsToDecimal(lineSubCents < 0n ? -lineSubCents : lineSubCents);
+      if (String(line.line_type) === 'DISCOUNT') {
+        return {
+          Id: String(idx + 1),
+          DetailType: 'DiscountLineDetail',
+          Amount: Number(amountDecimal),
+          Description: String(line.description ?? 'Discount'),
+          DiscountLineDetail: {
+            PercentBased: false,
+          },
+        };
+      }
+      return {
+        Id: String(idx + 1),
+        DetailType: 'SalesItemLineDetail',
+        Amount: Number(amountDecimal),
+        Description: String(line.description ?? 'Service Line'),
+        SalesItemLineDetail: {
+          Qty: Number(line.qty ?? 1),
+          ItemRef: { name: String(line.line_type ?? 'Services') },
+        },
+      };
+    });
+
+    if (qboLines.length === 0) {
+      const grandTotalCents = centsNumberFromRecord(invoice.grand_total_cents);
+      qboLines.push({
+        Id: '1',
+        DetailType: 'SalesItemLineDetail',
+        Amount: Number(formatCentsToDecimal(grandTotalCents)),
+        Description: `Repair Order Invoice #${docNum}`,
+        SalesItemLineDetail: {
+          Qty: 1,
+          ItemRef: { name: 'Services' },
+        },
+      });
+    } else if (discountCents > 0n && !lines.some((l) => String(l.line_type) === 'DISCOUNT')) {
+      qboLines.push({
+        Id: String(qboLines.length + 1),
+        DetailType: 'DiscountLineDetail',
+        Amount: Number(formatCentsToDecimal(discountCents)),
+        Description: 'Promotional Discount',
+        DiscountLineDetail: { PercentBased: false },
+      });
+    }
+
+    return {
+      DocNumber: docNum,
+      TxnDate: txnDate,
+      DueDate: dueDate,
+      CustomerRef: {
+        name: customerName,
+        value: String(customer.id ?? '1'),
+      },
+      Line: qboLines,
+      TxnTaxDetail: {
+        TotalTax: Number(formatCentsToDecimal(taxCents)),
+      },
+      PrivateNote: `OpenMechanic Invoice ${String(invoice.id ?? docNum)}`,
+    };
+  }
+
+  buildQboPaymentPayload(
+    payment: Record<string, unknown>,
+    qboInvoiceId: string,
+    customer: Record<string, unknown>,
+  ): Record<string, unknown> {
+    const amountCents =
+      centsNumberFromRecord(payment.amount_cents) + centsNumberFromRecord(payment.tip_cents);
+    const totalAmtDecimal = formatCentsToDecimal(amountCents);
+    const customerName =
+      String(customer.company_name ?? '').trim() ||
+      `${String(customer.first_name ?? 'Customer')} ${String(customer.last_name ?? '')}`.trim();
+
+    return {
+      TotalAmt: Number(totalAmtDecimal),
+      TxnDate: String(payment.created_at ?? new Date().toISOString()).slice(0, 10),
+      CustomerRef: {
+        name: customerName,
+        value: String(customer.id ?? '1'),
+      },
+      PaymentRefNum: String(payment.provider_payment_id ?? payment.id ?? ''),
+      Line: [
+        {
+          Amount: Number(totalAmtDecimal),
+          LinkedTxn: [
+            {
+              TxnId: qboInvoiceId,
+              TxnType: 'Invoice',
+            },
+          ],
+        },
+      ],
+    };
+  }
+
+  buildQboBillPayload(
+    po: Record<string, unknown>,
+    poLines: readonly Record<string, unknown>[],
+    vendor: Record<string, unknown>,
+  ): Record<string, unknown> {
+    const docNum = String(po.po_number ?? po.id ?? 'PO');
+    const txnDate = String(po.ordered_at ?? po.created_at ?? new Date().toISOString()).slice(0, 10);
+    const qboLines = poLines.map((line, idx) => {
+      const unitCost = centsNumberFromRecord(line.unit_cost_cents);
+      const coreCost = centsNumberFromRecord(line.core_cost_cents);
+      const qtyScaled = BigInt(Math.round(Number(line.qty_ordered ?? 1) * 10000));
+      const extCents = ((unitCost + coreCost) * qtyScaled + 5000n) / 10000n;
+      return {
+        Id: String(idx + 1),
+        DetailType: 'AccountBasedExpenseLineDetail',
+        Amount: Number(formatCentsToDecimal(extCents)),
+        Description: String(line.description ?? line.sku ?? 'Parts Purchase'),
+        AccountBasedExpenseLineDetail: {
+          AccountRef: { name: 'Parts Inventory / COGS' },
+        },
+      };
+    });
+
+    return {
+      DocNumber: docNum,
+      TxnDate: txnDate,
+      VendorRef: {
+        name: String(vendor.name ?? 'Parts Vendor'),
+        value: String(vendor.id ?? '1'),
+      },
+      Line: qboLines,
+    };
+  }
+
+  private async postEntity(
+    creds: QboSyncCredentials,
+    resource: 'invoice' | 'payment' | 'bill',
+    entityType: 'INVOICE' | 'PAYMENT' | 'BILL',
+    payload: Record<string, unknown>,
+  ): Promise<QboSyncResult> {
+    const auth = this.assertCreds(creds);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+    const payloadSha256 = sha256Hex(payload);
+
+    try {
+      const res = await this.fetchFn(`${auth.baseUrl}/${resource}?minorversion=73`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${auth.accessToken}`,
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+      });
+      if (!res.ok) {
+        throw new AccountingAdapterError(
+          'QBO_API_ERROR',
+          `QBO ${resource} sync returned HTTP ${res.status}`,
+          502,
+        );
+      }
+      const json = (await res.json()) as Record<string, { Id?: string; SyncToken?: string }>;
+      const key =
+        resource === 'invoice' ? 'Invoice' : resource === 'payment' ? 'Payment' : 'Bill';
+      const entity = json[key];
+      return {
+        externalId: entity?.Id ?? `qbo-${resource}-unknown`,
+        syncToken: entity?.SyncToken ?? '0',
+        entityType,
+        payloadSha256,
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async syncInvoice(input: {
+    invoice: Record<string, unknown>;
+    lines: readonly Record<string, unknown>[];
+    customer: Record<string, unknown>;
+    creds: QboSyncCredentials;
+  }): Promise<QboSyncResult> {
+    const payload = this.buildQboInvoicePayload(input.invoice, input.lines, input.customer);
+    return this.postEntity(input.creds, 'invoice', 'INVOICE', payload);
+  }
+
+  async syncPayment(input: {
+    payment: Record<string, unknown>;
+    qboInvoiceId: string;
+    customer: Record<string, unknown>;
+    creds: QboSyncCredentials;
+  }): Promise<QboSyncResult> {
+    const payload = this.buildQboPaymentPayload(input.payment, input.qboInvoiceId, input.customer);
+    return this.postEntity(input.creds, 'payment', 'PAYMENT', payload);
+  }
+
+  async syncBill(input: {
+    po: Record<string, unknown>;
+    poLines: readonly Record<string, unknown>[];
+    vendor: Record<string, unknown>;
+    creds: QboSyncCredentials;
+  }): Promise<QboSyncResult> {
+    const payload = this.buildQboBillPayload(input.po, input.poLines, input.vendor);
+    return this.postEntity(input.creds, 'bill', 'BILL', payload);
+  }
+
+  async pullUpdates(input: {
+    sinceIso?: string;
+    creds: QboSyncCredentials;
+  }): Promise<{
+    payments: Array<{
+      externalPaymentId: string;
+      qboInvoiceId: string | null;
+      docNumber: string | null;
+      amountCents: number;
+      paymentMethod: string | null;
+      txnDate: string;
+      syncToken: string | null;
+    }>;
+    invoices: Array<{
+      externalInvoiceId: string;
+      docNumber: string | null;
+      balanceCents: number;
+      totalCents: number;
+      syncToken: string | null;
+    }>;
+  }> {
+    const auth = this.assertCreds(input.creds);
+    const sinceFilter = input.sinceIso
+      ? ` WHERE MetaData.LastUpdatedTime >= '${input.sinceIso.slice(0, 10)}'`
+      : '';
+    const query = encodeURIComponent(`SELECT * FROM Payment${sinceFilter} MAXRESULTS 50`);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+
+    try {
+      const res = await this.fetchFn(
+        `${auth.baseUrl}/query?query=${query}&minorversion=73`,
+        {
+          method: 'GET',
+          headers: {
+            Authorization: `Bearer ${auth.accessToken}`,
+            Accept: 'application/json',
+          },
+          signal: controller.signal,
+        },
+      );
+      if (!res.ok) {
+        throw new AccountingAdapterError(
+          'QBO_API_ERROR',
+          `QBO query returned HTTP ${res.status}`,
+          502,
+        );
+      }
+      const json = (await res.json()) as {
+        QueryResponse?: {
+          Payment?: Array<{
+            Id: string;
+            SyncToken?: string;
+            TotalAmt?: number;
+            TxnDate?: string;
+            PaymentRefNum?: string;
+            PaymentMethodRef?: { name?: string };
+            Line?: Array<{ LinkedTxn?: Array<{ TxnId?: string; TxnType?: string }> }>;
+          }>;
+          Invoice?: Array<{
+            Id: string;
+            DocNumber?: string;
+            Balance?: number;
+            TotalAmt?: number;
+            SyncToken?: string;
+          }>;
+        };
+      };
+
+      const payments = (json.QueryResponse?.Payment ?? []).map((p) => {
+        const linkedInv = p.Line?.flatMap((l) => l.LinkedTxn ?? []).find(
+          (lt) => lt.TxnType === 'Invoice',
+        );
+        return {
+          externalPaymentId: p.Id,
+          qboInvoiceId: linkedInv?.TxnId ?? null,
+          docNumber: p.PaymentRefNum ?? null,
+          amountCents: Math.round((p.TotalAmt ?? 0) * 100),
+          paymentMethod: p.PaymentMethodRef?.name ?? null,
+          txnDate: p.TxnDate ?? new Date().toISOString().slice(0, 10),
+          syncToken: p.SyncToken ?? null,
+        };
+      });
+
+      const invoices = (json.QueryResponse?.Invoice ?? []).map((inv) => ({
+        externalInvoiceId: inv.Id,
+        docNumber: inv.DocNumber ?? null,
+        balanceCents: Math.round((inv.Balance ?? 0) * 100),
+        totalCents: Math.round((inv.TotalAmt ?? 0) * 100),
+        syncToken: inv.SyncToken ?? null,
+      }));
+
+      return { payments, invoices };
+    } finally {
+      clearTimeout(timer);
+    }
   }
 }

@@ -24,6 +24,7 @@ import {
   assertTransitionRoRevision,
   calculatePromoDiscountCents,
   evaluatePoSlaStatus,
+  qtyToMicro,
   validateBarCeilingOverrun,
 } from '@openmechanic/finance';
 import { appendAuditLog, ApiError, requireAuth, requireRoles } from '../auth.js';
@@ -38,6 +39,7 @@ import {
   toSafeNumber,
   type DbLineItemRow,
 } from '../financial-service.js';
+import { reconcileRoPartStock, type RoStockReservationDelta } from '../inventory-service.js';
 import { formatPromoDto } from './campaigns.js';
 
 const UpdateRoBodySchema = z.object({
@@ -74,6 +76,7 @@ const UpdateJobBodySchema = z.object({
   customer_description: z.string().nullable().optional(),
   tech_user_id: z.string().uuid().nullable().optional(),
   work_status: JobWorkStatusSchema.optional(),
+  approval_status: z.enum(['PROPOSED', 'AUTHORIZED', 'DECLINED', 'DEFERRED']).optional(),
   option_tier: JobOptionTierSchema.optional(),
 });
 
@@ -105,6 +108,8 @@ const CreateLineItemBodySchema = z.object({
 const UpdateLineItemBodySchema = z.object({
   expected_version: z.number().int().positive(),
   ro_expected_version: z.number().int().positive().optional(),
+  line_type: LineTypeSchema.optional(),
+  inventory_item_id: z.string().uuid().nullable().optional(),
   description: z.string().trim().min(1).optional(),
   sku: z.string().trim().nullable().optional(),
   brand: z.string().trim().nullable().optional(),
@@ -882,6 +887,40 @@ export function registerRepairOrderRoutes(app: FastifyInstance, ctx: AppContext)
         ],
       );
 
+      if (body.lane_status === 'VOIDED' && ro.lane_status !== 'VOIDED') {
+        const trackedRes = await client.query<{
+          id: string;
+          inventory_item_id: string;
+          qty: string;
+        }>(
+          `SELECT li.id, li.inventory_item_id, li.qty
+           FROM line_items li
+           JOIN jobs j ON j.id = li.job_id
+           WHERE li.ro_id = $1
+             AND li.line_type = 'PART'
+             AND li.inventory_item_id IS NOT NULL
+             AND j.approval_status NOT IN ('DECLINED', 'DEFERRED')`,
+          [id],
+        );
+        const deltas: RoStockReservationDelta[] = trackedRes.rows
+          .map((li) => ({
+            inventoryItemId: li.inventory_item_id,
+            reserveDeltaMicro: -qtyToMicro(li.qty),
+            roId: id,
+            roLineItemId: li.id,
+            reason: 'Repair order voided — stock reservation released',
+          }))
+          .filter((d) => d.reserveDeltaMicro !== 0n);
+        if (deltas.length > 0) {
+          await reconcileRoPartStock({
+            client,
+            shopId: session.shopId,
+            userId: session.userId,
+            deltas,
+          });
+        }
+      }
+
       await appendAuditLog(client, {
         shopId: session.shopId,
         actorUserId: session.userId,
@@ -1018,10 +1057,11 @@ export function registerRepairOrderRoutes(app: FastifyInstance, ctx: AppContext)
              customer_description = CASE WHEN $2::boolean THEN $3 ELSE customer_description END,
              tech_user_id = CASE WHEN $4::boolean THEN $5 ELSE tech_user_id END,
              work_status = COALESCE($6, work_status),
-             option_tier = COALESCE($7, option_tier),
+             approval_status = COALESCE($7, approval_status),
+             option_tier = COALESCE($8, option_tier),
              version = version + 1,
              updated_at = now()
-         WHERE id = $8`,
+         WHERE id = $9`,
         [
           body.title ?? null,
           body.customer_description !== undefined,
@@ -1029,10 +1069,52 @@ export function registerRepairOrderRoutes(app: FastifyInstance, ctx: AppContext)
           body.tech_user_id !== undefined,
           body.tech_user_id ?? null,
           body.work_status ?? null,
+          body.approval_status ?? null,
           body.option_tier ?? null,
           jobId,
         ],
       );
+
+      if (body.approval_status && body.approval_status !== job.approval_status) {
+        const wasActive =
+          job.approval_status !== 'DECLINED' && job.approval_status !== 'DEFERRED';
+        const nextActive =
+          body.approval_status !== 'DECLINED' && body.approval_status !== 'DEFERRED';
+        if (wasActive !== nextActive) {
+          const trackedRes = await client.query<{
+            id: string;
+            inventory_item_id: string;
+            qty: string;
+          }>(
+            `SELECT id, inventory_item_id, qty
+             FROM line_items
+             WHERE job_id = $1 AND line_type = 'PART' AND inventory_item_id IS NOT NULL`,
+            [jobId],
+          );
+          const deltas: RoStockReservationDelta[] = trackedRes.rows
+            .map((li) => {
+              const qMicro = qtyToMicro(li.qty);
+              return {
+                inventoryItemId: li.inventory_item_id,
+                reserveDeltaMicro: nextActive ? qMicro : -qMicro,
+                roId: id,
+                roLineItemId: li.id,
+                reason: nextActive
+                  ? 'Job restored to active — stock re-reserved'
+                  : `Job marked ${body.approval_status} — stock released`,
+              };
+            })
+            .filter((d) => d.reserveDeltaMicro !== 0n);
+          if (deltas.length > 0) {
+            await reconcileRoPartStock({
+              client,
+              shopId: session.shopId,
+              userId: session.userId,
+              deltas,
+            });
+          }
+        }
+      }
 
       await client.query(
         'UPDATE repair_orders SET version = version + 1, updated_at = now() WHERE id = $1',
@@ -1070,13 +1152,16 @@ export function registerRepairOrderRoutes(app: FastifyInstance, ctx: AppContext)
         });
       }
 
-      const jobCheck = await client.query('SELECT id FROM jobs WHERE id = $1 AND ro_id = $2', [
-        body.job_id,
-        id,
-      ]);
+      const jobCheck = await client.query<{ id: string; approval_status: string }>(
+        'SELECT id, approval_status FROM jobs WHERE id = $1 AND ro_id = $2',
+        [body.job_id, id],
+      );
       if (!jobCheck.rows[0]) {
         throw new ApiError(404, 'JOB_NOT_FOUND', 'Job not found on this RO');
       }
+      const parentJobActive =
+        jobCheck.rows[0].approval_status !== 'DECLINED' &&
+        jobCheck.rows[0].approval_status !== 'DEFERRED';
 
       const pricingCtx = await loadShopPricingContext(client, session.shopId);
       const custVehPricing = await loadCustomerAndVehiclePricing(
@@ -1152,6 +1237,26 @@ export function registerRepairOrderRoutes(app: FastifyInstance, ctx: AppContext)
         ],
       );
 
+      if (body.line_type === 'PART' && body.inventory_item_id && parentJobActive) {
+        const qMicro = qtyToMicro(body.qty);
+        if (qMicro > 0n) {
+          await reconcileRoPartStock({
+            client,
+            shopId: session.shopId,
+            userId: session.userId,
+            deltas: [
+              {
+                inventoryItemId: body.inventory_item_id,
+                reserveDeltaMicro: qMicro,
+                roId: id,
+                roLineItemId: insertedLineRes.rows[0]!.id,
+                reason: `Reserved for RO line: ${body.description}`,
+              },
+            ],
+          });
+        }
+      }
+
       await client.query(
         'UPDATE repair_orders SET version = version + 1, updated_at = now() WHERE id = $1',
         [id],
@@ -1205,6 +1310,9 @@ export function registerRepairOrderRoutes(app: FastifyInstance, ctx: AppContext)
         ro.vehicle_id as string,
       );
 
+      const nextLineType = body.line_type ?? li.line_type;
+      const nextInventoryItemId =
+        body.inventory_item_id !== undefined ? body.inventory_item_id : li.inventory_item_id;
       const nextQty = body.qty ?? Number(li.qty);
       const nextBilledHours = body.billed_hours ?? Number(li.billed_hours);
       const nextUnitCostCents = body.unit_cost_cents ?? Number(li.unit_cost_cents);
@@ -1213,8 +1321,50 @@ export function registerRepairOrderRoutes(app: FastifyInstance, ctx: AppContext)
       const nextDiscountCents = body.discount_cents ?? Number(li.discount_cents);
       const nextLaborRateCents = body.labor_rate_cents ?? Number(li.labor_rate_cents);
 
+      const parentJobRes = await client.query<{ approval_status: string }>(
+        'SELECT approval_status FROM jobs WHERE id = $1',
+        [li.job_id],
+      );
+      const jobActive =
+        parentJobRes.rows[0]?.approval_status !== 'DECLINED' &&
+        parentJobRes.rows[0]?.approval_status !== 'DEFERRED';
+
+      const stockDeltas: RoStockReservationDelta[] = [];
+      if (li.line_type === 'PART' && li.inventory_item_id && jobActive) {
+        const oldMicro = qtyToMicro(li.qty);
+        if (oldMicro > 0n) {
+          stockDeltas.push({
+            inventoryItemId: li.inventory_item_id,
+            reserveDeltaMicro: -oldMicro,
+            roId: id,
+            roLineItemId: li.id,
+            reason: 'RO line item modified — prior reservation released',
+          });
+        }
+      }
+      if (nextLineType === 'PART' && nextInventoryItemId && jobActive) {
+        const newMicro = qtyToMicro(nextQty);
+        if (newMicro > 0n) {
+          stockDeltas.push({
+            inventoryItemId: nextInventoryItemId,
+            reserveDeltaMicro: newMicro,
+            roId: id,
+            roLineItemId: li.id,
+            reason: 'RO line item modified — updated stock reserved',
+          });
+        }
+      }
+      if (stockDeltas.length > 0) {
+        await reconcileRoPartStock({
+          client,
+          shopId: session.shopId,
+          userId: session.userId,
+          deltas: stockDeltas,
+        });
+      }
+
       const resolved = resolveNewLineItemFinancials({
-        lineType: li.line_type,
+        lineType: nextLineType,
         qty: nextQty,
         billedHours: nextBilledHours,
         unitCostCents: nextUnitCostCents,
@@ -1235,7 +1385,9 @@ export function registerRepairOrderRoutes(app: FastifyInstance, ctx: AppContext)
 
       const updatedLiRes = await client.query<DbLineItemRow>(
         `UPDATE line_items
-         SET description = COALESCE($1, description),
+         SET line_type = $22,
+             inventory_item_id = $23,
+             description = COALESCE($1, description),
              sku = CASE WHEN $2::boolean THEN $3 ELSE sku END,
              brand = CASE WHEN $4::boolean THEN $5 ELSE brand END,
              part_condition = COALESCE($6, part_condition),
@@ -1280,6 +1432,8 @@ export function registerRepairOrderRoutes(app: FastifyInstance, ctx: AppContext)
           body.tech_user_id !== undefined,
           body.tech_user_id ?? null,
           lineItemId,
+          nextLineType,
+          nextInventoryItemId,
         ],
       );
 
@@ -1323,7 +1477,35 @@ export function registerRepairOrderRoutes(app: FastifyInstance, ctx: AppContext)
         );
       }
 
+      if (li.line_type === 'PART' && li.inventory_item_id) {
+        const jobRes = await client.query<{ approval_status: string }>(
+          'SELECT approval_status FROM jobs WHERE id = $1',
+          [li.job_id],
+        );
+        const jobActive =
+          jobRes.rows[0]?.approval_status !== 'DECLINED' &&
+          jobRes.rows[0]?.approval_status !== 'DEFERRED';
+        const qMicro = qtyToMicro(li.qty);
+        if (jobActive && qMicro > 0n) {
+          await reconcileRoPartStock({
+            client,
+            shopId: session.shopId,
+            userId: session.userId,
+            deltas: [
+              {
+                inventoryItemId: li.inventory_item_id,
+                reserveDeltaMicro: -qMicro,
+                roId: id,
+                roLineItemId: li.id,
+                reason: 'RO line item deleted — stock reservation released',
+              },
+            ],
+          });
+        }
+      }
+
       await client.query('DELETE FROM line_items WHERE id = $1', [lineItemId]);
+
       await client.query(
         'UPDATE repair_orders SET version = version + 1, updated_at = now() WHERE id = $1',
         [id],
@@ -1763,13 +1945,17 @@ export function registerRepairOrderRoutes(app: FastifyInstance, ctx: AppContext)
       const declineSet = new Set(body.declined_job_ids ?? []);
       const declinedIds = new Set<string>();
 
+      const authStockDeltas: RoStockReservationDelta[] = [];
       for (const job of jobsRes.rows) {
         const jobId = job.id as string;
+        const wasActive =
+          job.approval_status !== 'DECLINED' && job.approval_status !== 'DEFERRED';
         const nextApproval: 'AUTHORIZED' | 'DECLINED' =
           declineSet.has(jobId) || (authSet && !authSet.has(jobId))
             ? 'DECLINED'
             : 'AUTHORIZED';
         if (nextApproval === 'DECLINED') declinedIds.add(jobId);
+        const nextActive = nextApproval !== 'DECLINED';
 
         await client.query(
           `UPDATE jobs
@@ -1785,6 +1971,41 @@ export function registerRepairOrderRoutes(app: FastifyInstance, ctx: AppContext)
             jobId,
           ]);
         }
+
+        if (wasActive !== nextActive) {
+          const trackedRes = await client.query<{
+            id: string;
+            inventory_item_id: string;
+            qty: string;
+          }>(
+            `SELECT id, inventory_item_id, qty
+             FROM line_items
+             WHERE job_id = $1 AND line_type = 'PART' AND inventory_item_id IS NOT NULL`,
+            [jobId],
+          );
+          for (const li of trackedRes.rows) {
+            const qMicro = qtyToMicro(li.qty);
+            if (qMicro <= 0n) continue;
+            authStockDeltas.push({
+              inventoryItemId: li.inventory_item_id,
+              reserveDeltaMicro: nextActive ? qMicro : -qMicro,
+              roId: id,
+              roLineItemId: li.id,
+              reason: nextActive
+                ? 'Manual authorization re-approved declined job'
+                : 'Job declined during authorization',
+            });
+          }
+        }
+      }
+
+      if (authStockDeltas.length > 0) {
+        await reconcileRoPartStock({
+          client,
+          shopId: session.shopId,
+          userId: session.userId,
+          deltas: authStockDeltas,
+        });
       }
 
       const linesRes = await client.query<DbLineItemRow>(

@@ -753,6 +753,86 @@ Verified all 3 Round 1 blockers cleanly resolved in `docs/plan/06-v112-automotiv
 ### 3. Final Release Clearance
 All Part XXI Gate 1 guardrails and V1.12 Gate 2 checks are satisfied. **OpenMechanic V1.12 (`v0.12.0`) is cleared for release.**
 
+---
+
+## Part XXIII: V1.13 (`v0.13.0`) Full R.O. Writer Parity Suite — Gate 1 (Pre-Build) Audit
+
+**Audit Date:** 2026-11-28  
+**Reviewed Documents:** `docs/research/10-ro-writer-parity-and-inventory.md` (218 lines), `docs/plan/07-v113-ro-writer-parity-plan.md` (637 lines)  
+**Round 1 Verdict:** **`[V1.13 GATE 1: BLOCK]`**
+
+### Strong Foundations Verified
+- Properly extends existing `0001` `inventory_items` (`ALTER TABLE`, verified compatible with `seed.ts:255-259` positive `qty_on_hand` / `qty_reserved = 0`), creates immutable `inventory_movements` (`REVOKE UPDATE, DELETE FROM om_app`), enforces `ENABLE + FORCE ROW LEVEL SECURITY` + `REVOKE ALL FROM om_portal` on all 4 new tables, preserves all 10 `shop_integrations.provider` values (+ `'quickbooks'`) and all 8 `idempotency_keys.scope` values (+ `'QBO_SYNC'`, `'TERMINAL_COLLECT'`), keeps `seedTwoShops()` untouched (`1` customer invariant), enforces 49 CFR § 574.5 DOT TIN validation, SAQ A compliance, `BigInt` inventory math, `428` vs `SANDBOX` gating, and `https://static.nhtsa.gov/odi/ffdd/` SSRF hardening.
+
+### Actionable Gate 1 Blockers (Fixable in Plan Revision — Round 1)
+
+1. **Blocker 1 — Unresolved Scratchpad & Missing `sms_opted_out_at` Column in `0013` DDL (`07-v113` §2.1 L76–L77 vs §4.2.E L522–L525):**
+   - §4.2.E (`L522–L525`) contains unfinished draft reasoning and relies on `cust.sms_opted_out_at !== null` (`L524`) to enforce `422 SMS_OPTED_OUT`, **but §2.1 (`L76–L77`) never creates `sms_opted_out_at TIMESTAMPTZ`** (only `sms_opt_out GENERATED ALWAYS AS (NOT sms_opt_in) STORED`), nor does §4.2 specify updating `webhooks.ts` on `STOP`/`START` to set/clear `sms_opted_out_at`. Executing `L524` against §2.1's DDL would crash with PostgreSQL `42703 column "sms_opted_out_at" does not exist`.
+   - **Required Fix:** Remove the draft scratchpad text, explicitly add `sms_opted_out_at TIMESTAMPTZ` in §2.1 DDL (with `sms_opt_out BOOLEAN GENERATED ALWAYS AS (NOT sms_opt_in OR sms_opted_out_at IS NOT NULL) STORED`), and update `webhooks.ts` specification so `STOP` sets `sms_opted_out_at = now()` and `START` clears `sms_opted_out_at = NULL`.
+
+2. **Blocker 2 — `payments.created_by_user_id NOT NULL` & `payments.provider` CHECK Mismatch on Terminal Webhook & QBO Pull (`07-v113` §4.2.C L496, §4.2.D L512–L514 vs `0001_initial_schema.sql:720-733`):**
+   - `payments.created_by_user_id` is `NOT NULL REFERENCES users(id)` (`0001:733`). Stripe `payment_intent.succeeded` webhooks (`§4.2.D L514`) have no authenticated `session.userId`, so inserting into `payments` without resolving a valid shop actor (`invoice.finalized_by_user_id` / `ro.advisor_user_id` / shop `OWNER`, or propagating `created_by_user_id` via `PaymentIntent` metadata with fallback) fails with `23502 NOT NULL violation`.
+   - `payments.provider` CHECK (`0001:721`) allows only `('STRIPE', 'SQUARE', 'HELCIM', 'MANUAL_TERMINAL', 'CASH', 'CHECK', 'ACH', 'FLEET_AR')` (no `'QUICKBOOKS'`). §4.2.C (`L496`) must specify mapping QBO-pulled payments to an allowed `provider` (e.g., `'ACH'`/`'CHECK'`/`'MANUAL_TERMINAL'` or extending `payments.provider` CHECK in `0013`) plus `session.userId` for `created_by_user_id`.
+   - Both `/stripe-terminal/collect` and Stripe `payment_intent.succeeded` webhooks must share the exact same `payments.idempotency_key = terminal:${paymentIntentId}` AND check for existing `payments` row (`UNIQUE (shop_id, idempotency_key)`) under `invoices` `FOR UPDATE` lock so neither route nor webhook can ever double-credit an invoice.
+
+3. **Blocker 3 — Stockroom Reservation Leaks on Job Decline/Swap & Unreserved Legacy `PART` Lines (`07-v113` §4.2.A L476–L481):**
+   - `L480–L481` releases `qty_reserved` only on `DELETE` and `RO VOIDED`, omitting **`PATCH /v1/jobs/:jobId`** when `approval_status` changes to `'DECLINED'` or `'DEFERRED'` (leaving declined parts permanently locked in `qty_reserved` since `finalize-invoice` skips declined jobs) or transitions back to `'APPROVED'`/`'PROPOSED'`.
+   - `L478` (`PATCH .../line-items/:lineItemId`) omits handling `inventory_item_id` reassignment (`itemA` $\to$ `itemB` / `null`) or `line_type` changes using deterministic `ORDER BY id ASC FOR UPDATE` multi-row locking.
+   - `L481` (`finalize-invoice`) must define safe behavior if an unreserved `PART` line (`qty_reserved < qty`) is finalized (`consumeMicro = min(qty, qtyOnHand)` when untracked or `409 INSUFFICIENT_STOCK` vs respecting `qty_reserved` only when reserved, so legacy/untracked tests never fail unexpectedly).
+
+### Round 2 Resolution & Final Verdict: **`[V1.13 GATE 1: APPROVED]`**
+
+Verified all 3 Round 1 blockers cleanly resolved in `docs/plan/07-v113-ro-writer-parity-plan.md` (650 lines):
+1. §2.1 (`L77-L80`) adds `sms_opted_out_at TIMESTAMPTZ` and `sms_opt_out BOOLEAN GENERATED ALWAYS AS (NOT sms_opt_in OR sms_opted_out_at IS NOT NULL) STORED`; §4.2.E (`L532-L540`) clears scratchpad ambiguity and updates `webhooks.ts` (`STOP` sets `sms_opted_out_at = now()`, `START` clears `NULL`) + `422 SMS_OPTED_OUT` guard.
+2. §4.2.C (`L507`) maps QBO-pulled payments cleanly to canonical `payments.provider` (`'ACH' | 'CHECK' | 'MANUAL_TERMINAL'`) with `session.userId`; §4.2.D (`L522-L528`) unifies `/collect` + Stripe `payment_intent.succeeded` webhook behind `settleStripeTerminalPayment` (`idempotency_keys` `PAYMENT` + `payments.idempotency_key = terminal:${paymentIntentId}` + deterministic non-null `created_by_user_id` fallback).
+3. §4.2.A (`L480-L492`) defines `reconcileRoPartStock` locking `inventory_items` in deterministic `ORDER BY id ASC FOR UPDATE` order across `PATCH .../line-items/:lineItemId` item/type swaps, job approval transitions (`repair-orders.ts` & `portal.ts` `DECLINED`/`DEFERRED` release & re-reserve), `VOIDED` release, and `finalize-invoice` safe handling of reserved & unreserved `PART` lines.
+
+**Non-Negotiable V1.13 Stage 2 Engineering Guardrails:**
+- Preserve all 10 `0012` `shop_integrations.provider` values + `'quickbooks'`, and all 8 `0012` `idempotency_keys.scope` values + `'QBO_SYNC'` & `'TERMINAL_COLLECT'`.
+- Enforce `ENABLE + FORCE ROW LEVEL SECURITY` and `REVOKE ALL FROM om_portal` on all 4 new `0013` tables (`inventory_movements`, `tire_dot_registrations`, `accounting_sync_records`, `nhtsa_sync_schedules`), plus `REVOKE UPDATE, DELETE ON public.inventory_movements FROM om_app`.
+- Keep `seedTwoShops()` 100% untouched (`1` Shop A customer, `100` ROs, `210` line items); keep `1,000+` US quick-specs & `150+` maintenance schedules strictly objective (`17 U.S.C. § 102(b)`), `assertAllowedNhtsaFeedUrl` (`https://static.nhtsa.gov/odi/ffdd/`, `redirect: 'manual'`) enforced in `nhtsa-scheduler.ts`, and `DEBRAND_CLEAN` across all source/data/test files.
+- Enforce `428 PARTNER_CREDENTIALS_REQUIRED` in `LIVE` mode without keys and clear `SANDBOX` badging for QBO Sync, Stripe Terminal, and Twilio inbox tests.
+
+---
+
+## Part XXIV: V1.13 (`v0.13.0`) Full R.O. Writer Parity Suite — Gate 2 Ship Audit
+
+**Audit Date:** 2026-11-28  
+**Verdict:** **`[V1.13 SHIP: APPROVED]`**
+
+### 1. Security, Multi-Tenant RLS, Financial & TCPA Verification
+- **Migration `packages/db/migrations/0013_inventory_tires_qbo_terminal_inbox.sql`:**
+  - `customers` adds `sms_opted_out_at TIMESTAMPTZ` and generated `sms_opt_out` (`NOT sms_opt_in OR sms_opted_out_at IS NOT NULL`, `L31-L33`).
+  - `shop_integrations_provider_check` (`L78`) preserves all 10 prior providers alongside `'quickbooks'`; `idempotency_keys_scope_check` (`L107`) preserves all 8 prior scopes alongside `'QBO_SYNC'` and `'TERMINAL_COLLECT'`.
+  - `tire_dot_registrations`, `accounting_sync_records`, `nhtsa_sync_schedules`, and `inventory_movements` enforce `ENABLE + FORCE ROW LEVEL SECURITY` (`L256-L287`) and `REVOKE ALL ... FROM om_portal` (`L265-L310`), plus `REVOKE UPDATE, DELETE ON public.inventory_movements FROM om_app` (`L282`).
+- **Atomic Stockroom, Stripe Terminal, SMS & NHTSA Guards:**
+  - `apps/api/src/inventory-service.ts` (`reconcileRoPartStock`, `L138`) + `repair-orders.ts` + `portal.ts` + `parts.ts` enforce `ORDER BY id ASC FOR UPDATE` locking and `409 INSUFFICIENT_STOCK` across RO line items, job approval transitions (`DECLINED`/`DEFERRED` <-> `AUTHORIZED`), void/finalize, cycle counts, and PO receiving.
+  - `apps/api/src/routes/stripe-terminal.ts` (`settleStripeTerminalPayment`, `L37`) & `webhooks.ts` (`L237`) deduplicate `/collect` and `payment_intent.succeeded` via `terminal:<pi>` + deterministic non-null `created_by_user_id`.
+  - `apps/api/src/routes/schedule-comms.ts` (`L146-L149`) & `webhooks.ts` (`L282`, `L304`) sync `sms_opted_out_at` on `STOP`/`START` and enforce `422 SMS_OPTED_OUT`.
+  - `apps/worker/src/jobs/nhtsa-scheduler.ts` (`L67`, `L86`) uses `FOR UPDATE SKIP LOCKED` and `assertAllowedNhtsaFeedUrl` (`https://static.nhtsa.gov/odi/ffdd/`, `redirect: 'manual'`).
+
+### 2. Directly Verified Checks, Docs & Visual Inspection
+- **Directly Executed Suites & Hygiene Scans:**
+  - `pnpm typecheck`: `9/9` workspace packages passed.
+  - `@openmechanic/contracts`: `1/1` file, `22/22` passed (`49 CFR § 574.5` DOT TIN parser, 11 providers, 10 scopes).
+  - `@openmechanic/finance`: `2/2` files, `26/26` passed (including `Property 10 (10,000 runs)` inventory valuation/moving-average/cycle-count/reservation invariants).
+  - `@openmechanic/db`: `1/1` file, `6/6` passed (`>= 1,000` US vehicle specs, `>= 150` maintenance schedules, `>= 25` NHTSA TSBs, `DEBRAND_CLEAN`).
+  - `@openmechanic/adapters`: `1/1` file, `12/12` passed (`QuickBooks` decimal payloads + `428`, `StripeTerminalAdapter` `428` + SAQ A PAN blocking).
+  - `@openmechanic/worker`: `1/1` file, `12/12` passed (`nhtsa-scheduler` SSRF block + `next_run_at` backoff).
+  - `@openmechanic/api`: `13/13` files, `48/48` passed (`v113.test.ts` `8/8`).
+  - `@openmechanic/rls-tests`: `4/4` files, `17/17` passed (`EXPLAIN ANALYZE`: Dispatch `0.043 ms`, 50-Line RO `0.041 ms`, `inventory_items` bin `0.011 ms` / low_stock `0.006 ms`, `inventory_movements` `0.008 ms`, `vehicle_service_specs` `1000+` sort `0.033 ms`, `customer_messages` unread `0.009 ms`).
+  - Hygiene & Docs: `ZERO_GENUINE_MATCHES`, `NO_SECRET_LITERALS`, `29` curated PNGs verified on disk in `docs/screenshots/`, and `README.md` (`v0.13.0`) + `docs/CROSS-PLATFORM.md` (Section 13) verified.
+  - QA & Release cross-verification (`#256` / `#257`): `pnpm build` (`9/9`, Next.js `24/24` static pages) and Playwright E2E (`14/14` specs `stage3`–`stage15`, `45/45` tests in `356.50s`, `0` `axe-core` `color-contrast` violations, `0px` horizontal overflow across `1440px`/`720px`/`344px` Daylight & Under-Lift).
+- **1:1 Visual Screenshot Inspection (14 V1.13 captures):**
+  - Inspected `Z54-STOCKROOM.png`, `Z54-TIRES-DOT.png`, `Z55-QBO-SYNC.png`, `Z55-STRIPE-TERMINAL.png`, `Z56-SMS-INBOX.png`, `Z56-OIL-STICKER-2X2.png`, `Z56-THERMAL-RECEIPT-80MM.png`, `Z56-VIN-SCANNER.png`, plus Daylight & Under-Lift full-page pairs (`full-inventory-*`, `full-reports-v113-*`, `full-inbox-*`).
+  - Clean `On Hand/Reserved/Available` `tabular-nums`, `6+ YR TIRE AGE ADVISORY`, `428 BYO CREDENTIALS` + `SANDBOX PREVIEW` badges, zero-cost-leak `80mm` thermal receipt & `2in x 2in` sticker, 2-way SMS thread, and VIN scanner modal (`1316 Specs Indexed`) verified with zero overlap or clipping.
+
+### 3. Final Release Clearance
+All Part XXIII Gate 1 guardrails and V1.13 Gate 2 checks are satisfied. **OpenMechanic V1.13 (`v0.13.0`) is cleared for release.**
+
+
+
+
 
 
 

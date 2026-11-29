@@ -170,4 +170,48 @@
     font-size: 7.5pt !important;
     line-height: 1.15 !important;
   }
+
+  @page om-sticker-2x2 {
+    size: 2in 2in;
+    margin: 0.05in;
+  }
+
+  .thermal-sticker-2x2 {
+    page: om-sticker-2x2;
+    width: 1.9in !important;
+    height: 1.9in !important;
+    min-height: 1.9in !important;
+    max-height: 1.9in !important;
+    padding: 0.08in !important;
+    margin: 0 !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    border: 1.5px solid #000000 !important;
+    box-shadow: none !important;
+    overflow: hidden !important;
+    display: flex !important;
+    flex-direction: column !important;
+    justify-content: space-between !important;
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+
+  @page om-receipt-80mm {
+    size: 80mm auto;
+    margin: 2mm;
+  }
+
+  .thermal-receipt-80mm {
+    page: om-receipt-80mm;
+    width: 76mm !important;
+    max-width: 76mm !important;
+    padding: 2mm !important;
+    margin: 0 !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace !important;
+    font-size: 9pt !important;
+    line-height: 1.25 !important;
+    box-shadow: none !important;
+  }
 }

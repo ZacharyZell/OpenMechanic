@@ -21,6 +21,7 @@ import {
   type DbLineItemRow,
 } from '../financial-service.js';
 import { consumeRoPartStockAtInvoice } from '../inventory-service.js';
+import { triggerAutoSyncOnFinalize } from '../qbo-service.js';
 import { harvestConfirmedFixesForRo } from '../repair-info-harvester.js';
 
 const FinalizeInvoiceBodySchema = z.object({
@@ -392,6 +393,12 @@ export function registerInvoicesExportsRoutes(app: FastifyInstance, ctx: AppCont
       roId: id,
       invoiceId: invoice.id,
       invoiceNumber: invoice.invoice_number,
+    });
+
+    await triggerAutoSyncOnFinalize(ctx, {
+      shopId: session.shopId,
+      userId: session.userId,
+      invoiceId: String(invoice.id),
     });
 
     return reply.code(201).send({ invoice });

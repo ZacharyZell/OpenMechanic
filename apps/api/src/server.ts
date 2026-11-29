@@ -60,6 +60,7 @@ export interface BuildAppOptions {
   complaintsFetcher?: NhtsaComplaintsFetcher;
   tsbFeedFetcher?: typeof fetch;
   hydrateFetchFn?: typeof fetch;
+  qboFetchFn?: typeof fetch;
   logger?: boolean;
 }
 
@@ -82,6 +83,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<{
     portalPool: pools.portalPool,
     mediaStore,
     events,
+    qboFetchFn: options.qboFetchFn ?? fetch,
   };
 
   const app = Fastify({

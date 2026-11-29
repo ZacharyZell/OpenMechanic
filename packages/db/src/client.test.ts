@@ -37,6 +37,8 @@ import {
   roProcedureProgress,
   dtcDiagnosticTrees,
   confirmedFixes,
+  qboOauthStates,
+  qboSyncSettings,
   US_VEHICLE_SERVICE_SPECS,
   US_MAINTENANCE_SCHEDULES,
   NHTSA_ODI_TSB_SAMPLES,
@@ -168,7 +170,9 @@ describe('Drizzle schema exports', () => {
     expect(getTableName(roProcedureProgress)).toBe('ro_procedure_progress');
     expect(getTableName(dtcDiagnosticTrees)).toBe('dtc_diagnostic_trees');
     expect(getTableName(confirmedFixes)).toBe('confirmed_fixes');
-    expect(Object.keys(schema).length).toBeGreaterThanOrEqual(50);
+    expect(getTableName(qboOauthStates)).toBe('qbo_oauth_states');
+    expect(getTableName(qboSyncSettings)).toBe('qbo_sync_settings');
+    expect(Object.keys(schema).length).toBeGreaterThanOrEqual(52);
   });
 
   it('exposes V1.14 built-in 5 safe SVGs, 12 generic SOPs, and 12 DTC trees (DEBRAND_CLEAN)', () => {

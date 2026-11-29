@@ -2,7 +2,7 @@
 
 An all-in-one, self-hostable and cloud-ready open-source **Shop Management System (SMS)**, **Bay Digital Vehicle Inspection (DVI) PWA**, **Customer Approval & Payment Portal**, and **Parts Procurement & Core-Return Ledger** for independent automotive repair shops.
 
-> **Release V1.14 (`v0.14.0`) — ALLDATA-Grade Repair Info Software Engine** — Adds **Interactive Repair Info Engine** (`/counter/repair-info` deep-linked from Counter RO & Bay DVI): **Interactive Wiring Diagram & Pinout Viewer** (`Z57` pan/zoom/wire-highlight, 5 original Apache-2.0 generic educational circuits, strict `422 UNSAFE_SVG_CONTENT` SVG XSS firewall), **Step-by-Step Repair Procedures & Torque Verification** (`Z58` 12 original general SOPs, tenant-isolated `shop_fsm_documents` FSM import, and per-RO step checklist + `FT_LB`/`NM`/`IN_LB` `In Spec` verification), and **DTC Diagnostic Trees, Auto-Harvested Confirmed Fixes & Commercial Adapter Hydration** (`Z59` Pass/Fail troubleshooting, 1-click Add-to-RO, and `428`-gated `MOTOR DaaS`/`Autodata`/`HaynesPro` + badged `SANDBOX` preview) — building on V1.13 R.O. Writer Parity, V1.12 Automotive Data Hub, V1.11 Android APK, V1.10 Scheduler & Campaigns, and V1.9 `/drivers` PWA.
+> **Release V1.15 (`v0.15.0`) — 1-Click QuickBooks Online OAuth 2.0, Auto Token Refresh, Live QBO v3 Push/Pull & Chart-of-Accounts Auto-Mapper** — Adds dual-mode **1-Click Intuit OAuth 2.0** (Platform-Managed `QBO_CLIENT_ID`/`SECRET` or 3-Step Self-Hosted BYO Setup with 1-click Redirect URL copy, single-use `state_hash` CSRF binding, strict Intuit host allowlist, and automatic 60-minute rolling token refresh), **8-Slot Chart-of-Accounts Auto-Mapper** (`Parts`/`Labor`/`Sublet`/`Fees`/`Tax Payable`/`Core Liability`/`Discounts`/`Clearing Bank`), and **Live QBO v3 Push/Pull + Auto-Sync** (push on invoice finalize, daily local-hour worker sync via `qbo-scheduler`, idempotent `Payment` reconciliation closing `INVOICED -> CLOSED`, and `QBO_INVALID_GRANT` health badges) — building on V1.14 ALLDATA Repair Info Engine, V1.13 R.O. Writer Parity, V1.12 Automotive Data Hub, V1.11 Android APK, and V1.10 Scheduler & Campaigns.
 
 ---
 
@@ -105,6 +105,12 @@ An all-in-one, self-hostable and cloud-ready open-source **Shop Management Syste
 | Pass/Fail DTC Trees, Confirmed Fixes & Adapter Hydration (`Z59`) |
 | --- |
 | ![DTC Trees and Confirmed Fixes](docs/screenshots/full-repair-info-fixes-daylight.png) |
+
+### 1-Click QuickBooks Online OAuth 2.0, COA Auto-Mapper & Live Sync (`Z60`)
+
+| 1-Click QBO OAuth & 8-Slot COA Auto-Mapper (`/counter/settings`) | Live QBO Two-Way Accounting Sync Panel (`/counter/reports`) |
+| --- | --- |
+| ![QBO Settings and COA Mapper](docs/screenshots/Z60-QBO-SETTINGS-CARD.png) | ![QBO Live Two-Way Sync Panel](docs/screenshots/Z60-QBO-SYNC-PANEL.png) |
 
 ---
 

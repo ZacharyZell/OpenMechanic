@@ -26,6 +26,10 @@ export interface ApiConfig {
   keyring: SecretKeyring;
   allowDemoPasswordAuth: boolean;
   demoPassword: string;
+  qboClientId: string | null;
+  qboClientSecret: string | null;
+  qboEnvironment: 'production' | 'sandbox';
+  qboRedirectUri: string | null;
 }
 
 const DEV_FALLBACK_SESSION_SECRET =
@@ -114,5 +118,10 @@ export function loadConfig(
     allowDemoPasswordAuth:
       demoFlag === 'true' || (demoFlag !== 'false' && !isProd),
     demoPassword: env['DEMO_PASSWORD'] ?? 'demo1234',
+    qboClientId: env['QBO_CLIENT_ID']?.trim() || null,
+    qboClientSecret: env['QBO_CLIENT_SECRET']?.trim() || null,
+    qboEnvironment:
+      env['QBO_ENVIRONMENT']?.trim().toLowerCase() === 'sandbox' ? 'sandbox' : 'production',
+    qboRedirectUri: env['QBO_REDIRECT_URI']?.trim() || null,
   };
 }

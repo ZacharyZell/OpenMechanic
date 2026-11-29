@@ -42,6 +42,14 @@ import {
   VerifiedFixPartSchema,
   sanitizeWiringSvgForRender,
   validateAndSanitizeWiringSvg,
+  QboAccountOptionSchema,
+  QboCoaMappingSchema,
+  QboOAuthConfigDtoSchema,
+  QboOAuthStartBodySchema,
+  QboSyncSettingsDtoSchema,
+  UpdateQboSyncSettingsBodySchema,
+  isValidQboReturnTo,
+  normalizeQboReturnTo,
   UpsertScheduleExceptionBodySchema,
   buildApprovalCopyPayload,
   buildSmsShareUri,
@@ -1354,6 +1362,106 @@ describe('@openmechanic/contracts', () => {
           model: 'Camry',
         }).mode,
       ).toBe('LIVE');
+    });
+  });
+
+  describe('V1.15 QuickBooks OAuth 2.0, COA Auto-Mapper & Auto-Sync Contracts', () => {
+    it('enforces strict relative /counter/(settings|reports) open-redirect guard on QboOAuthStartBodySchema', () => {
+      expect(QboOAuthStartBodySchema.parse({}).return_to).toBe('/counter/settings');
+      expect(
+        QboOAuthStartBodySchema.parse({
+          environment: 'sandbox',
+          return_to: '/counter/reports?tab=qbo',
+        }),
+      ).toEqual({
+        environment: 'sandbox',
+        return_to: '/counter/reports?tab=qbo',
+      });
+      expect(normalizeQboReturnTo(null)).toBe('/counter/settings');
+      expect(isValidQboReturnTo('/counter/settings?tab=byo_integrations')).toBe(true);
+
+      const disallowed = [
+        'https://evil.example/counter/settings',
+        '//evil.example',
+        '/counter/../admin',
+        '/portal/login',
+        'javascript:alert(1)',
+        '/counter/settings\nHost:evil',
+      ];
+      for (const bad of disallowed) {
+        expect(isValidQboReturnTo(bad)).toBe(false);
+        expect(() => QboOAuthStartBodySchema.parse({ return_to: bad })).toThrow();
+      }
+    });
+
+    it('validates QboCoaMappingSchema (8 slots), QboAccountOptionSchema, QboOAuthConfigDtoSchema, and UpdateQboSyncSettingsBodySchema', () => {
+      const mapping = QboCoaMappingSchema.parse({
+        partsSalesAccount: '101',
+        laborSalesAccount: '102',
+        clearingBankAccount: '35',
+      });
+      expect(mapping.partsSalesAccount).toBe('101');
+      expect(mapping.discountsAccount).toBeNull();
+
+      const acct = QboAccountOptionSchema.parse({
+        id: '35',
+        name: 'Undeposited Funds',
+        fully_qualified_name: 'Undeposited Funds',
+        account_type: 'Other Current Asset',
+        account_sub_type: 'UndepositedFunds',
+      });
+      expect(acct.active).toBe(true);
+
+      expect(
+        UpdateQboSyncSettingsBodySchema.parse({
+          auto_sync_on_finalize: true,
+          daily_auto_sync_enabled: true,
+          daily_sync_hour_local: 22,
+          coa_mapping: { clearingBankAccount: '35' },
+        }).daily_sync_hour_local,
+      ).toBe(22);
+
+      expect(() =>
+        UpdateQboSyncSettingsBodySchema.parse({ daily_sync_hour_local: 24 }),
+      ).toThrow();
+      expect(() =>
+        UpdateQboSyncSettingsBodySchema.parse({ daily_sync_hour_local: -1 }),
+      ).toThrow();
+
+      expect(
+        QboOAuthConfigDtoSchema.parse({
+          oauth_mode: 'platform',
+          platform_configured: true,
+          byo_configured: false,
+          can_connect: true,
+          connected: false,
+          reconnect_required: false,
+          token_health: 'DISCONNECTED',
+          environment: 'production',
+          redirect_uri: 'http://localhost:3000/api/v1/accounting/qbo/oauth/callback',
+          company_name: null,
+          realm_id_masked: null,
+          access_token_expires_at: null,
+          refresh_token_expires_at: null,
+          last_refresh_error: null,
+        }).token_health,
+      ).toBe('DISCONNECTED');
+
+      expect(
+        QboSyncSettingsDtoSchema.parse({
+          shop_id: SHOP_ID,
+          auto_sync_on_finalize: false,
+          daily_auto_sync_enabled: false,
+          daily_sync_hour_local: 22,
+          coa_mapping: {},
+          cached_accounts: [acct],
+          accounts_fetched_at: null,
+          last_auto_sync_at: null,
+          last_auto_sync_status: null,
+          last_auto_sync_error: null,
+          updated_at: '2026-11-28T12:00:00Z',
+        }).cached_accounts,
+      ).toHaveLength(1);
     });
   });
 });

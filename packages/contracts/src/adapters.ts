@@ -13,6 +13,7 @@ import type {
   CommercialProcedureEntry,
   CommercialWiringDiagramEntry,
 } from './v114.js';
+import type { QboAccountOption, QboCoaMapping } from './v115.js';
 
 // ---------------------------------------------------------------------------
 // Shared Adapter Types
@@ -395,6 +396,11 @@ export interface QboSyncCredentials {
   refreshToken?: string;
   realmId: string;
   sandbox?: boolean;
+  accessTokenExpiresAt?: string | null;
+  refreshTokenExpiresAt?: string | null;
+  companyName?: string | null;
+  coaMapping?: Partial<QboCoaMapping> | null;
+  qboAccounts?: readonly QboAccountOption[];
 }
 
 export interface QboSyncResult {
@@ -411,18 +417,21 @@ export interface QuickBooksSyncAdapter {
     lines: readonly Record<string, unknown>[];
     customer: Record<string, unknown>;
     creds: QboSyncCredentials;
+    qboCustomerId?: string;
   }): Promise<QboSyncResult>;
   syncPayment(input: {
     payment: Record<string, unknown>;
     qboInvoiceId: string;
     customer: Record<string, unknown>;
     creds: QboSyncCredentials;
+    qboCustomerId?: string;
   }): Promise<QboSyncResult>;
   syncBill(input: {
     po: Record<string, unknown>;
     poLines: readonly Record<string, unknown>[];
     vendor: Record<string, unknown>;
     creds: QboSyncCredentials;
+    qboVendorId?: string;
   }): Promise<QboSyncResult>;
   pullUpdates(input: {
     sinceIso?: string;

@@ -8,6 +8,7 @@ import {
   ArrowUpFromLine,
   BookOpen,
   CheckCircle2,
+  Link2,
   RefreshCw,
 } from 'lucide-react';
 import { Badge, Button, Card, CardHeader, CardTitle, Select } from '@/components/ui';
@@ -17,6 +18,8 @@ import {
   qboApi,
   type AccountingSyncMode,
   type AccountingSyncRecordDto,
+  type QboOAuthConfigDto,
+  type QboTokenHealth,
 } from '@/lib/api-client';
 
 function syncStatusVariant(
@@ -34,24 +37,69 @@ function syncStatusVariant(
   }
 }
 
+function tokenHealthVariant(
+  health: QboTokenHealth,
+): 'pass' | 'warn' | 'urgent' | 'neutral' {
+  switch (health) {
+    case 'HEALTHY':
+      return 'pass';
+    case 'EXPIRING_SOON':
+      return 'warn';
+    case 'RECONNECT_REQUIRED':
+    case 'REFRESH_EXPIRED':
+      return 'urgent';
+    default:
+      return 'neutral';
+  }
+}
+
 export function QboSyncPanel() {
   const [configured, setConfigured] = useState(false);
+  const [companyName, setCompanyName] = useState<string | null>(null);
   const [accountLabel, setAccountLabel] = useState<string | null>(null);
   const [environment, setEnvironment] = useState<string>('sandbox');
+  const [tokenHealth, setTokenHealth] = useState<QboTokenHealth>('DISCONNECTED');
+  const [oauthConfig, setOauthConfig] = useState<QboOAuthConfigDto | null>(null);
+  const [coaMappedCount, setCoaMappedCount] = useState<number>(0);
   const [records, setRecords] = useState<AccountingSyncRecordDto[]>([]);
   const [mode, setMode] = useState<AccountingSyncMode>('LIVE');
   const [loading, setLoading] = useState(true);
-  const [busy, setBusy] = useState<'push' | 'pull' | null>(null);
+  const [busy, setBusy] = useState<'push' | 'pull' | 'connect' | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const qs = new URLSearchParams(window.location.search);
+    const qboOutcome = qs.get('qbo');
+    if (qboOutcome === 'connected') {
+      setStatusMessage(
+        'QuickBooks Online OAuth 2.0 connected. Live sync and automatic token refresh are active.',
+      );
+    } else if (qboOutcome === 'error') {
+      const reason = qs.get('reason') ?? 'OAuth authorization was not completed.';
+      setErrorMsg(`QuickBooks OAuth failed: ${reason}`);
+    }
+  }, []);
+
   const loadStatus = useCallback(async () => {
     try {
-      const res = await qboApi.getStatus();
+      const [res, cfg] = await Promise.all([
+        qboApi.getStatus(),
+        qboApi.getOAuthConfig().catch(() => null),
+      ]);
       setConfigured(res.connected);
+      setCompanyName(res.company_name ?? cfg?.company_name ?? null);
       setAccountLabel(res.account_label ?? res.masked_preview);
       setEnvironment(res.environment);
+      setTokenHealth(
+        res.token_health ??
+          cfg?.token_health ??
+          (res.connected ? 'HEALTHY' : 'DISCONNECTED'),
+      );
+      setCoaMappedCount(res.coa_mapped_count ?? 0);
       setRecords(res.records);
+      if (cfg) setOauthConfig(cfg);
     } catch (err) {
       setErrorMsg(
         err instanceof ApiError
@@ -83,6 +131,27 @@ export function QboSyncPanel() {
       return undefined;
     }
   }, [loadStatus]);
+
+  async function handleQuickConnect() {
+    setBusy('connect');
+    setErrorMsg(null);
+    try {
+      const res = await qboApi.startOAuth({
+        environment: oauthConfig?.environment ?? 'sandbox',
+        return_to: '/counter/reports',
+      });
+      if (typeof window !== 'undefined') {
+        window.location.assign(res.authorize_url);
+      }
+    } catch (err) {
+      setErrorMsg(
+        err instanceof ApiError
+          ? err.message
+          : 'Unable to start QuickBooks OAuth flow.',
+      );
+      setBusy(null);
+    }
+  }
 
   async function handlePush() {
     setBusy('push');
@@ -127,6 +196,17 @@ export function QboSyncPanel() {
     }
   }
 
+  const reconnectRequired =
+    Boolean(oauthConfig?.reconnect_required) ||
+    tokenHealth === 'RECONNECT_REQUIRED' ||
+    tokenHealth === 'REFRESH_EXPIRED';
+
+  const companyBadgeLabel = configured
+    ? `Connected: ${companyName ?? accountLabel ?? 'QuickBooks Online'}`
+    : reconnectRequired
+      ? 'Reconnect Required'
+      : 'Not Connected';
+
   return (
     <Card
       density="compact"
@@ -134,21 +214,37 @@ export function QboSyncPanel() {
       data-testid="z55-qbo-sync-panel"
       className="min-w-0"
     >
-      <CardHeader className="flex-wrap gap-2">
+      <CardHeader className="flex-wrap gap-2" data-testid="z60-qbo-panel-header">
         <div className="flex flex-wrap items-center gap-2 min-w-0">
           <BookOpen
             className="h-4 w-4 text-[var(--accent-primary)] shrink-0"
             aria-hidden="true"
           />
           <CardTitle>QuickBooks Online (QBO) Two-Way Accounting Sync</CardTitle>
-          <Badge variant={configured ? 'pass' : 'neutral'} size="sm" mono>
-            {configured
-              ? `QBO CONNECTED${accountLabel ? ` · ${accountLabel}` : ''}`
-              : '428 BYO CREDENTIALS'}
+          <Badge
+            variant={configured ? 'pass' : reconnectRequired ? 'urgent' : 'neutral'}
+            size="sm"
+            mono
+            data-testid="qbo-company-badge"
+          >
+            {companyBadgeLabel}
+          </Badge>
+          <Badge
+            variant={tokenHealthVariant(tokenHealth)}
+            size="sm"
+            mono
+            data-testid="qbo-token-health-badge"
+          >
+            {tokenHealth}
           </Badge>
           {environment && (
             <Badge variant="neutral" size="sm" mono>
               {environment.toUpperCase()}
+            </Badge>
+          )}
+          {coaMappedCount > 0 && (
+            <Badge variant="outline" size="sm" mono>
+              {coaMappedCount}/8 COA Mapped
             </Badge>
           )}
           {mode === 'SANDBOX' && (
@@ -164,6 +260,30 @@ export function QboSyncPanel() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {(!configured || reconnectRequired) && (
+            oauthConfig?.can_connect ? (
+              <Button
+                type="button"
+                variant="primary"
+                size="compact"
+                loading={busy === 'connect'}
+                onClick={() => void handleQuickConnect()}
+                leftIcon={<Link2 className="h-3.5 w-3.5" aria-hidden="true" />}
+                data-testid="qbo-panel-connect-btn"
+              >
+                {reconnectRequired ? 'Reconnect QuickBooks' : 'Connect to QuickBooks'}
+              </Button>
+            ) : (
+              <Link
+                href="/counter/settings?tab=byo_integrations"
+                data-testid="qbo-panel-setup-link"
+                className="min-h-[34px] px-2.5 rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface-alt)] text-xs font-semibold text-[var(--accent-primary)] inline-flex items-center gap-1.5 hover:underline"
+              >
+                <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Set Up QuickBooks</span>
+              </Link>
+            )
+          )}
           <div className="w-40">
             <Select
               aria-label="QuickBooks Sync Mode"
@@ -233,18 +353,16 @@ export function QboSyncPanel() {
             {errorMsg ??
               statusMessage ??
               (configured
-                ? 'QuickBooks Online BYO OAuth credentials configured. Push finalized invoices, payments, and PO bills or run a SANDBOX dry-run.'
-                : 'QuickBooks BYO credentials are not configured (HTTP 428 guard in LIVE mode). Configure keys in Settings or switch mode to SANDBOX.')}
+                ? 'QuickBooks Online OAuth tokens active with automatic 60-min refresh. Push finalized invoices, payments, and PO bills or run a SANDBOX dry-run.'
+                : 'QuickBooks Online is not connected (HTTP 428 guard in LIVE mode). Connect via 1-click OAuth, configure BYO keys in Settings, or switch mode to SANDBOX.')}
           </span>
         </div>
-        {!configured && (
-          <Link
-            href="/counter/settings"
-            className="font-semibold underline hover:no-underline shrink-0"
-          >
-            Configure in Settings →
-          </Link>
-        )}
+        <Link
+          href="/counter/settings?tab=byo_integrations"
+          className="font-semibold underline hover:no-underline shrink-0"
+        >
+          QBO Settings &amp; COA →
+        </Link>
       </div>
 
       {loading ? (

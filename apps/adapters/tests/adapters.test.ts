@@ -18,14 +18,23 @@ import {
   StripePaymentProvider,
   StripeTerminalAdapter,
   WorldpacAdapter,
+  assertAllowedIntuitUrl,
   assertOfficialLaborApiOnly,
   buildAdaptersServer,
   buildBalancedJournalPayload,
   buildHelcimCheckoutPayload,
+  buildQboAuthorizeUrl,
   buildSquareCheckoutPayload,
   buildStripeCheckoutPayload,
   buildTwilioSmsRequest,
+  exchangeAuthorizationCode,
+  fetchAccounts,
+  fetchCompanyInfo,
+  intuitFetch,
   parseVendorPriceSheetCsv,
+  refreshOAuthTokens,
+  revokeOAuthToken,
+  suggestCoaMapping,
   validateCoaMapping,
 } from '../src/index.js';
 
@@ -922,6 +931,184 @@ describe('OpenMechanic @openmechanic/adapters (Apache-2.0 out-of-process runtime
           { shopId: 's-1', userId: 'u-1', plaintextCredentials: { api_key: 'mk', partner_id: 'mp' } },
         ),
       ).rejects.toThrow(/script|UNSAFE/i);
+    });
+  });
+
+  describe('V1.15 QuickBooks Online OAuth 2.0, Intuit SSRF Firewall & COA Auto-Mapper', () => {
+    it('blocks non-Intuit hosts, http:// URLs, and 3xx redirects with QBO_HOST_FORBIDDEN / QBO_REDIRECT_BLOCKED', async () => {
+      expect(() => assertAllowedIntuitUrl('https://quickbooks.api.intuit.com/v3/company/123/invoice')).not.toThrow();
+      expect(() => assertAllowedIntuitUrl('http://quickbooks.api.intuit.com/v3')).toThrow(AccountingAdapterError);
+      expect(() => assertAllowedIntuitUrl('https://169.254.169.254/latest')).toThrow(AccountingAdapterError);
+      expect(() => assertAllowedIntuitUrl('https://evil.example/oauth')).toThrow(AccountingAdapterError);
+
+      await expect(
+        intuitFetch(
+          async () => new Response(null, { status: 302, headers: { Location: 'https://169.254.169.254' } }),
+          'https://quickbooks.api.intuit.com/v3/company/123/query',
+        ),
+      ).rejects.toThrow(/redirect/i);
+
+      const authUrl = buildQboAuthorizeUrl({
+        clientId: 'cid-123',
+        redirectUri: 'http://localhost:3000/api/v1/accounting/qbo/oauth/callback',
+        state: 'st-xyz',
+      });
+      expect(authUrl).toContain('https://appcenter.intuit.com/connect/oauth2?');
+      expect(authUrl).toContain('scope=com.intuit.quickbooks.accounting');
+    });
+
+    it('handles OAuth code exchange, rolling refresh rotation, invalid_grant 401, and token revoke', async () => {
+      const fetchExchange = async () =>
+        new Response(
+          JSON.stringify({
+            access_token: 'tok-access-1',
+            refresh_token: 'tok-refresh-1',
+            expires_in: 3600,
+            x_refresh_token_expires_in: 8726400,
+            token_type: 'bearer',
+          }),
+          { status: 200 },
+        );
+      const ex = await exchangeAuthorizationCode({
+        clientId: 'cid',
+        clientSecret: 'csec',
+        code: 'auth-code-1',
+        redirectUri: 'http://localhost:3000/api/v1/accounting/qbo/oauth/callback',
+        fetchFn: fetchExchange,
+      });
+      expect(ex).toMatchObject({ accessToken: 'tok-access-1', refreshToken: 'tok-refresh-1', expiresIn: 3600 });
+
+      const refOk = await refreshOAuthTokens({
+        clientId: 'cid',
+        clientSecret: 'csec',
+        refreshToken: 'tok-refresh-1',
+        fetchFn: async () =>
+          new Response(
+            JSON.stringify({
+              access_token: 'tok-access-2',
+              refresh_token: 'tok-refresh-2',
+              expires_in: 3600,
+            }),
+            { status: 200 },
+          ),
+      });
+      expect(refOk).toMatchObject({ accessToken: 'tok-access-2', refreshToken: 'tok-refresh-2' });
+
+      await expect(
+        refreshOAuthTokens({
+          clientId: 'cid',
+          clientSecret: 'csec',
+          refreshToken: 'tok-revoked',
+          fetchFn: async () =>
+            new Response(JSON.stringify({ error: 'invalid_grant' }), { status: 400 }),
+        }),
+      ).rejects.toMatchObject({ code: 'QBO_INVALID_GRANT', statusCode: 401 });
+
+      const revRes = await revokeOAuthToken({
+        clientId: 'cid',
+        clientSecret: 'csec',
+        token: 'tok-refresh-2',
+        fetchFn: async () => new Response('', { status: 200 }),
+      });
+      expect(revRes.revoked).toBe(true);
+    });
+
+    it('fetches QBO company info + accounts, computes deterministic 8-slot COA auto-mapping, escapes SQL quotes, and builds COA-mapped payloads', async () => {
+      const sampleAccounts = [
+        { Id: '10', Name: 'Parts Sales Income', FullyQualifiedName: 'Parts Sales Income', AccountType: 'Income', AccountSubType: 'SalesOfProductIncome', Active: true },
+        { Id: '11', Name: 'Service & Labor Revenue', FullyQualifiedName: 'Service & Labor Revenue', AccountType: 'Income', AccountSubType: 'ServiceFeeIncome', Active: true },
+        { Id: '12', Name: 'Sublet Repairs Income', FullyQualifiedName: 'Sublet Repairs Income', AccountType: 'Income', AccountSubType: 'ServiceFeeIncome', Active: true },
+        { Id: '13', Name: 'Shop Supplies & EPA Fees', FullyQualifiedName: 'Shop Supplies & EPA Fees', AccountType: 'Income', AccountSubType: 'ServiceFeeIncome', Active: true },
+        { Id: '20', Name: 'California Sales Tax Payable', FullyQualifiedName: 'California Sales Tax Payable', AccountType: 'Other Current Liability', AccountSubType: 'SalesTaxPayable', Active: true },
+        { Id: '21', Name: 'Core Deposit Liability', FullyQualifiedName: 'Core Deposit Liability', AccountType: 'Other Current Liability', AccountSubType: 'OtherCurrentLiabilities', Active: true },
+        { Id: '14', Name: 'Customer Discounts Given', FullyQualifiedName: 'Customer Discounts Given', AccountType: 'Income', AccountSubType: 'DiscountsRefundsGiven', Active: true },
+        { Id: '35', Name: 'Undeposited Funds', FullyQualifiedName: 'Undeposited Funds', AccountType: 'Other Current Asset', AccountSubType: 'UndepositedFunds', Active: true },
+      ];
+
+      const info = await fetchCompanyInfo({
+        creds: { accessToken: 'tok', realmId: '913035', sandbox: true },
+        fetchFn: async () =>
+          new Response(JSON.stringify({ CompanyInfo: { CompanyName: 'Bayshore Auto Works', Country: 'US' } }), { status: 200 }),
+      });
+      expect(info.companyName).toBe('Bayshore Auto Works');
+
+      const accts = await fetchAccounts({
+        creds: { accessToken: 'tok', realmId: '913035', sandbox: true },
+        fetchFn: async () => new Response(JSON.stringify({ QueryResponse: { Account: sampleAccounts } }), { status: 200 }),
+      });
+      const mapping = suggestCoaMapping(accts);
+      expect(mapping).toEqual({
+        partsSalesAccount: '10',
+        laborSalesAccount: '11',
+        subletSalesAccount: '12',
+        feesAccount: '13',
+        salesTaxPayableAccount: '20',
+        coreLiabilityAccount: '21',
+        discountsAccount: '14',
+        clearingBankAccount: '35',
+      });
+
+      const seenQueries: string[] = [];
+      const qbo = new QuickBooksAdapter({
+        fetchFn: async (input: string | URL | Request, init?: RequestInit) => {
+          const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+          seenQueries.push(decodeURIComponent(url));
+          if (url.includes('/query') && decodeURIComponent(url).includes('Vendor')) {
+            return new Response(
+              JSON.stringify({ QueryResponse: { Vendor: [{ Id: 'v-88', DisplayName: "O'Reilly Auto Parts" }] } }),
+              { status: 200 },
+            );
+          }
+          if (url.includes('/query') && decodeURIComponent(url).includes('FROM Invoice')) {
+            return new Response(
+              JSON.stringify({ QueryResponse: { Invoice: [{ Id: 'qbo-inv-9', DocNumber: '1001', Balance: 0, TotalAmt: 245.5, SyncToken: '2' }] } }),
+              { status: 200 },
+            );
+          }
+          if (url.includes('/query') && decodeURIComponent(url).includes('FROM Payment')) {
+            return new Response(
+              JSON.stringify({
+                QueryResponse: {
+                  Payment: [{ Id: 'qbo-pay-7', TotalAmt: 245.5, TxnDate: '2026-11-28', Line: [{ LinkedTxn: [{ TxnId: 'qbo-inv-9', TxnType: 'Invoice' }] }] }],
+                },
+              }),
+              { status: 200 },
+            );
+          }
+          if (init?.method === 'POST') {
+            return new Response(JSON.stringify({ Invoice: { Id: 'inv-live-1', SyncToken: '0' } }), { status: 200 });
+          }
+          return new Response(JSON.stringify({}), { status: 200 });
+        },
+      });
+
+      const vendorRef = await qbo.resolveVendorRef(
+        { name: "O'Reilly Auto Parts" },
+        { accessToken: 'tok', realmId: '913035', sandbox: true },
+      );
+      expect(vendorRef).toEqual({ value: 'v-88', name: "O'Reilly Auto Parts" });
+      expect(seenQueries.some((q) => q.includes("O\\'Reilly Auto Parts"))).toBe(true);
+
+      const invPayload = qbo.buildQboInvoicePayload(
+        { id: 'inv-1', invoice_number: 1001, tax_cents: 1200, discount_cents: 500, grand_total_cents: 14700 },
+        [{ line_type: 'PART', description: 'Brake Rotor', qty: 1, line_subtotal_cents: 14000 }],
+        { id: 'cust-1', first_name: 'Elena', last_name: 'Vance' },
+        { coaMapping: mapping, qboAccounts: accts, qboCustomerId: 'c-42' },
+      ) as { CustomerRef: { value: string }; Line: Array<{ SalesItemLineDetail?: { ItemRef: { value?: string } } }> };
+      expect(invPayload.CustomerRef.value).toBe('c-42');
+      expect(invPayload.Line[0]?.SalesItemLineDetail?.ItemRef.value).toBe('10');
+
+      const payPayload = qbo.buildQboPaymentPayload(
+        { id: 'pay-1', amount_cents: 14700, tip_cents: 0 },
+        'qbo-inv-9',
+        { id: 'cust-1', first_name: 'Elena', last_name: 'Vance' },
+        { coaMapping: mapping, qboAccounts: accts, qboCustomerId: 'c-42' },
+      ) as { DepositToAccountRef?: { value?: string } };
+      expect(payPayload.DepositToAccountRef?.value).toBe('35');
+
+      const pulled = await qbo.pullUpdates({ creds: { accessToken: 'tok', realmId: '913035', sandbox: true } });
+      expect(pulled.payments).toHaveLength(1);
+      expect(pulled.invoices[0]).toMatchObject({ externalInvoiceId: 'qbo-inv-9', docNumber: '1001', balanceCents: 0 });
     });
   });
 });

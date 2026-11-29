@@ -24,7 +24,7 @@ describe('Stage 2A SECURITY DEFINER Hardening & Tenant Secret Encryption AAD/Rot
     }
   });
 
-  it('verifies search_path pinning and PUBLIC privilege revocation on all 5 SECURITY DEFINER helpers', async () => {
+  it('verifies search_path pinning and PUBLIC privilege revocation on all 6 SECURITY DEFINER helpers', async () => {
     const fnRes = await pg.adminPool.query<{
       proname: string;
       prosecdef: boolean;
@@ -48,12 +48,13 @@ describe('Stage 2A SECURITY DEFINER Hardening & Tenant Secret Encryption AAD/Rot
            'list_user_shops',
            'resolve_webhook_shop',
            'resolve_approval_token',
-           'resolve_unsubscribe_token'
+           'resolve_unsubscribe_token',
+           'list_qbo_daily_sync_candidates'
          )
        ORDER BY p.proname`,
     );
 
-    expect(fnRes.rows).toHaveLength(5);
+    expect(fnRes.rows).toHaveLength(6);
     for (const fn of fnRes.rows) {
       expect(fn.prosecdef, `${fn.proname} must be SECURITY DEFINER`).toBe(true);
       expect(fn.proconfig ?? [], `${fn.proname} must pin search_path`).toContain(

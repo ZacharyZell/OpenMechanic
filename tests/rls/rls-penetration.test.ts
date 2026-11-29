@@ -319,6 +319,8 @@ describe('Stage 2A Cross-Tenant RLS Penetration & Least-Privilege Role Enforceme
       'ro_procedure_progress',
       'dtc_diagnostic_trees',
       'confirmed_fixes',
+      'qbo_oauth_states',
+      'qbo_sync_settings',
     ]) {
       await expect(pg.portalPool.query(`SELECT count(*) FROM ${tbl}`)).rejects.toMatchObject({
         code: '42501',
@@ -482,5 +484,73 @@ describe('Stage 2A Cross-Tenant RLS Penetration & Least-Privilege Role Enforceme
         }),
       ).rejects.toMatchObject({ code: '42501' });
     }
+  });
+
+  it('enforces V1.15 0015 strict cross-tenant isolation and 42501 INSERT/UPDATE guards on qbo_oauth_states & qbo_sync_settings', async () => {
+    const { shopAId, shopBId, advisorAId, advisorBId } = pg.seed;
+    const stateHash = 'sha256_rls_v115_test_state_hash';
+
+    let stateId = '';
+    await withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+      stateId = (
+        await client.query<{ id: string }>(
+          `INSERT INTO qbo_oauth_states (
+             shop_id, user_id, state_hash, environment, redirect_uri, return_to, expires_at
+           ) VALUES ($1, $2, $3, 'sandbox', 'http://127.0.0.1:3100/api/v1/accounting/qbo/oauth/callback', '/counter/settings', now() + interval '10 minutes')
+           RETURNING id`,
+          [shopAId, advisorAId, stateHash],
+        )
+      ).rows[0]!.id;
+
+      await client.query(
+        `INSERT INTO qbo_sync_settings (
+           shop_id, auto_sync_on_finalize, daily_auto_sync_enabled, daily_sync_hour_local
+         ) VALUES ($1, true, true, 22)
+         ON CONFLICT (shop_id) DO UPDATE SET auto_sync_on_finalize = EXCLUDED.auto_sync_on_finalize`,
+        [shopAId],
+      );
+    });
+
+    // Shop B sees 0 rows on both qbo_oauth_states and qbo_sync_settings
+    await withTenantTx(pg.appPool, shopBId, advisorBId, async (client) => {
+      const states = await client.query('SELECT id FROM qbo_oauth_states WHERE id = $1', [stateId]);
+      const settings = await client.query('SELECT shop_id FROM qbo_sync_settings WHERE shop_id = $1', [shopAId]);
+      expect(states.rows).toHaveLength(0);
+      expect(settings.rows).toHaveLength(0);
+    });
+
+    // Cross-tenant INSERT with Shop B shop_id inside Shop A tx fails with 42501
+    await expect(
+      withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+        await client.query(
+          `INSERT INTO qbo_oauth_states (
+             shop_id, user_id, state_hash, environment, redirect_uri, return_to, expires_at
+           ) VALUES ($1, $2, 'spoofed_hash_v115', 'production', 'http://localhost/cb', '/counter/settings', now() + interval '10 minutes')`,
+          [shopBId, advisorBId],
+        );
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    await expect(
+      withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+        await client.query(
+          `INSERT INTO qbo_sync_settings (shop_id, auto_sync_on_finalize) VALUES ($1, true)`,
+          [shopBId],
+        );
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    // Cross-tenant UPDATE attempting to rewrite shop_id to Shop B fails with 42501
+    await expect(
+      withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+        await client.query('UPDATE qbo_oauth_states SET shop_id = $1 WHERE id = $2', [shopBId, stateId]);
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    await expect(
+      withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+        await client.query('UPDATE qbo_sync_settings SET shop_id = $1 WHERE shop_id = $2', [shopBId, shopAId]);
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
   });
 });

@@ -1,4 +1,8 @@
 import { pathToFileURL } from 'node:url';
+import {
+  parseEncryptionKeyringFromEnv,
+  type SecretKeyring,
+} from '@openmechanic/contracts';
 import { createDbPool } from '@openmechanic/db';
 import type { Pool } from 'pg';
 import {
@@ -33,6 +37,13 @@ import {
   type NhtsaScheduledRunOutcome,
   type RunDueNhtsaSchedulesResult,
 } from './jobs/nhtsa-scheduler.js';
+import {
+  isShopDueForDailyQboSync,
+  runDueQboAutoSyncs,
+  type QboAutoSyncOutcome,
+  type QboDailyCandidateRow,
+  type RunDueQboAutoSyncsResult,
+} from './jobs/qbo-scheduler.js';
 import {
   scanShopRetentionFollowups,
   type RetentionScanResult,
@@ -73,10 +84,12 @@ export {
   formatBigIntCents,
   indexShopFsmDocument,
   isWithinShopQuietHours,
+  isShopDueForDailyQboSync,
   parseNhtsaTsbStream,
   reconcileCampaignCounters,
   runDailyAccountingBatchJob,
   runDueNhtsaSyncSchedules,
+  runDueQboAutoSyncs,
   runShopAutomationSweep,
   scanShopRetentionFollowups,
   searchShopFsmSnippets,
@@ -93,29 +106,50 @@ export {
   type CampaignDispatchResult,
   type DeferredDrainResult,
   type NhtsaScheduledRunOutcome,
+  type QboAutoSyncOutcome,
+  type QboDailyCandidateRow,
   type QuietHoursCheckResult,
   type RecipientComplianceCustomer,
   type RecipientComplianceGateDecision,
   type RecipientComplianceGateInput,
   type RetentionScanResult,
   type RunDueNhtsaSchedulesResult,
+  type RunDueQboAutoSyncsResult,
 };
 
 export interface WorkerRuntimeConfig {
   databaseUrl: string;
   nhtsaOdiTsbUrl: string;
   pollIntervalMs: number;
+  keyring?: SecretKeyring;
+  qboClientId?: string | null;
+  qboClientSecret?: string | null;
 }
+
+const DEV_FALLBACK_WORKER_KEY =
+  '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 
 export function loadWorkerConfig(
   env: Record<string, string | undefined> = process.env,
 ): WorkerRuntimeConfig {
+  let keyring: SecretKeyring | undefined;
+  if (env.ENCRYPTION_KEYRING_JSON?.trim() || env.ENCRYPTION_MASTER_KEY?.trim()) {
+    keyring = parseEncryptionKeyringFromEnv(env);
+  } else if ((env.NODE_ENV ?? 'development') !== 'production') {
+    keyring = {
+      activeKeyId: '1',
+      keys: { '1': DEV_FALLBACK_WORKER_KEY },
+    };
+  }
   return {
     databaseUrl:
       env.DATABASE_URL ??
       'postgres://om_app:om_app_dev@127.0.0.1:5432/openmechanic',
     nhtsaOdiTsbUrl: env.NHTSA_ODI_TSB_URL ?? DEFAULT_NHTSA_ODI_TSB_URL,
     pollIntervalMs: Number.parseInt(env.WORKER_POLL_INTERVAL_MS ?? '60000', 10) || 60_000,
+    keyring,
+    qboClientId: env.QBO_CLIENT_ID?.trim() || null,
+    qboClientSecret: env.QBO_CLIENT_SECRET?.trim() || null,
   };
 }
 
@@ -142,11 +176,28 @@ export function createWorkerRuntime(
   };
 }
 
+export interface TickWorkerOnceResult extends RunDueNhtsaSchedulesResult {
+  qboAutoSync?: RunDueQboAutoSyncsResult;
+}
+
 export async function tickWorkerOnce(
   runtime: WorkerRuntime,
   options: { now?: Date; fetchFn?: typeof fetch } = {},
-): Promise<RunDueNhtsaSchedulesResult> {
-  return runDueNhtsaSyncSchedules(runtime.pool, options);
+): Promise<TickWorkerOnceResult> {
+  const nhtsa = await runDueNhtsaSyncSchedules(runtime.pool, options);
+  let qboAutoSync: RunDueQboAutoSyncsResult | undefined;
+  try {
+    qboAutoSync = await runDueQboAutoSyncs(runtime.pool, {
+      now: options.now,
+      fetchFn: options.fetchFn,
+      keyring: runtime.config.keyring,
+      qboClientId: runtime.config.qboClientId,
+      qboClientSecret: runtime.config.qboClientSecret,
+    });
+  } catch {
+    qboAutoSync = { candidates_checked: 0, synced_shops: 0, failed_shops: 1, outcomes: [] };
+  }
+  return { ...nhtsa, qboAutoSync };
 }
 
 export function startWorkerLoop(

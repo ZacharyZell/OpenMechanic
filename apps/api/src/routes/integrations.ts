@@ -141,8 +141,12 @@ function buildMaskedPreview(
   }
   if (provider === 'quickbooks') {
     const realmId = creds['realm_id'] || creds['realmId'];
+    const clientId = creds['client_id'] || creds['clientId'];
     const envLabel = creds['environment'] || 'production';
-    const parts = [realmId ? `Realm ${maskSecretValue(realmId)}` : null, envLabel].filter(Boolean);
+    const parts = [
+      realmId ? `Realm ${maskSecretValue(realmId)}` : clientId ? `Client ${maskSecretValue(clientId)}` : null,
+      envLabel,
+    ].filter(Boolean);
     return parts.join(' • ') || 'Configured';
   }
   if (provider === 'motor_daas' || provider === 'autodata' || provider === 'haynespro') {
@@ -212,19 +216,45 @@ export function registerIntegrationRoutes(app: FastifyInstance, ctx: AppContext)
     const provider = parsedProvider.data;
 
     const body = PutIntegrationBodySchema.parse(request.body ?? {});
-    const creds = extractNormalizedCredentials(body);
-    if (Object.keys(creds).length === 0) {
+    const incomingCreds = extractNormalizedCredentials(body);
+    if (Object.keys(incomingCreds).length === 0) {
       throw new ApiError(400, 'CREDENTIALS_REQUIRED', 'At least one credential field is required');
     }
 
-    const envelope = encryptTenantSecret(JSON.stringify(creds), {
-      keyring: ctx.config.keyring,
-      shopId: session.shopId,
-      entityId: 'shop',
-    });
-    const maskedPreview = buildMaskedPreview(provider, creds);
-
     const saved = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      let mergedCreds = { ...incomingCreds };
+      if (provider === 'quickbooks') {
+        const existingRes = await client.query<{ encrypted_config_jsonb: unknown }>(
+          `SELECT encrypted_config_jsonb
+           FROM shop_integrations
+           WHERE shop_id = $1 AND provider = 'quickbooks'`,
+          [session.shopId],
+        );
+        const rawEnv = existingRes.rows[0]?.encrypted_config_jsonb;
+        if (rawEnv) {
+          try {
+            const parsedEnv = EncryptedSecretEnvelopeSchema.parse(rawEnv);
+            const existingPlain = JSON.parse(
+              decryptTenantSecret(parsedEnv, {
+                keyring: ctx.config.keyring,
+                shopId: session.shopId,
+                entityId: 'shop',
+              }),
+            ) as Record<string, string>;
+            mergedCreds = { ...existingPlain, ...incomingCreds };
+          } catch {
+            mergedCreds = { ...incomingCreds };
+          }
+        }
+      }
+
+      const envelope = encryptTenantSecret(JSON.stringify(mergedCreds), {
+        keyring: ctx.config.keyring,
+        shopId: session.shopId,
+        entityId: 'shop',
+      });
+      const maskedPreview = buildMaskedPreview(provider, mergedCreds);
+
       const res = await client.query(
         `INSERT INTO shop_integrations (
            shop_id, provider, encrypted_config_jsonb, encryption_key_id,

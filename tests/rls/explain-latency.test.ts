@@ -331,4 +331,104 @@ describe('Stage 2A EXPLAIN ANALYZE Composite Index & Latency Proofs (< 15 ms)', 
     }
     expect(failures).toEqual([]);
   });
+
+  it('executes V1.15 QBO OAuth state and sync settings queries in < 15 ms using indexes without Seq Scan', async () => {
+    const { shopAId, advisorAId } = pg.seed;
+    const stateHash = 'sha256_explain_v115_state_hash';
+
+    await withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+      await client.query(
+        `INSERT INTO qbo_oauth_states (
+           shop_id, user_id, state_hash, environment, redirect_uri, return_to, expires_at
+         ) VALUES ($1, $2, $3, 'sandbox', 'http://127.0.0.1:3100/api/v1/accounting/qbo/oauth/callback', '/counter/settings', now() + interval '10 minutes')`,
+        [shopAId, advisorAId, stateHash],
+      );
+      await client.query(
+        `INSERT INTO qbo_sync_settings (
+           shop_id, auto_sync_on_finalize, daily_auto_sync_enabled, daily_sync_hour_local
+         ) VALUES ($1, true, true, 22)
+         ON CONFLICT (shop_id) DO UPDATE SET daily_auto_sync_enabled = true, daily_sync_hour_local = 22`,
+        [shopAId],
+      );
+    });
+
+    await pg.adminPool.query('ANALYZE qbo_oauth_states, qbo_sync_settings');
+
+    const plans = await withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+      await client.query('SET LOCAL enable_seqscan = off');
+
+      const stateByHash = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, shop_id, expires_at FROM qbo_oauth_states
+           WHERE state_hash = $1 LIMIT 1`,
+          [stateHash],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      const stateByShopExpires = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, expires_at FROM qbo_oauth_states
+           WHERE shop_id = $1 AND consumed_at IS NULL
+           ORDER BY expires_at DESC LIMIT 10`,
+          [shopAId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      const settingsByPk = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT shop_id, auto_sync_on_finalize, daily_auto_sync_enabled FROM qbo_sync_settings
+           WHERE shop_id = $1`,
+          [shopAId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      return { stateByHash, stateByShopExpires, settingsByPk };
+    });
+
+    const dailyDuePlan = await (async () => {
+      const client = await pg.adminPool.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query('SET LOCAL enable_seqscan = off');
+        const res = await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT shop_id, daily_sync_hour_local, last_auto_sync_at
+           FROM qbo_sync_settings
+           WHERE daily_auto_sync_enabled = true
+           ORDER BY last_auto_sync_at ASC NULLS FIRST`,
+        );
+        await client.query('COMMIT');
+        return res.rows[0]!['QUERY PLAN'][0]!;
+      } finally {
+        client.release();
+      }
+    })();
+
+    const failures: string[] = [];
+    for (const [label, qPlan, expectedIdx, rel] of [
+      ['qbo_oauth_states state_hash lookup', plans.stateByHash, 'qbo_oauth_states_state_hash_key', 'qbo_oauth_states'],
+      ['qbo_oauth_states shop+expires lookup', plans.stateByShopExpires, 'idx_qbo_oauth_states_shop_expires', 'qbo_oauth_states'],
+      ['qbo_sync_settings PK lookup', plans.settingsByPk, 'qbo_sync_settings_pkey', 'qbo_sync_settings'],
+      ['qbo_sync_settings daily_due scan', dailyDuePlan, 'idx_qbo_sync_settings_daily_due', 'qbo_sync_settings'],
+    ] as const) {
+      const nodes = collectPlanNodes(qPlan.Plan);
+      const seqScans = nodes.filter((n) => n['Node Type'] === 'Seq Scan' && n['Relation Name'] === rel);
+      const idxScans = nodes.filter(
+        (n) =>
+          (n['Node Type'] === 'Index Scan' ||
+            n['Node Type'] === 'Index Only Scan' ||
+            n['Node Type'] === 'Bitmap Index Scan') &&
+          n['Index Name'] === expectedIdx,
+      );
+      if (seqScans.length > 0 || idxScans.length === 0) {
+        failures.push(`${label} (expected ${expectedIdx}): ${JSON.stringify(qPlan.Plan)}`);
+      }
+      expect(qPlan['Execution Time']).toBeLessThan(15);
+      console.info(`[EXPLAIN ANALYZE] ${label}: ${qPlan['Execution Time'].toFixed(3)} ms via ${idxScans[0]?.['Index Name'] ?? seqScans[0]?.['Node Type']}`);
+    }
+    expect(failures).toEqual([]);
+  });
 });

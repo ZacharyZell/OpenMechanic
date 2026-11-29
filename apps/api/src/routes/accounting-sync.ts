@@ -1,103 +1,478 @@
+import { createHash, randomBytes } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
-import type { PoolClient } from 'pg';
 import {
-  AccountingSyncRecordDtoSchema,
+  QboCoaMappingSchema,
+  QboOAuthStartBodySchema,
   QboPullBodySchema,
   QboSyncBodySchema,
-  type AccountingSyncRecordDto,
+  UpdateQboSyncSettingsBodySchema,
+  normalizeQboReturnTo,
 } from '@openmechanic/contracts';
-import {
-  assertTransitionRepairOrder,
-  calculateInvoiceBalance,
-} from '@openmechanic/finance';
-import { appendAuditLog, ApiError, requireAuth, requireRoles } from '../auth.js';
+import { appendAuditLog, ApiError, extractSession, requireAuth, requireRoles } from '../auth.js';
 import { runTenantTx, type AppContext } from '../db.js';
-import { sha256Json, toBigInt, toSafeNumber } from '../financial-service.js';
-import { loadDecryptedIntegrationCredentials, maskSecretValue } from './integrations.js';
+import {
+  buildQboAuthorizeUrl,
+  buildQboOAuthConfigDto,
+  deriveQboRedirectUri,
+  exchangeAuthorizationCode,
+  executeWithQboRetry,
+  fetchCompanyInfo,
+  fetchQboAccounts,
+  formatSyncRecordRow,
+  getOrBuildQboSyncSettings,
+  loadQboIntegrationState,
+  resolveQboAppClient,
+  revokeOAuthToken,
+  runQboPullSync,
+  runQboPushSync,
+  saveQboCredsBagTx,
+  suggestCoaMapping,
+} from '../qbo-service.js';
 
-function formatCentsToDecimal(cents: bigint): string {
-  const neg = cents < 0n ? '-' : '';
-  const abs = cents < 0n ? -cents : cents;
-  return `${neg}${abs / 100n}.${(abs % 100n).toString().padStart(2, '0')}`;
-}
-
-function formatSyncRecord(r: Record<string, unknown>): AccountingSyncRecordDto {
-  return AccountingSyncRecordDtoSchema.parse({
-    id: r.id,
-    shop_id: r.shop_id,
-    provider: 'quickbooks',
-    entity_type: r.entity_type,
-    local_entity_id: r.local_entity_id,
-    external_id: (r.external_id as string | null) ?? null,
-    sync_token: (r.sync_token as string | null) ?? null,
-    mode: r.mode,
-    status: r.status,
-    payload_sha256: String(r.payload_sha256),
-    last_error: (r.last_error as string | null) ?? null,
-    synced_at: r.synced_at ? new Date(String(r.synced_at)).toISOString() : null,
-    created_at: new Date(String(r.created_at)).toISOString(),
-    updated_at: new Date(String(r.updated_at)).toISOString(),
-  });
-}
-
-async function resolveQboCredentials(
-  client: PoolClient,
-  ctx: AppContext,
-  shopId: string,
-): Promise<{
-  connected: boolean;
-  account_label: string | null;
-  masked_preview: string | null;
-  environment: 'sandbox' | 'production';
-  access_token: string | null;
-  realm_id: string | null;
-  missing_fields: string[];
-}> {
-  const intRes = await client.query<{
-    account_label: string | null;
-    masked_preview: string | null;
-    is_active: boolean;
-  }>(
-    `SELECT account_label, masked_preview, is_active
-     FROM shop_integrations
-     WHERE shop_id = $1 AND provider = 'quickbooks'`,
-    [shopId],
-  );
-  const intRow = intRes.rows[0];
-  const creds = await loadDecryptedIntegrationCredentials(client, ctx, shopId, 'quickbooks').catch(
-    () => null,
-  );
-  const accessToken =
-    (creds?.['access_token'] || creds?.['accessToken'] || process.env['QBO_ACCESS_TOKEN'])?.trim() ||
-    null;
-  const realmId =
-    (creds?.['realm_id'] || creds?.['realmId'] || process.env['QBO_REALM_ID'])?.trim() || null;
-  const envRaw = (creds?.['environment'] || 'production').toLowerCase();
-  const environment: 'sandbox' | 'production' = envRaw === 'sandbox' ? 'sandbox' : 'production';
-
-  const missing: string[] = [];
-  if (!accessToken) missing.push('access_token');
-  if (!realmId) missing.push('realm_id');
-
-  const connected = Boolean((intRow?.is_active ?? false) && missing.length === 0);
-  return {
-    connected,
-    account_label: intRow?.account_label ?? null,
-    masked_preview:
-      intRow?.masked_preview ?? (realmId ? `Realm ${maskSecretValue(realmId)}` : null),
-    environment,
-    access_token: accessToken,
-    realm_id: realmId,
-    missing_fields: missing,
-  };
+function buildSafeRedirectTarget(returnTo: string, params: Record<string, string>): string {
+  const safePath = normalizeQboReturnTo(returnTo);
+  const url = new URL(safePath, 'http://localhost');
+  for (const [k, v] of Object.entries(params)) {
+    url.searchParams.set(k, v);
+  }
+  return `${url.pathname}${url.search}`;
 }
 
 export function registerAccountingSyncRoutes(app: FastifyInstance, ctx: AppContext): void {
+  // ============================================================================
+  // 1. QBO OAuth 2.0 Config, Start, Callback & Disconnect
+  // ============================================================================
+
+  app.get('/v1/accounting/qbo/oauth/config', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+    const redirectUri = deriveQboRedirectUri(ctx, request);
+
+    const dto = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const state = await loadQboIntegrationState(client, ctx, session.shopId);
+      return buildQboOAuthConfigDto(ctx, state, redirectUri);
+    });
+
+    return reply.send(dto);
+  });
+
+  app.post('/v1/accounting/qbo/oauth/start', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+    requireRoles(session, ['OWNER', 'MANAGER', 'SERVICE_ADVISOR']);
+    const body = QboOAuthStartBodySchema.parse(request.body ?? {});
+    const redirectUri = deriveQboRedirectUri(ctx, request);
+
+    const out = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const state = await loadQboIntegrationState(client, ctx, session.shopId);
+      if (state.appClient.mode === 'unconfigured' || !state.appClient.clientId) {
+        throw new ApiError(
+          428,
+          'PARTNER_CREDENTIALS_REQUIRED',
+          'Configure QuickBooks OAuth Client ID and Client Secret (Shop BYO or platform env) before connecting.',
+          { provider: 'quickbooks', missing_fields: ['client_id', 'client_secret'] },
+        );
+      }
+
+      const environment = body.environment ?? state.environment;
+      const safeReturnTo = normalizeQboReturnTo(body.return_to);
+      const rawState = randomBytes(32).toString('base64url');
+      const stateHash = createHash('sha256').update(rawState, 'utf8').digest('hex');
+
+      const ins = await client.query<{ expires_at: Date | string }>(
+        `INSERT INTO qbo_oauth_states (
+           shop_id, user_id, state_hash, environment, redirect_uri, return_to, expires_at
+         ) VALUES (
+           $1, $2, $3, $4, $5, $6, now() + interval '10 minutes'
+         ) RETURNING expires_at`,
+        [session.shopId, session.userId, stateHash, environment, redirectUri, safeReturnTo],
+      );
+
+      await appendAuditLog(client, {
+        shopId: session.shopId,
+        actorUserId: session.userId,
+        actorRole: session.roleCode,
+        entityType: 'qbo_oauth_state',
+        entityId: session.shopId,
+        action: 'QBO_OAUTH_START',
+        after: { environment, return_to: safeReturnTo },
+        ipAddress: request.ip,
+      });
+
+      const authorizeUrl = buildQboAuthorizeUrl({
+        clientId: state.appClient.clientId,
+        redirectUri,
+        state: rawState,
+      });
+
+      return {
+        authorize_url: authorizeUrl,
+        environment,
+        redirect_uri: redirectUri,
+        expires_at: new Date(String(ins.rows[0]!.expires_at)).toISOString(),
+      };
+    });
+
+    return reply.send(out);
+  });
+
+  app.get('/v1/accounting/qbo/oauth/callback', async (request, reply) => {
+    const session = extractSession(request, ctx.config);
+    if (!session) {
+      return reply.redirect(
+        buildSafeRedirectTarget('/counter/settings', { qbo: 'error', reason: 'session_required' }),
+      );
+    }
+    requireRoles(session, ['OWNER', 'MANAGER', 'SERVICE_ADVISOR']);
+
+    const query = request.query as {
+      code?: string;
+      state?: string;
+      realmId?: string;
+      error?: string;
+    };
+
+    const rawState = typeof query.state === 'string' ? query.state.trim() : '';
+    if (!rawState) {
+      return reply.redirect(
+        buildSafeRedirectTarget('/counter/settings', {
+          qbo: 'error',
+          reason: 'invalid_or_expired_state',
+        }),
+      );
+    }
+
+    const stateHash = createHash('sha256').update(rawState, 'utf8').digest('hex');
+
+    const consumed = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const res = await client.query<{
+        id: string;
+        environment: 'production' | 'sandbox';
+        redirect_uri: string;
+        return_to: string;
+      }>(
+        `UPDATE public.qbo_oauth_states
+         SET consumed_at = now()
+         WHERE state_hash = $1
+           AND shop_id = $2
+           AND user_id = $3
+           AND consumed_at IS NULL
+           AND expires_at > now()
+         RETURNING id, environment, redirect_uri, return_to`,
+        [stateHash, session.shopId, session.userId],
+      );
+      const stateRow = res.rows[0];
+      if (!stateRow) return null;
+
+      const currentQbo = await loadQboIntegrationState(client, ctx, session.shopId);
+      return { stateRow, currentQbo };
+    });
+
+    if (!consumed) {
+      return reply.redirect(
+        buildSafeRedirectTarget('/counter/settings', {
+          qbo: 'error',
+          reason: 'invalid_or_expired_state',
+        }),
+      );
+    }
+
+    const safeReturnTo = normalizeQboReturnTo(consumed.stateRow.return_to);
+    if (query.error) {
+      return reply.redirect(
+        buildSafeRedirectTarget(safeReturnTo, { qbo: 'error', reason: 'access_denied' }),
+      );
+    }
+
+    const code = typeof query.code === 'string' ? query.code.trim() : '';
+    const realmId = typeof query.realmId === 'string' ? query.realmId.trim() : '';
+    if (!code || !/^[0-9]{5,24}$/.test(realmId)) {
+      return reply.redirect(
+        buildSafeRedirectTarget(safeReturnTo, { qbo: 'error', reason: 'invalid_realm_id' }),
+      );
+    }
+
+    const appClient = resolveQboAppClient(ctx, consumed.currentQbo.bag);
+    if (appClient.mode === 'unconfigured' || !appClient.clientId || !appClient.clientSecret) {
+      return reply.redirect(
+        buildSafeRedirectTarget(safeReturnTo, { qbo: 'error', reason: 'client_unconfigured' }),
+      );
+    }
+
+    // Outside PG locks: exchange authorization code using exact persisted stateRow.redirect_uri
+    let tokens;
+    try {
+      tokens = await exchangeAuthorizationCode({
+        clientId: appClient.clientId,
+        clientSecret: appClient.clientSecret,
+        code,
+        redirectUri: consumed.stateRow.redirect_uri,
+        fetchFn: ctx.qboFetchFn,
+      });
+    } catch {
+      return reply.redirect(
+        buildSafeRedirectTarget(safeReturnTo, { qbo: 'error', reason: 'token_exchange_failed' }),
+      );
+    }
+
+    let companyName: string | null = null;
+    try {
+      const info = await fetchCompanyInfo({
+        accessToken: tokens.accessToken,
+        realmId,
+        environment: consumed.stateRow.environment,
+        fetchFn: ctx.qboFetchFn,
+      });
+      companyName = info.companyName ?? info.legalName;
+    } catch {
+      companyName = null;
+    }
+
+    const nowMs = Date.now();
+    const accessExpIso = new Date(nowMs + tokens.expiresIn * 1000).toISOString();
+    const refreshExpIso = new Date(nowMs + tokens.xRefreshTokenExpiresIn * 1000).toISOString();
+
+    await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const latest = await loadQboIntegrationState(client, ctx, session.shopId);
+      const nextBag: Record<string, string | undefined> = {
+        ...latest.bag,
+        access_token: tokens.accessToken,
+        refresh_token: tokens.refreshToken,
+        realm_id: realmId,
+        environment: consumed.stateRow.environment,
+        oauth_mode: appClient.mode,
+        access_token_expires_at: accessExpIso,
+        refresh_token_expires_at: refreshExpIso,
+        ...(companyName ? { company_name: companyName } : {}),
+        reconnect_required: undefined,
+        last_refresh_error: undefined,
+      };
+      delete nextBag['reconnect_required'];
+      delete nextBag['last_refresh_error'];
+
+      await saveQboCredsBagTx(client, ctx, session.shopId, {
+        bag: nextBag,
+        isActive: true,
+        accountLabel: companyName ?? 'QuickBooks Online',
+      });
+
+      await appendAuditLog(client, {
+        shopId: session.shopId,
+        actorUserId: session.userId,
+        actorRole: session.roleCode,
+        entityType: 'shop_integration',
+        entityId: session.shopId,
+        action: 'QBO_OAUTH_CONNECTED',
+        after: {
+          environment: consumed.stateRow.environment,
+          company_name: companyName,
+        },
+        ipAddress: request.ip,
+      });
+    });
+
+    ctx.events.publish(session.shopId, 'accounting.synced', {
+      kind: 'qbo_connected',
+      environment: consumed.stateRow.environment,
+    });
+
+    return reply.redirect(buildSafeRedirectTarget(safeReturnTo, { qbo: 'connected' }));
+  });
+
+  app.post('/v1/accounting/qbo/oauth/disconnect', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+    requireRoles(session, ['OWNER', 'MANAGER', 'SERVICE_ADVISOR']);
+
+    const current = await runTenantTx(ctx, session.shopId, session.userId, (client) =>
+      loadQboIntegrationState(client, ctx, session.shopId),
+    );
+
+    const tokenToRevoke = current.refreshToken || current.accessToken;
+    if (tokenToRevoke && current.appClient.clientId && current.appClient.clientSecret) {
+      try {
+        await revokeOAuthToken({
+          clientId: current.appClient.clientId,
+          clientSecret: current.appClient.clientSecret,
+          token: tokenToRevoke,
+          fetchFn: ctx.qboFetchFn,
+        });
+      } catch {
+        // Best-effort revocation; still clear local OAuth tokens below
+      }
+    }
+
+    await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const latest = await loadQboIntegrationState(client, ctx, session.shopId);
+      const preservedBag: Record<string, string | undefined> = {
+        client_id: latest.bag['client_id'] || latest.bag['clientId'],
+        client_secret: latest.bag['client_secret'] || latest.bag['clientSecret'],
+        environment: latest.environment,
+      };
+      await saveQboCredsBagTx(client, ctx, session.shopId, {
+        bag: preservedBag,
+        isActive: false,
+        accountLabel: null,
+      });
+      await appendAuditLog(client, {
+        shopId: session.shopId,
+        actorUserId: session.userId,
+        actorRole: session.roleCode,
+        entityType: 'shop_integration',
+        entityId: latest.intRow?.id ?? session.shopId,
+        action: 'QBO_OAUTH_DISCONNECTED',
+        after: { preserved_byo_keys: Boolean(preservedBag.client_id && preservedBag.client_secret) },
+        ipAddress: request.ip,
+      });
+    });
+
+    ctx.events.publish(session.shopId, 'accounting.synced', { kind: 'qbo_disconnected' });
+    return reply.send({ ok: true, connected: false });
+  });
+
+  // ============================================================================
+  // 2. QBO Chart-of-Accounts Discovery & Sync Settings
+  // ============================================================================
+
+  app.get('/v1/accounting/qbo/accounts', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+    requireRoles(session, ['OWNER', 'MANAGER', 'SERVICE_ADVISOR']);
+    const query = request.query as { refresh?: string };
+    const forceRefresh = query.refresh === '1' || query.refresh === 'true';
+
+    const existingSettings = await runTenantTx(ctx, session.shopId, session.userId, (client) =>
+      getOrBuildQboSyncSettings(client, session.shopId),
+    );
+
+    const fetchedAtMs = existingSettings.accounts_fetched_at
+      ? Date.parse(existingSettings.accounts_fetched_at)
+      : NaN;
+    const cacheFresh =
+      existingSettings.cached_accounts.length > 0 &&
+      Number.isFinite(fetchedAtMs) &&
+      Date.now() - fetchedAtMs < 6 * 3600_000;
+
+    if (!forceRefresh && cacheFresh) {
+      return reply.send({
+        accounts: existingSettings.cached_accounts,
+        suggested_mapping: suggestCoaMapping(existingSettings.cached_accounts),
+        fetched_at: existingSettings.accounts_fetched_at,
+      });
+    }
+
+    const accounts = await executeWithQboRetry(ctx, session.shopId, session.userId, (qboSession) =>
+      fetchQboAccounts({
+        accessToken: qboSession.accessToken,
+        realmId: qboSession.realmId,
+        environment: qboSession.environment,
+        fetchFn: ctx.qboFetchFn,
+      }),
+    );
+
+    const suggestedMapping = suggestCoaMapping(accounts);
+    const fetchedAtIso = new Date().toISOString();
+
+    await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      await client.query(
+        `INSERT INTO qbo_sync_settings (
+           shop_id, cached_accounts_jsonb, accounts_fetched_at, updated_at
+         ) VALUES ($1, $2::jsonb, $3, now())
+         ON CONFLICT (shop_id) DO UPDATE SET
+           cached_accounts_jsonb = EXCLUDED.cached_accounts_jsonb,
+           accounts_fetched_at = EXCLUDED.accounts_fetched_at,
+           updated_at = now()`,
+        [session.shopId, JSON.stringify(accounts), fetchedAtIso],
+      );
+    });
+
+    return reply.send({
+      accounts,
+      suggested_mapping: suggestedMapping,
+      fetched_at: fetchedAtIso,
+    });
+  });
+
+  app.get('/v1/accounting/qbo/settings', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+
+    const settings = await runTenantTx(ctx, session.shopId, session.userId, (client) =>
+      getOrBuildQboSyncSettings(client, session.shopId),
+    );
+
+    return reply.send({ settings });
+  });
+
+  app.put('/v1/accounting/qbo/settings', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+    requireRoles(session, ['OWNER', 'MANAGER', 'SERVICE_ADVISOR']);
+    const body = UpdateQboSyncSettingsBodySchema.parse(request.body ?? {});
+
+    const settings = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const current = await getOrBuildQboSyncSettings(client, session.shopId);
+      const nextAutoFinalize =
+        body.auto_sync_on_finalize !== undefined
+          ? body.auto_sync_on_finalize
+          : current.auto_sync_on_finalize;
+      const nextDailyEnabled =
+        body.daily_auto_sync_enabled !== undefined
+          ? body.daily_auto_sync_enabled
+          : current.daily_auto_sync_enabled;
+      const nextDailyHour =
+        body.daily_sync_hour_local !== undefined
+          ? body.daily_sync_hour_local
+          : current.daily_sync_hour_local;
+      const nextCoa = body.coa_mapping
+        ? QboCoaMappingSchema.parse({ ...current.coa_mapping, ...body.coa_mapping })
+        : current.coa_mapping;
+
+      await client.query(
+        `INSERT INTO qbo_sync_settings (
+           shop_id, auto_sync_on_finalize, daily_auto_sync_enabled,
+           daily_sync_hour_local, coa_mapping_jsonb, updated_at
+         ) VALUES ($1, $2, $3, $4, $5::jsonb, now())
+         ON CONFLICT (shop_id) DO UPDATE SET
+           auto_sync_on_finalize = EXCLUDED.auto_sync_on_finalize,
+           daily_auto_sync_enabled = EXCLUDED.daily_auto_sync_enabled,
+           daily_sync_hour_local = EXCLUDED.daily_sync_hour_local,
+           coa_mapping_jsonb = EXCLUDED.coa_mapping_jsonb,
+           updated_at = now()`,
+        [
+          session.shopId,
+          nextAutoFinalize,
+          nextDailyEnabled,
+          nextDailyHour,
+          JSON.stringify(nextCoa),
+        ],
+      );
+
+      await appendAuditLog(client, {
+        shopId: session.shopId,
+        actorUserId: session.userId,
+        actorRole: session.roleCode,
+        entityType: 'qbo_sync_settings',
+        entityId: session.shopId,
+        action: 'QBO_SETTINGS_UPDATED',
+        after: {
+          auto_sync_on_finalize: nextAutoFinalize,
+          daily_auto_sync_enabled: nextDailyEnabled,
+          daily_sync_hour_local: nextDailyHour,
+        },
+        ipAddress: request.ip,
+      });
+
+      return getOrBuildQboSyncSettings(client, session.shopId);
+    });
+
+    return reply.send({ settings });
+  });
+
+  // ============================================================================
+  // 3. Status, Push Sync & Pull Reconciliation (V1.13 Parity + Live QBO v3)
+  // ============================================================================
+
   app.get('/v1/accounting/qbo/status', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
 
     const out = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
-      const qbo = await resolveQboCredentials(client, ctx, session.shopId);
+      const qbo = await loadQboIntegrationState(client, ctx, session.shopId);
+      const settings = await getOrBuildQboSyncSettings(client, session.shopId);
       const recRes = await client.query(
         `SELECT * FROM accounting_sync_records
          WHERE provider = 'quickbooks'
@@ -114,17 +489,27 @@ export function registerAccountingSyncRoutes(app: FastifyInstance, ctx: AppConte
          WHERE provider = 'quickbooks'`,
       );
 
+      const coaMappedCount = Object.values(settings.coa_mapping).filter(
+        (v) => typeof v === 'string' && v.trim().length > 0,
+      ).length;
+
       return {
         connected: qbo.connected,
-        account_label: qbo.account_label,
-        masked_preview: qbo.masked_preview,
+        account_label: qbo.intRow?.account_label ?? qbo.companyName ?? null,
+        masked_preview: qbo.intRow?.masked_preview ?? null,
         environment: qbo.environment,
-        missing_fields: qbo.missing_fields,
+        missing_fields: qbo.missingFields,
+        oauth_mode: qbo.appClient.mode,
+        company_name: qbo.companyName,
+        token_health: qbo.tokenHealth,
+        reconnect_required: qbo.reconnectRequired,
+        access_token_expires_at: qbo.accessTokenExpiresAt,
+        coa_mapped_count: coaMappedCount,
         counts: {
           synced: Number(countsRes.rows[0]?.synced_cnt ?? '0'),
           failed: Number(countsRes.rows[0]?.failed_cnt ?? '0'),
         },
-        records: recRes.rows.map((r) => formatSyncRecord(r)),
+        records: recRes.rows.map((r) => formatSyncRecordRow(r)),
       };
     });
 
@@ -147,226 +532,21 @@ export function registerAccountingSyncRoutes(app: FastifyInstance, ctx: AppConte
       );
     }
 
-    const requestHash = sha256Json({
+    const res = await runQboPushSync(ctx, {
+      shopId: session.shopId,
+      userId: session.userId,
       mode: body.mode,
-      entity_types: body.entity_types ?? null,
-      invoice_ids: body.invoice_ids ?? null,
-      payment_ids: body.payment_ids ?? null,
-      po_ids: body.po_ids ?? null,
+      entity_types: body.entity_types,
+      invoice_ids: body.invoice_ids,
+      payment_ids: body.payment_ids,
+      po_ids: body.po_ids,
       limit: body.limit,
+      idempotencyKey,
+      ipAddress: request.ip,
+      auditRole: session.roleCode,
     });
 
-    const out = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
-      const existingIdem = await client.query<{
-        request_hash: string;
-        response_status: number;
-        response_jsonb: Record<string, unknown>;
-      }>(
-        `SELECT request_hash, response_status, response_jsonb
-         FROM idempotency_keys
-         WHERE shop_id = $1 AND scope = 'QBO_SYNC' AND idempotency_key = $2`,
-        [session.shopId, idempotencyKey],
-      );
-      if (existingIdem.rows[0]) {
-        if (existingIdem.rows[0].request_hash !== requestHash) {
-          throw new ApiError(
-            409,
-            'IDEMPOTENCY_KEY_REUSED',
-            'Idempotency-Key was already used for a different QBO sync payload',
-          );
-        }
-        return {
-          status: existingIdem.rows[0].response_status,
-          payload: { ...existingIdem.rows[0].response_jsonb, idempotent_replay: true },
-          replayed: true,
-        };
-      }
-
-      const qbo = await resolveQboCredentials(client, ctx, session.shopId);
-      if (body.mode === 'LIVE' && (!qbo.access_token || !qbo.realm_id)) {
-        throw new ApiError(
-          428,
-          'PARTNER_CREDENTIALS_REQUIRED',
-          'QuickBooks Online requires access_token and realm_id configured in Shop Settings',
-          {
-            provider: 'quickbooks',
-            missing_fields: qbo.missing_fields,
-            sandbox_available: true,
-          },
-        );
-      }
-
-      const targetTypes = new Set(body.entity_types ?? ['INVOICE', 'PAYMENT', 'BILL']);
-      const syncedRecords: AccountingSyncRecordDto[] = [];
-
-      const upsertSyncRecord = async (p: {
-        entityType: 'INVOICE' | 'PAYMENT' | 'BILL';
-        localEntityId: string;
-        externalId: string;
-        syncToken: string;
-        payloadObj: Record<string, unknown>;
-      }) => {
-        const payloadHash = sha256Json(p.payloadObj);
-        const res = await client.query(
-          `INSERT INTO accounting_sync_records (
-             shop_id, provider, entity_type, local_entity_id,
-             external_id, sync_token, mode, status, payload_sha256, synced_at
-           ) VALUES ($1, 'quickbooks', $2, $3, $4, $5, $6, 'SYNCED', $7, now())
-           ON CONFLICT (shop_id, provider, entity_type, local_entity_id) DO UPDATE SET
-             external_id = EXCLUDED.external_id,
-             sync_token = EXCLUDED.sync_token,
-             mode = EXCLUDED.mode,
-             status = 'SYNCED',
-             payload_sha256 = EXCLUDED.payload_sha256,
-             last_error = NULL,
-             synced_at = now(),
-             updated_at = now()
-           RETURNING *`,
-          [
-            session.shopId,
-            p.entityType,
-            p.localEntityId,
-            p.externalId,
-            p.syncToken,
-            body.mode,
-            payloadHash,
-          ],
-        );
-        syncedRecords.push(formatSyncRecord(res.rows[0]!));
-      };
-
-      if (targetTypes.has('INVOICE')) {
-        const invRes = await client.query(
-          `SELECT i.*, c.first_name, c.last_name, c.company_name
-           FROM invoices i
-           JOIN repair_orders ro ON ro.id = i.ro_id
-           JOIN customers c ON c.id = ro.customer_id
-           WHERE i.status <> 'VOIDED'
-             AND ($1::uuid[] IS NULL OR i.id = ANY($1::uuid[]))
-           ORDER BY i.finalized_at DESC
-           LIMIT $2`,
-          [body.invoice_ids ?? null, body.limit],
-        );
-        for (const inv of invRes.rows) {
-          const customerName =
-            (inv.company_name as string | null) ||
-            `${inv.first_name ?? ''} ${inv.last_name ?? ''}`.trim() ||
-            'Customer';
-          const qboInvoicePayload = {
-            DocNumber: `INV-${inv.invoice_number}`,
-            TxnDate: new Date(String(inv.finalized_at)).toISOString().slice(0, 10),
-            TotalAmt: formatCentsToDecimal(toBigInt(inv.grand_total_cents)),
-            Balance: formatCentsToDecimal(toBigInt(inv.balance_due_cents)),
-            CustomerRef: { name: customerName },
-          };
-          const extId =
-            body.mode === 'SANDBOX'
-              ? `sandbox-qbo-INVOICE-${inv.id}`
-              : `qbo-inv-${inv.invoice_number}`;
-          await upsertSyncRecord({
-            entityType: 'INVOICE',
-            localEntityId: String(inv.id),
-            externalId: extId,
-            syncToken: '0',
-            payloadObj: qboInvoicePayload,
-          });
-        }
-      }
-
-      if (targetTypes.has('PAYMENT')) {
-        const payRes = await client.query(
-          `SELECT p.*
-           FROM payments p
-           WHERE p.status = 'SETTLED'
-             AND ($1::uuid[] IS NULL OR p.id = ANY($1::uuid[]))
-           ORDER BY p.created_at DESC
-           LIMIT $2`,
-          [body.payment_ids ?? null, body.limit],
-        );
-        for (const pay of payRes.rows) {
-          const qboPaymentPayload = {
-            TotalAmt: formatCentsToDecimal(toBigInt(pay.amount_cents)),
-            PaymentMethodRef: { name: String(pay.tender_type) },
-            PaymentRefNum: pay.provider_payment_id ?? pay.id,
-          };
-          const extId =
-            body.mode === 'SANDBOX'
-              ? `sandbox-qbo-PAYMENT-${pay.id}`
-              : `qbo-pay-${String(pay.id).slice(0, 12)}`;
-          await upsertSyncRecord({
-            entityType: 'PAYMENT',
-            localEntityId: String(pay.id),
-            externalId: extId,
-            syncToken: '0',
-            payloadObj: qboPaymentPayload,
-          });
-        }
-      }
-
-      if (targetTypes.has('BILL')) {
-        const poRes = await client.query(
-          `SELECT po.*, v.name AS vendor_name
-           FROM purchase_orders po
-           JOIN vendors v ON v.id = po.vendor_id
-           WHERE po.status IN ('RECEIVED', 'BILLED', 'SUBMITTED')
-             AND ($1::uuid[] IS NULL OR po.id = ANY($1::uuid[]))
-           ORDER BY po.created_at DESC
-           LIMIT $2`,
-          [body.po_ids ?? null, body.limit],
-        );
-        for (const po of poRes.rows) {
-          const qboBillPayload = {
-            DocNumber: String(po.po_number),
-            VendorRef: { name: String(po.vendor_name) },
-          };
-          const extId =
-            body.mode === 'SANDBOX'
-              ? `sandbox-qbo-BILL-${po.id}`
-              : `qbo-bill-${String(po.po_number)}`;
-          await upsertSyncRecord({
-            entityType: 'BILL',
-            localEntityId: String(po.id),
-            externalId: extId,
-            syncToken: '0',
-            payloadObj: qboBillPayload,
-          });
-        }
-      }
-
-      const payload = {
-        mode: body.mode,
-        synced_count: syncedRecords.length,
-        records: syncedRecords,
-        ...(body.mode === 'SANDBOX'
-          ? { sandbox_warning: 'SANDBOX PREVIEW — NOT POSTED TO LIVE QUICKBOOKS ONLINE' }
-          : {}),
-      };
-
-      await client.query(
-        `INSERT INTO idempotency_keys (
-           shop_id, scope, idempotency_key, request_hash, response_status, response_jsonb
-         ) VALUES ($1, 'QBO_SYNC', $2, $3, 200, $4::jsonb)`,
-        [session.shopId, idempotencyKey, requestHash, JSON.stringify(payload)],
-      );
-
-      await appendAuditLog(client, {
-        shopId: session.shopId,
-        actorUserId: session.userId,
-        actorRole: session.roleCode,
-        entityType: 'accounting_sync',
-        entityId: session.shopId,
-        action: 'QBO_SYNC_PUSH',
-        after: { mode: body.mode, synced_count: syncedRecords.length },
-        ipAddress: request.ip,
-      });
-
-      return { status: 200, payload, replayed: false };
-    });
-
-    if (!out.replayed) {
-      ctx.events.publish(session.shopId, 'accounting.synced', { kind: 'qbo_push' });
-    }
-    return reply.code(out.status).send(out.payload);
+    return reply.code(res.status).send(res.payload);
   });
 
   app.post('/v1/accounting/qbo/pull', async (request, reply) => {
@@ -374,160 +554,14 @@ export function registerAccountingSyncRoutes(app: FastifyInstance, ctx: AppConte
     requireRoles(session, ['OWNER', 'MANAGER', 'SERVICE_ADVISOR']);
     const body = QboPullBodySchema.parse(request.body ?? {});
 
-    const out = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
-      const qbo = await resolveQboCredentials(client, ctx, session.shopId);
-      if (body.mode === 'LIVE' && (!qbo.access_token || !qbo.realm_id)) {
-        throw new ApiError(
-          428,
-          'PARTNER_CREDENTIALS_REQUIRED',
-          'QuickBooks Online pull requires access_token and realm_id configured in Shop Settings',
-          {
-            provider: 'quickbooks',
-            missing_fields: qbo.missing_fields,
-            sandbox_available: true,
-          },
-        );
-      }
-
-      const realmKey = qbo.realm_id ?? 'sandbox-realm';
-      let reconciledInvoices = 0;
-      let recordedPayments = 0;
-      const settledRoIds: string[] = [];
-
-      if (body.mode === 'SANDBOX') {
-        const openInvRes = await client.query<{
-          id: string;
-          ro_id: string;
-          invoice_number: number;
-          grand_total_cents: string;
-          balance_due_cents: string;
-          customer_id: string;
-          lane_status: string;
-        }>(
-          `SELECT i.id, i.ro_id, i.invoice_number, i.grand_total_cents, i.balance_due_cents,
-                  ro.customer_id, ro.lane_status
-           FROM invoices i
-           JOIN repair_orders ro ON ro.id = i.ro_id
-           WHERE i.status IN ('OPEN', 'PARTIALLY_PAID') AND i.balance_due_cents > 0
-           ORDER BY i.finalized_at ASC
-           LIMIT 1
-           FOR UPDATE OF i`,
-        );
-
-        const openInv = openInvRes.rows[0];
-        if (openInv) {
-          const extPayId = `sandbox-qbo-pull-pay-${openInv.invoice_number}`;
-          const idemKey = `qbo-pull:${realmKey}:${extPayId}`;
-          const existingPay = await client.query(
-            'SELECT id FROM payments WHERE shop_id = $1 AND idempotency_key = $2',
-            [session.shopId, idemKey],
-          );
-
-          if (!existingPay.rows[0]) {
-            await client.query(
-              `INSERT INTO payments (
-                 shop_id, invoice_id, ro_id, customer_id, idempotency_key,
-                 provider, tender_type, amount_cents, tip_cents, provider_payment_id,
-                 status, settled_at, created_by_user_id
-               ) VALUES ($1, $2, $3, $4, $5, 'ACH', 'FLEET_ON_ACCOUNT', $6, 0, $7, 'SETTLED', now(), $8)`,
-              [
-                session.shopId,
-                openInv.id,
-                openInv.ro_id,
-                openInv.customer_id,
-                idemKey,
-                openInv.balance_due_cents,
-                extPayId,
-                session.userId,
-              ],
-            );
-            recordedPayments += 1;
-            settledRoIds.push(openInv.ro_id);
-
-            const payRes = await client.query<{ amount_cents: string; status: string }>(
-              'SELECT amount_cents, status FROM payments WHERE invoice_id = $1',
-              [openInv.id],
-            );
-            const refRes = await client.query<{ amount_cents: string; status: string }>(
-              'SELECT amount_cents, status FROM refunds WHERE invoice_id = $1',
-              [openInv.id],
-            );
-            const cmRes = await client.query<{ total_cents: string }>(
-              'SELECT total_cents FROM credit_memos WHERE invoice_id = $1',
-              [openInv.id],
-            );
-            const bal = calculateInvoiceBalance({
-              grandTotalCents: toBigInt(openInv.grand_total_cents),
-              payments: payRes.rows.map((p) => ({
-                amountCents: toBigInt(p.amount_cents),
-                status: p.status as 'PENDING' | 'SETTLED' | 'FAILED',
-              })),
-              refunds: refRes.rows.map((r) => ({
-                amountCents: toBigInt(r.amount_cents),
-                status: r.status as 'PENDING' | 'SETTLED' | 'FAILED',
-              })),
-              creditMemos: cmRes.rows.map((m) => ({ totalCents: toBigInt(m.total_cents) })),
-            });
-
-            await client.query(
-              `UPDATE invoices SET amount_paid_cents = $1, balance_due_cents = $2, status = $3 WHERE id = $4`,
-              [
-                bal.amountPaidCents.toString(),
-                bal.balanceDueCents.toString(),
-                bal.derivedStatus,
-                openInv.id,
-              ],
-            );
-            if (bal.derivedStatus === 'PAID' && openInv.lane_status === 'INVOICED') {
-              assertTransitionRepairOrder('INVOICED', 'CLOSED');
-              await client.query(
-                `UPDATE repair_orders SET lane_status = 'CLOSED', version = version + 1, updated_at = now() WHERE id = $1`,
-                [openInv.ro_id],
-              );
-            }
-          }
-
-          await client.query(
-            `INSERT INTO accounting_sync_records (
-               shop_id, provider, entity_type, local_entity_id,
-               external_id, sync_token, mode, status, payload_sha256, synced_at
-             ) VALUES ($1, 'quickbooks', 'INVOICE', $2, $3, '1', 'SANDBOX', 'SYNCED', $4, now())
-             ON CONFLICT (shop_id, provider, entity_type, local_entity_id) DO UPDATE SET
-               sync_token = '1',
-               synced_at = now(),
-               updated_at = now()`,
-            [
-              session.shopId,
-              openInv.id,
-              `sandbox-qbo-INVOICE-${openInv.id}`,
-              sha256Json({ pulled: true, invoiceId: openInv.id }),
-            ],
-          );
-          reconciledInvoices += 1;
-        }
-      }
-
-      return {
-        mode: body.mode,
-        reconciled_invoices: reconciledInvoices,
-        recorded_payments: recordedPayments,
-        settledRoIds,
-        ...(body.mode === 'SANDBOX'
-          ? { sandbox_warning: 'SANDBOX PREVIEW — SIMULATED QUICKBOOKS ONLINE PULL' }
-          : {}),
-      };
+    const out = await runQboPullSync(ctx, {
+      shopId: session.shopId,
+      userId: session.userId,
+      mode: body.mode,
+      sinceIso: body.since_iso,
+      ipAddress: request.ip,
     });
 
-    for (const roId of out.settledRoIds) {
-      ctx.events.publish(session.shopId, 'invoice.payment_recorded', { roId });
-    }
-    ctx.events.publish(session.shopId, 'accounting.synced', { kind: 'qbo_pull' });
-
-    return reply.send({
-      mode: out.mode,
-      reconciled_invoices: out.reconciled_invoices,
-      recorded_payments: out.recorded_payments,
-      ...(out.sandbox_warning ? { sandbox_warning: out.sandbox_warning } : {}),
-    });
+    return reply.send(out);
   });
 }

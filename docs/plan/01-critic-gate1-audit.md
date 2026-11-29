@@ -888,6 +888,59 @@ All Part XXIII Gate 1 guardrails and V1.13 Gate 2 checks are satisfied. **OpenMe
 ### 3. Final Release Clearance
 All Part XXV Gate 1 guardrails, Round 1 pinout fix verification, and V1.14 Gate 2 security, schema, test, documentation, and visual checks are satisfied. **OpenMechanic V1.14 (`v0.14.0`) is cleared for release.**
 
+---
+
+## Part XXVII: V1.15 (`v0.15.0`) 1-Click QBO OAuth 2.0, Auto Token Refresh & COA Auto-Mapper — Gate 1 (Pre-Build) Audit
+
+**Audit Date:** 2026-11-28  
+**Reviewed Documents:** `docs/research/12-qbo-oauth-and-live-sync.md` (283 lines), `docs/plan/09-v115-qbo-oauth-and-live-sync-plan.md` (511 lines)  
+**Verdict:** **`[V1.15 GATE 1: APPROVED]`**
+
+### 1. Gate 1 Rubric Verification Summary
+- **OAuth 2.0 Security, CSRF & Open-Redirect Hardening:**
+  - Dual-mode app client resolution (shop BYO encrypted `client_id`/`client_secret` in `shop_integrations` first, falling back to platform `QBO_CLIENT_ID`/`QBO_CLIENT_SECRET`, or explicit `428 PARTNER_CREDENTIALS_REQUIRED`).
+  - Single-use SHA-256 `state_hash` in `qbo_oauth_states` (10-min TTL, bound to `(shop_id, user_id)`, atomic `UPDATE ... WHERE consumed_at IS NULL AND expires_at > now() RETURNING *` inside `runTenantTx`), `SameSite=Lax` cookie preservation across `/api/v1/accounting/qbo/oauth/callback`, numeric `realmId` validation (`/^[0-9]{5,24}$/`), strict relative `return_to` allowlist (`/counter/(settings|reports)`), and `assertAllowedIntuitUrl` with `redirect: 'manual'` (`502 QBO_REDIRECT_BLOCKED`).
+- **60-Minute Expiry, Rolling Refresh Rotation & Non-Locking PG Discipline:**
+  - `ensureFreshQboAccessToken` cleanly separates short read Tx -> single-flight coalesced HTTPS refresh outside PG locks -> short `FOR UPDATE` atomic rotation of `access_token`, rolling `refresh_token`, and expiry timestamps via `encryptTenantSecret`. Single `401` retry and non-destructive `invalid_grant` handling (`reconnect_required: true`, preserving BYO `client_id`/`client_secret`) are sound.
+- **3-Phase Live Sync, COA Auto-Mapper & Scheduler (`0015`):**
+  - `POST /v1/accounting/qbo/sync`, `POST /v1/accounting/qbo/pull`, and `runDueQboAutoSyncs` eliminate network I/O inside PostgreSQL transactions, preserve `calculateInvoiceBalance` + `harvestConfirmedFixesForRo` on `INVOICED -> CLOSED`, keep `invoices-exports.ts` finalization `201` resilient if Intuit is down, and enforce `ENABLE + FORCE ROW LEVEL SECURITY` + `REVOKE ALL FROM om_portal` on `qbo_oauth_states` and `qbo_sync_settings` (`seedTwoShops()` 100% untouched).
+
+### 2. Non-Negotiable V1.15 Stage 2 Engineering Guardrails
+1. **Exact `stateRow.redirect_uri` & Query-Safe Callback Redirects:** `GET /v1/accounting/qbo/oauth/callback` MUST pass `stateRow.redirect_uri` (the exact URI persisted on `/oauth/start`, never recomputed from callback request headers) to `exchangeAuthorizationCode`, persist `stateRow.environment`, enforce `OWNER`/`MANAGER`/`SERVICE_ADVISOR` role checks, and append `?qbo=...` / `&qbo=...` using `URLSearchParams` / separator awareness so `return_to` paths containing `?tab=...` never emit double-`?` URLs.
+2. **Intuit SQL Query String Escaping & `401` Propagation in Entity Resolution:** `resolveCustomerRef` and `resolveVendorRef` in `apps/adapters/src/providers/accounting.ts` MUST escape single quotes (`'` -> `\'`) and strip control characters in `DisplayName` (so `"O'Reilly Auto Parts"` or `"Mike's Towing"` never breaks QBO Query API syntax), route through `intuitFetch(..., { redirect: 'manual' })`, and propagate `401 QBO_UNAUTHORIZED` so `executeWithQboRetry` retries cleanly on lookup as well as POST.
+3. **Pull Payment Guards & Non-Leak Masked Previews:** Live `POST /v1/accounting/qbo/pull` and `runDueQboAutoSyncs` Phase 3 MUST acquire `FOR UPDATE OF i` on matching `invoices`, reject non-positive pulled payment amounts (`amountCents <= 0`), deduplicate via `qbo-pull:<realmKey>:<externalPaymentId>`, and preserve `DEBRAND_CLEAN` + `NO_SECRET_LITERALS` + zero `access_token`/`refresh_token`/`client_secret` leakage in `/oauth/config`, `/status`, or `shop_integrations` responses.
+
+---
+
+## Part XXVIII: V1.15 (`v0.15.0`) 1-Click QBO OAuth 2.0, Auto Token Refresh & COA Auto-Mapper — Gate 2 Ship Audit
+
+**Audit Date:** 2026-11-28  
+**Reviewed Artifacts:** Migration `0015_qbo_oauth_and_coa_mapping.sql`, `packages/contracts/src/v115.ts`, `apps/adapters/src/providers/accounting.ts`, `apps/worker/src/jobs/qbo-scheduler.ts`, `apps/api/src/qbo-service.ts`, `apps/api/src/routes/accounting-sync.ts`, `apps/web/src/components/counter/{QboSyncPanel,QboSettingsCard}.tsx`, `README.md`, `docs/CROSS-PLATFORM.md`, `docs/screenshots/`, and full post-edit verification runs  
+**Verdict:** **`[V1.15 SHIP: APPROVED]`**
+
+### 1. Gate 2 Guardrail & Code Verification
+- **OAuth 2.0 Security & Part XXVII Guardrails Verified Directly in Code:**
+  - `GET /v1/accounting/qbo/oauth/callback` (`apps/api/src/routes/accounting-sync.ts`) enforces session + `requireRoles(session, ['OWNER', 'MANAGER', 'SERVICE_ADVISOR'])`, single-use SHA-256 `state_hash` atomic `UPDATE ... WHERE state_hash = $1 AND shop_id = $2 AND user_id = $3 AND consumed_at IS NULL AND expires_at > now() RETURNING *`, exact `consumed.stateRow.redirect_uri` passed to `exchangeAuthorizationCode`, `consumed.stateRow.environment` persisted, numeric `realmId` validation (`/^[0-9]{5,24}$/`), and query-safe `buildSafeRedirectTarget` preventing double-`?` URLs or open redirects.
+  - `apps/adapters/src/providers/accounting.ts` enforces `assertAllowedIntuitUrl` + `intuitFetch(..., { redirect: 'manual' })` across OAuth/API calls, `escapeQboSqlLiteral` in `resolveNamedEntityRef` (`Customer`/`Vendor`), `401 QBO_UNAUTHORIZED` propagation into `executeWithQboRetry`, deterministic 8-slot `suggestCoaMapping`, COA-mapped `Invoice`/`Payment`/`Bill` builders, and merged `Payment` + `Invoice` `pullUpdates`.
+  - `apps/api/src/qbo-service.ts` & `apps/worker/src/jobs/qbo-scheduler.ts` execute 3-phase non-blocking HTTPS outside PG locks, coalesce single-flight token refresh with rolling `refresh_token` rotation, guard live pull payments with `FOR UPDATE OF i` + `amountCents <= 0` rejection + `qbo-pull:<realmKey>:<externalPaymentId>` dedup, transition `INVOICED -> CLOSED` + `harvestConfirmedFixesForRo`, and isolate post-finalize QBO errors from `201` invoice finalization.
+  - `packages/db/migrations/0015_qbo_oauth_and_coa_mapping.sql` enforces `ENABLE + FORCE ROW LEVEL SECURITY` and `REVOKE ALL FROM om_portal` on `qbo_oauth_states` and `qbo_sync_settings`, pins `list_qbo_daily_sync_candidates()` `SECURITY DEFINER` (`om_app` only), and leaves `seedTwoShops()` completely untouched.
+
+### 2. Independent Post-Edit Verification Results
+- `pnpm typecheck`: `9/9` packages passed (`exit 0`).
+- `@openmechanic/contracts`: `1/1` file, `27/27` passed (`normalizeQboReturnTo`, `QboOAuthStartBodySchema`, `QboCoaMappingSchema`, `UpdateQboSyncSettingsBodySchema`).
+- `@openmechanic/adapters`: `1/1` file, `16/16` passed (`assertAllowedIntuitUrl`/`302` blocking, OAuth exchange/refresh/revoke, `fetchAccounts`, `suggestCoaMapping`, `escapeQboSqlLiteral`, COA payloads, dual `pullUpdates`).
+- `@openmechanic/finance`: `2/2` files, `26/26` passed.
+- `@openmechanic/db`: `1/1` file, `7/7` passed (`0015` + `seedTwoShops()` untouched).
+- `@openmechanic/worker`: `1/1` file, `14/14` passed (`runDueQboAutoSyncs` TZ bounds + lock-free sync).
+- `@openmechanic/api`: `15/15` files, `58/58` passed (`v115.test.ts` `4/4` & `v113.test.ts` `8/8` preserved).
+- `@openmechanic/rls-tests`: `4/4` files, `21/21` passed on live PG17 (`EXPLAIN ANALYZE < 15 ms`, zero `Seq Scan`: `qbo_oauth_states state_hash lookup` `0.007 ms`, `qbo_oauth_states shop+expires lookup` `0.005 ms`, `qbo_sync_settings PK lookup` `0.007 ms`, `qbo_sync_settings daily_due scan` `0.011 ms`).
+- Cross-verification (`#297`, `#298`): `pnpm build` (`9/9`, Next.js `25/25` static pages), `pnpm --filter @openmechanic/e2e test:e2e` (`16/16` specs, `49/49` tests in `367.81s`, incl. `stage17-v115.spec.ts` `1/1` in `11.30s` after `#294` `QboSettingsCard.tsx` `acc.id` fix, `1440px`/`720px`/`344px` `0px` horizontal overflow & `0` `axe-core` `color-contrast` violations), `34/34` embedded `README.md` PNGs verified on disk (`missing: []`), `docs/CROSS-PLATFORM.md` Section 15 (`v0.15.0`), `DEBRAND_CLEAN`, `NO_SECRET_LITERALS`, and `NO_LEAKED_TMP_DIRS`.
+- **1:1 Visual Screenshot Inspection (6 V1.15 captures):**
+  - Inspected `Z60-QBO-SETTINGS-CARD.png`, `Z60-QBO-SYNC-PANEL.png`, `full-settings-qbo-daylight.png`, `full-settings-qbo-underlift.png`, `full-reports-v115-daylight.png`, and `full-reports-v115-underlift.png` 1:1 — `Connected: Pacific Rim Auto Service LLC`, `HEALTHY`, `Self-Hosted BYO`, all 8 COA `<Select>` dropdowns rendering readable Intuit account names (`Parts Sales Income (Income)`, `Shop Labor Revenue (Income)`, etc.), `8/8 COA Mapped`, `LIVE` `SYNCED` ledger rows, and crisp Light/Dark contrast with zero clipping or overlap.
+
+### 3. Final Release Clearance
+All Part XXVII Gate 1 guardrails and V1.15 Gate 2 security, concurrency, schema, test, documentation, and visual checks are satisfied. **OpenMechanic V1.15 (`v0.15.0`) is cleared for release.**
+
 
 
 

@@ -37,6 +37,7 @@ import {
   SHOP_AMENITY_VALUES,
 } from '@/components/drivers/driver-constants';
 import { MechanicProfilesSettingsSection } from '@/components/drivers/MechanicProfilesSettingsSection';
+import { QboSettingsCard } from '@/components/counter/QboSettingsCard';
 import {
   Badge,
   Button,
@@ -384,11 +385,17 @@ export default function ShopSettingsPage() {
   // Custom Shop Logo Branding (V1.6)
   const [shopLogoUrl, setShopLogoUrl] = useState<string | null>(null);
   const [logoBusy, setLogoBusy] = useState(false);
+  const [qboCallbackBanner, setQboCallbackBanner] = useState<{
+    kind: 'success' | 'error';
+    text: string;
+  } | null>(null);
 
-  // Sync deep-link ?tab=... query param (e.g. from Dispatch Quick Actions -> Bay Tablet QR Code)
+  // Sync deep-link ?tab=... or ?qbo=... query params
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    const tabParam = new URLSearchParams(window.location.search).get('tab');
+    const qs = new URLSearchParams(window.location.search);
+    const tabParam = qs.get('tab');
+    const qboOutcome = qs.get('qbo');
     const validTabs: SettingsTab[] = [
       'profile',
       'tax_matrices',
@@ -398,7 +405,20 @@ export default function ShopSettingsPage() {
       'backups',
       'bay_qr',
     ];
-    if (tabParam && validTabs.includes(tabParam as SettingsTab)) {
+    if (qboOutcome === 'connected') {
+      setActiveTab('byo_integrations');
+      setQboCallbackBanner({
+        kind: 'success',
+        text: 'QuickBooks Online OAuth 2.0 connected. Live sync, COA fetching, and auto-refresh are active.',
+      });
+    } else if (qboOutcome === 'error') {
+      const reason = qs.get('reason') ?? 'QuickBooks authorization failed.';
+      setActiveTab('byo_integrations');
+      setQboCallbackBanner({
+        kind: 'error',
+        text: `QuickBooks OAuth failed: ${reason}`,
+      });
+    } else if (tabParam && validTabs.includes(tabParam as SettingsTab)) {
       setActiveTab(tabParam as SettingsTab);
     }
   }, []);
@@ -1765,11 +1785,35 @@ export default function ShopSettingsPage() {
             </CardHeader>
           </Card>
 
+          {qboCallbackBanner && (
+            <div
+              data-testid="qbo-oauth-callback-banner"
+              role={qboCallbackBanner.kind === 'error' ? 'alert' : 'status'}
+              className={[
+                'rounded-md border px-3 py-2 text-xs font-semibold',
+                qboCallbackBanner.kind === 'error'
+                  ? 'border-[var(--urgent-solid)] bg-[var(--urgent-bg)] text-[var(--urgent-fg)]'
+                  : 'border-[var(--pass-solid)] bg-[var(--pass-bg)] text-[var(--pass-fg)]',
+              ].join(' ')}
+            >
+              {qboCallbackBanner.text}
+            </div>
+          )}
+
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
             {BYO_PROVIDER_SPECS.map((spec) => {
               const summary = byoIntegrations.find(
                 (i) => i.provider === spec.provider,
               );
+              if (spec.provider === 'quickbooks') {
+                return (
+                  <QboSettingsCard
+                    key="quickbooks"
+                    summary={summary}
+                    onChanged={loadSettings}
+                  />
+                );
+              }
               const formValues = integrationForms[spec.provider] ?? {};
               const isConfigured = Boolean(summary && summary.is_active);
               const isBusy = busyProvider === spec.provider;

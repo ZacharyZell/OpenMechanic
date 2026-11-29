@@ -26,7 +26,16 @@ import type {
   ProcedureStep,
   ProcedureSystemCategory,
   ProcedureTorqueSpec,
+  QboAccountOption,
+  QboCoaMapping,
+  QboEnvironment,
+  QboOAuthConfigDto,
+  QboOAuthMode,
+  QboOAuthStartBody,
+  QboSyncSettingsDto,
+  QboTokenHealth,
   RepairInfoSourceType,
+  UpdateQboSyncSettingsBody,
   RepairProcedureDto,
   RoCompletedStep,
   RoProcedureProgressDto,
@@ -259,7 +268,16 @@ export type {
   ProcedureStep,
   ProcedureSystemCategory,
   ProcedureTorqueSpec,
+  QboAccountOption,
+  QboCoaMapping,
+  QboEnvironment,
+  QboOAuthConfigDto,
+  QboOAuthMode,
+  QboOAuthStartBody,
+  QboSyncSettingsDto,
+  QboTokenHealth,
   RepairInfoSourceType,
+  UpdateQboSyncSettingsBody,
   RepairProcedureDto,
   RoCompletedStep,
   RoProcedureProgressDto,
@@ -3838,12 +3856,48 @@ export interface QboStatusResponse {
   masked_preview: string | null;
   environment: string;
   missing_fields: string[];
+  oauth_mode?: QboOAuthMode;
+  company_name?: string | null;
+  token_health?: QboTokenHealth;
+  reconnect_required?: boolean;
+  access_token_expires_at?: string | null;
+  coa_mapped_count?: number;
   counts: { synced: number; failed: number };
   records: AccountingSyncRecordDto[];
 }
 
 export const qboApi = {
   getStatus: () => apiFetch<QboStatusResponse>('/v1/accounting/qbo/status'),
+  getOAuthConfig: () =>
+    apiFetch<QboOAuthConfigDto>('/v1/accounting/qbo/oauth/config'),
+  startOAuth: (body: QboOAuthStartBody) =>
+    apiFetch<{
+      authorize_url: string;
+      environment: QboEnvironment;
+      redirect_uri: string;
+      expires_at: string;
+    }>('/v1/accounting/qbo/oauth/start', {
+      method: 'POST',
+      body,
+    }),
+  disconnectOAuth: () =>
+    apiFetch<{ ok: boolean; connected: boolean }>(
+      '/v1/accounting/qbo/oauth/disconnect',
+      { method: 'POST', body: {} },
+    ),
+  getAccounts: (opts?: { refresh?: boolean }) =>
+    apiFetch<{
+      accounts: QboAccountOption[];
+      suggested_mapping: QboCoaMapping;
+      fetched_at: string | null;
+    }>(`/v1/accounting/qbo/accounts${opts?.refresh ? '?refresh=1' : ''}`),
+  getSettings: () =>
+    apiFetch<{ settings: QboSyncSettingsDto }>('/v1/accounting/qbo/settings'),
+  updateSettings: (body: UpdateQboSyncSettingsBody) =>
+    apiFetch<{ settings: QboSyncSettingsDto }>('/v1/accounting/qbo/settings', {
+      method: 'PUT',
+      body,
+    }),
   sync: (
     input: QboSyncBody,
     idempotencyKey = generateIdempotencyKey(),

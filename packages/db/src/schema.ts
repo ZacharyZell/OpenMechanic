@@ -1737,3 +1737,41 @@ export const confirmedFixes = pgTable('confirmed_fixes', {
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
+
+// ============================================================================
+// 22. V1.15 QuickBooks Online OAuth 2.0 States & COA Auto-Sync Settings
+// ============================================================================
+
+export const qboOauthStates = pgTable('qbo_oauth_states', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id),
+  userId: uuid('user_id')
+    .notNull()
+    .references(() => users.id),
+  stateHash: text('state_hash').notNull(),
+  environment: text('environment').notNull().default('production'),
+  redirectUri: text('redirect_uri').notNull(),
+  returnTo: text('return_to').notNull().default('/counter/settings'),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  consumedAt: timestamp('consumed_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const qboSyncSettings = pgTable('qbo_sync_settings', {
+  shopId: uuid('shop_id')
+    .primaryKey()
+    .references(() => shops.id),
+  autoSyncOnFinalize: boolean('auto_sync_on_finalize').notNull().default(false),
+  dailyAutoSyncEnabled: boolean('daily_auto_sync_enabled').notNull().default(false),
+  dailySyncHourLocal: smallint('daily_sync_hour_local').notNull().default(22),
+  coaMappingJsonb: jsonb('coa_mapping_jsonb').notNull().default({}),
+  cachedAccountsJsonb: jsonb('cached_accounts_jsonb').notNull().default([]),
+  accountsFetchedAt: timestamp('accounts_fetched_at', { withTimezone: true }),
+  lastAutoSyncAt: timestamp('last_auto_sync_at', { withTimezone: true }),
+  lastAutoSyncStatus: text('last_auto_sync_status'),
+  lastAutoSyncError: text('last_auto_sync_error'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});

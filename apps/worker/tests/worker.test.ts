@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { encryptTenantSecret, type SecretKeyring } from '@openmechanic/contracts';
 import type { OpenMechanicDb } from '@openmechanic/db';
 import type { Pool, PoolClient } from 'pg';
 import {
@@ -15,9 +16,11 @@ import {
   extractFsmPlainText,
   formatBigIntCents,
   indexShopFsmDocument,
+  isShopDueForDailyQboSync,
   isWithinShopQuietHours,
   parseNhtsaTsbStream,
   runDueNhtsaSyncSchedules,
+  runDueQboAutoSyncs,
   runShopAutomationSweep,
   scanShopRetentionFollowups,
   searchShopFsmSnippets,
@@ -1071,6 +1074,234 @@ endstream endobj
       expect(updates[1]?.status).toBe('FAILED');
       expect(updates[1]?.error).toContain('INVALID_FEED_URL');
       expect(updates[1]?.nextRunAt).toBe('2026-11-28T13:00:00.000Z');
+    });
+  });
+
+  describe('V1.15 QuickBooks Daily Auto-Sync Scheduler (Timezone Idempotency & Lock-Free Refresh)', () => {
+    it('evaluates isShopDueForDailyQboSync cleanly across local shop timezone boundaries', () => {
+      // 2026-11-29T06:30:00Z == 2026-11-28 22:30 in America/Los_Angeles (UTC-8)
+      const la2230 = new Date('2026-11-29T06:30:00Z');
+      expect(
+        isShopDueForDailyQboSync({
+          now: la2230,
+          timeZone: 'America/Los_Angeles',
+          dailySyncHourLocal: 22,
+          lastAutoSyncAt: null,
+        }),
+      ).toBe(true);
+
+      expect(
+        isShopDueForDailyQboSync({
+          now: la2230,
+          timeZone: 'America/Los_Angeles',
+          dailySyncHourLocal: 23,
+          lastAutoSyncAt: null,
+        }),
+      ).toBe(false);
+
+      // Already synced earlier on same local LA calendar day (2026-11-28 15:00 LA = 2026-11-28T23:00:00Z)
+      expect(
+        isShopDueForDailyQboSync({
+          now: la2230,
+          timeZone: 'America/Los_Angeles',
+          dailySyncHourLocal: 22,
+          lastAutoSyncAt: '2026-11-28T23:00:00Z',
+        }),
+      ).toBe(false);
+
+      // Synced yesterday in LA (2026-11-27 22:05 LA = 2026-11-28T06:05:00Z) -> due again on 2026-11-28 22:30 LA
+      expect(
+        isShopDueForDailyQboSync({
+          now: la2230,
+          timeZone: 'America/Los_Angeles',
+          dailySyncHourLocal: 22,
+          lastAutoSyncAt: '2026-11-28T06:05:00Z',
+        }),
+      ).toBe(true);
+    });
+
+    it('refreshes expired QBO token outside PG tx, pushes invoices, reconciles pulled payments, and handles invalid_grant safely', async () => {
+      const keyring: SecretKeyring = {
+        activeKeyId: '1',
+        keys: { '1': '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef' },
+      };
+      const shopA = '00000000-0000-4000-8000-00000000000a';
+      const shopB = '00000000-0000-4000-8000-00000000000b';
+      const invId = '00000000-0000-4000-8000-000000000101';
+      const roId = '00000000-0000-4000-8000-000000000201';
+      const userId = '00000000-0000-4000-8000-000000000301';
+
+      const makeEnv = (shopId: string, refreshTok: string) =>
+        encryptTenantSecret(
+          JSON.stringify({
+            client_id: 'cid-1',
+            client_secret: 'csec-1',
+            access_token: 'old-expired-access',
+            refresh_token: refreshTok,
+            realm_id: '913035',
+            environment: 'sandbox',
+            access_token_expires_at: '2026-11-28T01:00:00Z',
+          }),
+          { keyring, shopId, entityId: 'shop' },
+        );
+
+      const envs: Record<string, unknown> = {
+        [shopA]: makeEnv(shopA, 'refresh-ok'),
+        [shopB]: makeEnv(shopB, 'refresh-revoked'),
+      };
+      const settingsUpdates: Array<{ shopId: string; status: string; err: string | null }> = [];
+      let insertedPayments = 0;
+
+      const mockClient = {
+        release: vi.fn(),
+        query: vi.fn(async (sql: string, params: unknown[] = []) => {
+          if (sql === 'BEGIN' || sql === 'COMMIT' || sql === 'ROLLBACK' || sql.includes('set_config')) {
+            return { rows: [], rowCount: 0 };
+          }
+          if (sql.includes('FROM public.shop_integrations') && sql.includes('SELECT')) {
+            const sid = String(params[0]);
+            return { rows: [{ encrypted_config_jsonb: envs[sid], is_active: true }] };
+          }
+          if (sql.includes('UPDATE public.shop_integrations')) {
+            const sid = String(params[params.length - 1]);
+            envs[sid] = JSON.parse(String(params[0]));
+            return { rows: [], rowCount: 1 };
+          }
+          if (sql.includes('FROM public.user_shop_roles')) {
+            return { rows: [{ user_id: userId }] };
+          }
+          if (sql.includes('FROM public.qbo_sync_settings')) {
+            return {
+              rows: [
+                {
+                  coa_mapping_jsonb: { clearingBankAccount: '35' },
+                  cached_accounts_jsonb: [],
+                  last_auto_sync_at: null,
+                },
+              ],
+            };
+          }
+          if (sql.includes('FROM public.invoices i') && !sql.includes('FOR UPDATE OF i')) {
+            return {
+              rows: [
+                {
+                  id: invId,
+                  ro_id: roId,
+                  invoice_number: 1001,
+                  tax_cents: '1000',
+                  discount_cents: '0',
+                  grand_total_cents: '11000',
+                  cust_id: 'cust-1',
+                  first_name: 'Elena',
+                  last_name: 'Vance',
+                },
+              ],
+            };
+          }
+          if (sql.includes('FROM public.invoices i') && sql.includes('FOR UPDATE OF i')) {
+            return {
+              rows: [
+                {
+                  id: invId,
+                  ro_id: roId,
+                  customer_id: 'cust-1',
+                  grand_total_cents: '11000',
+                  lane_status: 'INVOICED',
+                },
+              ],
+            };
+          }
+          if (sql.includes('FROM public.accounting_sync_records') && sql.includes('external_id = $2')) {
+            return { rows: [{ local_entity_id: invId }] };
+          }
+          if (sql.includes('INSERT INTO public.payments')) {
+            insertedPayments += 1;
+            return { rows: [], rowCount: 1 };
+          }
+          if (sql.includes('FROM public.payments WHERE invoice_id')) {
+            return { rows: [{ amount_cents: '11000', status: 'SETTLED' }] };
+          }
+          if (sql.includes('UPDATE public.qbo_sync_settings')) {
+            if (sql.includes("last_auto_sync_status = 'FAILED'")) {
+              settingsUpdates.push({
+                shopId: String(params[2]),
+                status: 'FAILED',
+                err: String(params[1]),
+              });
+            } else {
+              settingsUpdates.push({
+                shopId: String(params[3]),
+                status: String(params[1]),
+                err: (params[2] as string | null) ?? null,
+              });
+            }
+            return { rows: [], rowCount: 1 };
+          }
+          return { rows: [], rowCount: 0 };
+        }),
+      } as unknown as PoolClient;
+
+      const mockPool = {
+        connect: vi.fn(async () => mockClient),
+        query: vi.fn(async (sql: string) => {
+          if (sql.includes('list_qbo_daily_sync_candidates')) {
+            return {
+              rows: [
+                { shop_id: shopA, timezone: 'America/Los_Angeles', daily_sync_hour_local: 22, last_auto_sync_at: null },
+                { shop_id: shopB, timezone: 'America/Los_Angeles', daily_sync_hour_local: 22, last_auto_sync_at: null },
+              ],
+            };
+          }
+          return { rows: [], rowCount: 0 };
+        }),
+      } as unknown as Pool;
+
+      const mockFetch = async (input: string | URL | Request, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.includes('/oauth2/v1/tokens/bearer')) {
+          const bodyStr = String(init?.body ?? '');
+          if (bodyStr.includes('refresh-revoked')) {
+            return new Response(JSON.stringify({ error: 'invalid_grant', error_description: 'Token revoked' }), { status: 400 });
+          }
+          return new Response(
+            JSON.stringify({ access_token: 'new-access-tok', refresh_token: 'new-refresh-tok', expires_in: 3600 }),
+            { status: 200 },
+          );
+        }
+        if (url.includes('/query') && decodeURIComponent(url).includes('FROM Customer')) {
+          return new Response(JSON.stringify({ QueryResponse: { Customer: [{ Id: 'c-1', DisplayName: 'Elena Vance' }] } }), { status: 200 });
+        }
+        if (url.includes('/invoice')) {
+          return new Response(JSON.stringify({ Invoice: { Id: 'qbo-inv-1001', SyncToken: '0' } }), { status: 200 });
+        }
+        if (url.includes('/query') && decodeURIComponent(url).includes('FROM Payment')) {
+          return new Response(
+            JSON.stringify({
+              QueryResponse: {
+                Payment: [{ Id: 'qbo-pay-55', TotalAmt: 110, TxnDate: '2026-11-28', Line: [{ LinkedTxn: [{ TxnId: 'qbo-inv-1001', TxnType: 'Invoice' }] }] }],
+              },
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify({ QueryResponse: { Invoice: [] } }), { status: 200 });
+      };
+
+      const res = await runDueQboAutoSyncs(mockPool, {
+        now: new Date('2026-11-29T06:30:00Z'),
+        fetchFn: mockFetch as typeof fetch,
+        keyring,
+      });
+
+      expect(res.candidates_checked).toBe(2);
+      expect(res.synced_shops).toBe(1);
+      expect(res.failed_shops).toBe(1);
+      expect(insertedPayments).toBe(1);
+      expect(settingsUpdates.find((u) => u.shopId === shopA)?.status).toBe('SUCCEEDED');
+      expect(settingsUpdates.find((u) => u.shopId === shopB)).toMatchObject({
+        status: 'FAILED',
+        err: expect.stringContaining('Token revoked'),
+      });
     });
   });
 });

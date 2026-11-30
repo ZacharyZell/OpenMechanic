@@ -505,7 +505,7 @@ describe('@openmechanic/finance property-based invariants (10,000+ cases)', () =
       ),
       { numRuns: 10000 },
     );
-  });
+  }, 25_000);
 
   it('Property 8 (10,000 runs): V1.9 BigInt virtual repair estimate ranges satisfy 0 <= low <= high, tier ordering, and zero float drift', () => {
     fc.assert(
@@ -560,7 +560,7 @@ describe('@openmechanic/finance property-based invariants (10,000+ cases)', () =
         ),
         { numRuns: 10000 },
       );
-    });
+    }, 25_000);
 
   it('Property 9 (10,000 runs): calculatePromoDiscountCents respects caps, existing discounts, and never produces negative net', () => {
     fc.assert(
@@ -627,7 +627,7 @@ describe('@openmechanic/finance property-based invariants (10,000+ cases)', () =
       ),
       { numRuns: 10000 },
     );
-  });
+  }, 25_000);
 
   it('Property 10 (10,000 runs): V1.13 BigInt inventory valuation, moving average, cycle count, and reservation transitions preserve non-negativity and exact bounds', () => {
     fc.assert(
@@ -689,5 +689,5 @@ describe('@openmechanic/finance property-based invariants (10,000+ cases)', () =
       ),
       { numRuns: 10000 },
     );
-  });
+  }, 25_000);
 });

@@ -20,6 +20,7 @@ RUN pnpm install --frozen-lockfile
 
 FROM deps AS builder
 COPY packages packages
+COPY apps/adapters apps/adapters
 COPY apps/worker apps/worker
 RUN pnpm --filter @openmechanic/worker typecheck
 
@@ -30,6 +31,7 @@ WORKDIR /app
 COPY --from=builder /app/package.json /app/pnpm-lock.yaml /app/pnpm-workspace.yaml /app/tsconfig.base.json ./
 COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/packages ./packages
+COPY --from=builder /app/apps/adapters ./apps/adapters
 COPY --from=builder /app/apps/worker ./apps/worker
 
 RUN chown -R node:node /app

@@ -156,13 +156,13 @@ Prerequisites for native builds: **Node.js >= 22**, **pnpm >= 10** (`pnpm@12.23.
 
 | Platform | Install / Launch | Guide & Packaging |
 | --- | --- | --- |
-| **1-Click Release Downloads** | Download `OpenMechanic-macOS-installer.dmg` or `OpenMechanic-Windows-installer.zip` from [GitHub Releases](https://github.com/ZacharyZell/OpenMechanic/releases) | [Cross-Platform Guide](docs/CROSS-PLATFORM.md) · [`release.yml`](.github/workflows/release.yml) |
+| **1-Click Release Downloads** | Download `OpenMechanic-macOS-installer.dmg`, `OpenMechanic-Windows-installer.zip`, or `OpenMechanic-android.apk` from [GitHub Releases](https://github.com/ZacharyZell/OpenMechanic/releases) | [Cross-Platform Guide](docs/CROSS-PLATFORM.md) · [`release.yml`](.github/workflows/release.yml) |
 | **Docker (Pre-Built GHCR)** | `cp deploy/.env.example deploy/.env && docker compose -f deploy/compose.ghcr.yaml up -d` | [`deploy/compose.ghcr.yaml`](deploy/compose.ghcr.yaml) · [`deploy/.env.example`](deploy/.env.example) |
 | **Docker (Build from Source)** | `cp deploy/.env.example deploy/.env && docker compose -f deploy/compose.yaml up -d` | [`deploy/compose.yaml`](deploy/compose.yaml) · [`apps/api/Dockerfile`](apps/api/Dockerfile) |
 | **Windows 10/11 (Local)** | `powershell -ExecutionPolicy Bypass -File scripts\install-windows-app.ps1` (add `-CleanInstall` to skip demo seed for `/setup`) | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#2-windows-1011-native-app--scheduled-task) · [`package-windows-bundle.sh`](scripts/package-windows-bundle.sh) · [`uninstall-windows-app.ps1`](scripts/uninstall-windows-app.ps1) |
 | **macOS (Local)** | `pnpm install:mac-app` after `pnpm setup:mac` (or `bash scripts/setup-mac.sh --clean` for `/setup`) | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#3-macos-native-app--launchagent) · [`build-mac-dmg.sh`](scripts/build-mac-dmg.sh) · [`uninstall-mac-app.sh`](scripts/uninstall-mac-app.sh) |
 | **iOS / Android + Mobile Bay QR** | Scan offline Bay / Booking QR in **Settings -> Mobile & Bay QR** over LAN Caddy HTTPS or `tailscale serve` | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#4-ios-ipados-android-pwa-mobile-bay-qr-public-booking--tailscale-setup) |
-| **Native Android APK (`API 35`)** | `bash scripts/build-android-apk.sh --out-dir /tmp/openmechanic-v0.11.0 --apk-name OpenMechanic-android.apk` | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#11-unified-entry-toggle--native-foldable-ready-android-apk-v0110) · [`build-android-apk.sh`](scripts/build-android-apk.sh) |
+| **Native Android APK (`API 35`)** | `bash scripts/build-android-apk.sh --out-dir /tmp/openmechanic-v0.17.0 --apk-name OpenMechanic-android.apk` | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#17-universal-role-based--device-onboarding-system-v0170) · [`build-android-apk.sh`](scripts/build-android-apk.sh) |
 
 ### Manual Local Development
 

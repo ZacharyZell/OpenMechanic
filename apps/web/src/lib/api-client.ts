@@ -22,6 +22,8 @@ import type {
   CommissionTier,
   ConfirmedFixDto,
   CreateConfirmedFixBody,
+  CreateFleetPmRuleBody,
+  CreateFleetPortalTokenBody,
   CreateObdScanBody,
   CreateObdScanResponse,
   CreatePayrollPeriodBody,
@@ -36,8 +38,29 @@ import type {
   Elm327SimulatorPreset,
   EmployeePayPlan,
   FlagAttributionMode,
+  FleetAccountPolicy,
+  FleetConsolidatedStatementDto,
+  FleetDotComplianceSummaryDto,
+  FleetDotStatus,
+  FleetPmStatus,
+  FleetPmTier,
+  FleetPoAuthorization,
+  FleetPoDecision,
+  FleetPolicyUpsertBody,
+  FleetPortalApprovalBody,
+  FleetPortalAuthorizeBody,
+  FleetPortalJobDTO,
+  FleetPortalLineItemDTO,
+  FleetPortalPendingApprovalDTO,
+  FleetPortalPmRuleDTO,
+  FleetPortalPoAuthHistoryDTO,
+  FleetPortalSnapshotDTO,
+  FleetPortalStatementDTO,
+  FleetPortalTokenMeta,
+  FleetPortalVehicleDTO,
   ImportFsmProcedureBody,
   ListObdScansResponse,
+  MarkFleetPmServicedBody,
   ObdScanDiff,
   ObdScanMatchedDtc,
   ObdScanPhase,
@@ -267,6 +290,7 @@ import type {
   UnifiedLaborSource,
   UpdatePoDeliveryBody,
   UpdatePromoCouponBody,
+  UpdateFleetPmRuleBody,
   UpsertAutomationRuleBody,
   UpsertEmployeeWeeklyScheduleBody,
   UpsertMechanicProfileBody,
@@ -300,6 +324,8 @@ export type {
   CommissionBasis,
   CommissionScope,
   CommissionTier,
+  CreateFleetPmRuleBody,
+  CreateFleetPortalTokenBody,
   CreateObdScanBody,
   CreateObdScanResponse,
   CreatePayrollPeriodBody,
@@ -310,7 +336,28 @@ export type {
   Elm327SimulatorPreset,
   EmployeePayPlan,
   FlagAttributionMode,
+  FleetAccountPolicy,
+  FleetConsolidatedStatementDto,
+  FleetDotComplianceSummaryDto,
+  FleetDotStatus,
+  FleetPmStatus,
+  FleetPmTier,
+  FleetPoAuthorization,
+  FleetPoDecision,
+  FleetPolicyUpsertBody,
+  FleetPortalApprovalBody,
+  FleetPortalAuthorizeBody,
+  FleetPortalJobDTO,
+  FleetPortalLineItemDTO,
+  FleetPortalPendingApprovalDTO,
+  FleetPortalPmRuleDTO,
+  FleetPortalPoAuthHistoryDTO,
+  FleetPortalSnapshotDTO,
+  FleetPortalStatementDTO,
+  FleetPortalTokenMeta,
+  FleetPortalVehicleDTO,
   ListObdScansResponse,
+  MarkFleetPmServicedBody,
   ObdScanDiff,
   ObdScanMatchedDtc,
   ObdScanPhase,
@@ -497,6 +544,7 @@ export type {
   UnifiedLaborEntry,
   UnifiedLaborSearchResponse,
   UnifiedLaborSource,
+  UpdateFleetPmRuleBody,
   UpdatePromoCouponBody,
   UpsertAutomationRuleBody,
   UpsertEmployeeWeeklyScheduleBody,
@@ -4510,6 +4558,196 @@ export const plateLookupApi = {
     }),
 };
 
+export interface FleetAccountSummary {
+  customer_id: string;
+  id?: string;
+  display_name: string;
+  company_name?: string | null;
+  account_code?: string | null;
+  billing_email?: string | null;
+  phone_e164?: string | null;
+  net_terms_days: number;
+  credit_limit_cents: number | null;
+  open_ar_cents: number;
+  utilization_bps: number;
+  vehicle_count: number;
+  active_ro_count?: number;
+  open_ro_count?: number;
+  overdue_pm_count: number;
+  due_soon_pm_count: number;
+  dot_expired_count?: number;
+  dot_expiring_30d_count?: number;
+  dot_alert_count?: number;
+  pending_approval_count?: number;
+  active_token_count: number;
+  policy?: FleetAccountPolicy | null;
+}
+
+export interface FleetActiveRoSummary {
+  id: string;
+  ro_number: number;
+  status?: string;
+  lane?: string;
+  lane_status?: string;
+}
+
+export interface FleetStaffVehicleDetail extends FleetPortalVehicleDTO {
+  active_ro?: FleetActiveRoSummary | null;
+  active_ros?: FleetActiveRoSummary[];
+}
+
+export interface FleetAccountDetailResponse {
+  customer?: {
+    id: string;
+    display_name: string;
+    company_name: string | null;
+    account_code: string | null;
+    billing_email: string | null;
+    phone_e164: string | null;
+    email: string | null;
+    net_terms_days: number;
+    credit_limit_cents: number | null;
+    is_fleet: boolean;
+    customer_type: string;
+  };
+  account?: {
+    id: string;
+    display_name: string;
+    company_name: string | null;
+    account_code: string | null;
+    billing_email: string | null;
+    phone_e164: string | null;
+    email: string | null;
+    net_terms_days: number;
+    credit_limit_cents: number | null;
+    is_fleet: boolean;
+    customer_type: string;
+  };
+  policy: FleetAccountPolicy | null;
+  vehicles: FleetStaffVehicleDetail[];
+  pending_approvals: FleetPortalPendingApprovalDTO[];
+  portal_tokens?: FleetPortalTokenMeta[];
+  tokens?: FleetPortalTokenMeta[];
+  po_authorizations: FleetPoAuthorization[];
+  statement?: FleetConsolidatedStatementDto | null;
+  statement_summary?: FleetConsolidatedStatementDto | null;
+}
+
+export interface FleetPortalTokenCreateResponse {
+  token_meta?: FleetPortalTokenMeta;
+  token_record?: FleetPortalTokenMeta;
+  raw_token: string;
+  portal_url: string;
+  portal_path?: string;
+}
+
+export const fleetApi = {
+  listAccounts: () =>
+    apiFetch<{ accounts: FleetAccountSummary[] } | FleetAccountSummary[]>(
+      '/v1/fleet/accounts',
+    ),
+  enableAccount: (customerId: string) =>
+    apiFetch<{ account?: FleetAccountSummary; customer?: unknown; policy?: FleetAccountPolicy }>(
+      `/v1/fleet/accounts/${encodeURIComponent(customerId)}/enable`,
+      { method: 'POST', body: {} },
+    ),
+  getAccount: (customerId: string) =>
+    apiFetch<FleetAccountDetailResponse>(
+      `/v1/fleet/accounts/${encodeURIComponent(customerId)}`,
+    ),
+  upsertPolicy: (customerId: string, body: FleetPolicyUpsertBody) =>
+    apiFetch<{ policy: FleetAccountPolicy }>(
+      `/v1/fleet/accounts/${encodeURIComponent(customerId)}/policy`,
+      { method: 'PUT', body },
+    ),
+  listPmRules: (customerId: string) =>
+    apiFetch<{ rules: FleetPortalPmRuleDTO[] }>(
+      `/v1/fleet/accounts/${encodeURIComponent(customerId)}/pm-rules`,
+    ),
+  createPmRule: (
+    customerId: string,
+    vehicleId: string,
+    body: CreateFleetPmRuleBody,
+  ) =>
+    apiFetch<{ rule: FleetPortalPmRuleDTO }>(
+      `/v1/fleet/accounts/${encodeURIComponent(customerId)}/vehicles/${encodeURIComponent(vehicleId)}/pm-rules`,
+      { method: 'POST', body },
+    ),
+  updatePmRule: (ruleId: string, body: UpdateFleetPmRuleBody) =>
+    apiFetch<{ rule: FleetPortalPmRuleDTO }>(
+      `/v1/fleet/pm-rules/${encodeURIComponent(ruleId)}`,
+      { method: 'PATCH', body },
+    ),
+  deletePmRule: (ruleId: string) =>
+    apiFetch<{ ok: boolean }>(
+      `/v1/fleet/pm-rules/${encodeURIComponent(ruleId)}`,
+      { method: 'DELETE' },
+    ),
+  markPmServiced: (ruleId: string, body: MarkFleetPmServicedBody) =>
+    apiFetch<{ rule: FleetPortalPmRuleDTO }>(
+      `/v1/fleet/pm-rules/${encodeURIComponent(ruleId)}/mark-serviced`,
+      { method: 'POST', body },
+    ),
+  createPortalToken: (
+    customerId: string,
+    body: CreateFleetPortalTokenBody,
+  ) =>
+    apiFetch<FleetPortalTokenCreateResponse>(
+      `/v1/fleet/accounts/${encodeURIComponent(customerId)}/portal-tokens`,
+      { method: 'POST', body },
+    ),
+  revokePortalToken: (tokenId: string) =>
+    apiFetch<{ ok: boolean; token?: FleetPortalTokenMeta }>(
+      `/v1/fleet/portal-tokens/${encodeURIComponent(tokenId)}`,
+      { method: 'DELETE' },
+    ),
+  getConsolidatedStatement: (customerId: string) =>
+    apiFetch<FleetConsolidatedStatementDto>(
+      `/v1/fleet/accounts/${encodeURIComponent(customerId)}/consolidated-statement`,
+    ),
+  getConsolidatedStatementCsvUrl: (customerId: string) =>
+    buildApiUrl(
+      `/v1/fleet/accounts/${encodeURIComponent(customerId)}/consolidated-statement?format=csv`,
+    ),
+  getDotCompliance: (customerId: string) =>
+    apiFetch<FleetDotComplianceSummaryDto>(
+      `/v1/fleet/accounts/${encodeURIComponent(customerId)}/dot-compliance`,
+    ),
+};
+
+export const publicFleetApi = {
+  getSnapshot: (token: string) =>
+    apiFetch<FleetPortalSnapshotDTO>(
+      `/v1/public/fleet/${encodeURIComponent(token)}`,
+    ),
+  submitApproval: (
+    token: string,
+    body: FleetPortalApprovalBody,
+    idempotencyKey = generateIdempotencyKey(),
+  ) =>
+    apiFetch<{
+      ok?: boolean;
+      idempotent_replay?: boolean;
+      authorization?: FleetPoAuthorization;
+      decision: FleetPoDecision;
+      ro_id: string;
+      ro_number?: number;
+      lane_status?: string;
+    }>(`/v1/public/fleet/${encodeURIComponent(token)}/approvals`, {
+      method: 'POST',
+      body: { ...body, idempotency_key: body.idempotency_key ?? idempotencyKey },
+      headers: {
+        'Idempotency-Key': idempotencyKey,
+      },
+    }),
+  getStatementCsvUrl: (token: string) =>
+    buildApiUrl(`/v1/public/fleet/${encodeURIComponent(token)}/statement.csv`),
+  getDotCompliance: (token: string) =>
+    apiFetch<FleetDotComplianceSummaryDto>(
+      `/v1/public/fleet/${encodeURIComponent(token)}/dot-compliance`,
+    ),
+};
+
 export const bootstrapStatus = setupApi.bootstrapStatus;
 export const bootstrapShop = setupApi.bootstrapShop;
 export const createShop = setupApi.createShop;
@@ -4570,4 +4808,6 @@ export const apiClient = {
   payroll: payrollApi,
   obd: obdApi,
   plateLookup: plateLookupApi,
+  fleet: fleetApi,
+  publicFleet: publicFleetApi,
 };

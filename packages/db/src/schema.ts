@@ -2041,3 +2041,128 @@ export const plateLookupCache = pgTable('plate_lookup_cache', {
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
+
+// ============================================================================
+// 27. V1.20 Commercial Fleet Portal, PM Schedules & Consolidated Billing
+// ============================================================================
+
+export const fleetAccountPolicies = pgTable('fleet_account_policies', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id, { onDelete: 'cascade' }),
+  customerId: uuid('customer_id')
+    .notNull()
+    .references(() => customers.id, { onDelete: 'cascade' }),
+  poRequired: boolean('po_required').notNull().default(true),
+  poRegexPattern: text('po_regex_pattern'),
+  autoApproveCapCents: bigint('auto_approve_cap_cents', { mode: 'bigint' }),
+  requireDotTracking: boolean('require_dot_tracking').notNull().default(false),
+  pmDueSoonMiles: integer('pm_due_soon_miles').notNull().default(500),
+  pmDueSoonDays: integer('pm_due_soon_days').notNull().default(14),
+  dotExpiringWindowDays: integer('dot_expiring_window_days').notNull().default(30),
+  fleetManagerName: text('fleet_manager_name'),
+  fleetManagerPhone: text('fleet_manager_phone'),
+  fleetManagerEmail: text('fleet_manager_email'),
+  billingCycleDay: integer('billing_cycle_day').notNull().default(1),
+  notes: text('notes'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const fleetVehiclePmRules = pgTable('fleet_vehicle_pm_rules', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id, { onDelete: 'cascade' }),
+  customerId: uuid('customer_id')
+    .notNull()
+    .references(() => customers.id, { onDelete: 'cascade' }),
+  vehicleId: uuid('vehicle_id')
+    .notNull()
+    .references(() => vehicles.id, { onDelete: 'cascade' }),
+  pmTier: text('pm_tier').notNull(),
+  title: text('title').notNull(),
+  cannedJobId: uuid('canned_job_id').references(() => cannedJobs.id, {
+    onDelete: 'set null',
+  }),
+  intervalMiles: integer('interval_miles'),
+  intervalDays: integer('interval_days'),
+  lastServiceOdometer: integer('last_service_odometer'),
+  lastServiceDate: date('last_service_date'),
+  nextDueMileage: integer('next_due_mileage'),
+  nextDueDate: date('next_due_date'),
+  dotInspectionTracked: boolean('dot_inspection_tracked').notNull().default(false),
+  dotLastInspectedDate: date('dot_last_inspected_date'),
+  dotAnnualDueDate: date('dot_annual_due_date'),
+  dotInspectorName: text('dot_inspector_name'),
+  dotDecalNumber: text('dot_decal_number'),
+  lastServiceRoId: uuid('last_service_ro_id').references(() => repairOrders.id, {
+    onDelete: 'set null',
+  }),
+  isActive: boolean('is_active').notNull().default(true),
+  notes: text('notes'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const fleetPortalTokens = pgTable('fleet_portal_tokens', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id, { onDelete: 'cascade' }),
+  customerId: uuid('customer_id')
+    .notNull()
+    .references(() => customers.id, { onDelete: 'cascade' }),
+  tokenHash: bytea('token_hash').notNull(),
+  label: text('label').notNull().default('Fleet Manager Portal'),
+  recipientName: text('recipient_name'),
+  recipientEmail: text('recipient_email'),
+  canApproveEstimates: boolean('can_approve_estimates').notNull().default(true),
+  canViewStatements: boolean('can_view_statements').notNull().default(true),
+  canViewDotCompliance: boolean('can_view_dot_compliance').notNull().default(true),
+  createdByUserId: uuid('created_by_user_id').references(() => users.id, {
+    onDelete: 'set null',
+  }),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  revokedAt: timestamp('revoked_at', { withTimezone: true }),
+  revokedByUserId: uuid('revoked_by_user_id').references(() => users.id, {
+    onDelete: 'set null',
+  }),
+  lastViewedAt: timestamp('last_viewed_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const fleetPoAuthorizations = pgTable('fleet_po_authorizations', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id, { onDelete: 'cascade' }),
+  customerId: uuid('customer_id')
+    .notNull()
+    .references(() => customers.id, { onDelete: 'restrict' }),
+  roId: uuid('ro_id')
+    .notNull()
+    .references(() => repairOrders.id, { onDelete: 'restrict' }),
+  roRevisionId: uuid('ro_revision_id')
+    .notNull()
+    .references(() => roRevisions.id, { onDelete: 'restrict' }),
+  authorizationEventId: uuid('authorization_event_id').references(() => authorizationEvents.id, {
+    onDelete: 'restrict',
+  }),
+  fleetPortalTokenId: uuid('fleet_portal_token_id').references(() => fleetPortalTokens.id, {
+    onDelete: 'set null',
+  }),
+  fleetPoNumber: text('fleet_po_number'),
+  authorizerName: text('authorizer_name').notNull(),
+  authorizerContact: text('authorizer_contact').notNull(),
+  authorizedTotalCents: bigint('authorized_total_cents', { mode: 'bigint' }).notNull(),
+  policyCapCents: bigint('policy_cap_cents', { mode: 'bigint' }),
+  exceededAutoApproveCap: boolean('exceeded_auto_approve_cap').notNull().default(false),
+  creditLimitOverride: boolean('credit_limit_override').notNull().default(false),
+  decision: text('decision').notNull().default('APPROVED'),
+  notes: text('notes'),
+  ipAddress: text('ip_address'),
+  userAgent: text('user_agent'),
+  authorizedAt: timestamp('authorized_at', { withTimezone: true }).notNull().defaultNow(),
+});

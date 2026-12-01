@@ -1189,6 +1189,7 @@ describe('@openmechanic/contracts', () => {
         'WHOLESALER_CART_IMPORT',
         'QBO_SYNC',
         'TERMINAL_COLLECT',
+        'FLEET_PORTAL_AUTH',
       ]);
       expect(ShopIntegrationProviderValues).toEqual([
         'twilio',

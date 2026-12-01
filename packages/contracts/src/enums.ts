@@ -340,6 +340,7 @@ export const IdempotencyScopeValues = [
   'WHOLESALER_CART_IMPORT',
   'QBO_SYNC',
   'TERMINAL_COLLECT',
+  'FLEET_PORTAL_AUTH',
 ] as const;
 export const IdempotencyScopeSchema = z.enum(IdempotencyScopeValues);
 export type IdempotencyScope = z.infer<typeof IdempotencyScopeSchema>;

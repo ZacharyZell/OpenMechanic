@@ -2,7 +2,7 @@
 
 An all-in-one, self-hostable and cloud-ready open-source **Shop Management System (SMS)**, **Bay Digital Vehicle Inspection (DVI) PWA**, **Customer Approval & Payment Portal**, and **Parts Procurement & Core-Return Ledger** for independent automotive repair shops.
 
-> **Release V1.19 (`v0.19.0`) — Live OBD-II Bluetooth Scanner (ELM327 / OBDLink) & Plate-to-VIN Auto-Intake (`Z64`)** — Adds strictly read-only **SAE J1979 / ISO-TP Live OBD-II Diagnostics** (`/bay/dvi/[roId]` over **Android Classic Bluetooth SPP RFCOMM** `1.19.0` / `versionCode 11900`, **Web Bluetooth BLE**, **Deterministic Simulator**, and **Raw ELM327 Hex Import**; Mode `04` clear blocked on client & server `400 COMMAND_FORBIDDEN_READ_ONLY`) with **Pre-Scan / Diagnostic / Post-Scan History**, **Pre-vs-Post Diff**, **ECU VIN Mismatch Check**, **Mode `02` Freeze-Frame & I/M Readiness**, **`PERMANENT` Mode `0A` DTCs**, and **1-Click Repair Info DTC Trees**, plus **SSRF-Hardened Plate-to-VIN Auto-Intake** (`PlateToVinProvider` + `plate_lookup_cache` on `/counter/intake` & Settings `plate_to_vin`, backed by PG17 `0019_obd_scans_and_plate_lookup.sql`) — building on V1.18 Weekly-First Payroll, V1.17 Role-Based Onboarding, V1.16 7-Step Shop Onboarding, V1.15 1-Click QBO OAuth, and V1.14 ALLDATA Repair Info Engine.
+> **Release V1.20 (`v0.20.0`) — Commercial Fleet Manager Portal, Preventive Maintenance (PM) & DOT Schedules, PO Auto-Approval Caps & Consolidated Billing (`Z65`)** — Adds a full-stack **Commercial Fleet Portal & PM Engine** backed by PostgreSQL 17 migration `0020_fleet_portal_and_pm.sql` (`ENABLE + FORCE ROW LEVEL SECURITY`, `om_portal` `42501` isolation, `SECURITY DEFINER` token scoping): **Shop Staff Fleet Hub (`/counter/fleet`)** with Net-30 credit limits & utilization bars, PO auto-approval caps & regex enforcement, **PM-A / PM-B / PM-C** mileage + calendar interval tracking (`OVERDUE` / `DUE_SOON` / `OK`), **FMCSA 49 CFR 396.17 Annual DOT Compliance** (`EXPIRED` / `EXPIRING_30D` / `COMPLIANT`), 1-click SHA-256 256-bit portal invite links + instant revocation, and FIFO batch AR payment reconciliation; plus the **Public Unauthenticated Fleet Manager Portal (`/fleet/[token]`)** with strict `.strict()` DTO zero-leakage (never exposing `unit_cost_cents`, `core_cost_cents`, `gp_percent`, `vendor_id`, or `tech_note`), 1-click **Authorize with PO** (`authorization_events` `FLEET_PO`, `@openmechanic/finance` FSM), printable DOT/PM compliance sheets, and downloadable Net-30 consolidated CSV statements — building on V1.19 Live OBD-II Scanner & Plate-to-VIN, V1.18 Weekly-First Payroll, V1.17 Role-Based Onboarding, V1.16 7-Step Shop Onboarding, V1.15 1-Click QBO OAuth, and V1.14 ALLDATA Repair Info Engine.
 
 ---
 
@@ -184,6 +184,20 @@ An all-in-one, self-hostable and cloud-ready open-source **Shop Management Syste
 | --- |
 | ![Full OBD Scanner Underlift](docs/screenshots/full-obd-scanner-underlift.png) |
 
+### Commercial Fleet Manager Portal, PM & DOT Schedules & Consolidated Billing (Z65)
+
+| Staff Fleet Hub `/counter/fleet` (`Daylight Light`, 1440px) | Staff Fleet Hub `/counter/fleet` (`Under-Lift Dark`, 1440px) |
+| --- | --- |
+| ![Fleet Hub Light 1440](docs/screenshots/Z65-fleet-hub-light-1440.png) | ![Fleet Hub Dark 1440](docs/screenshots/Z65-fleet-hub-dark-1440.png) |
+
+| Fleet Manager Portal `/fleet/[token]` (`Daylight Light`, 1440px) | Fleet Manager Portal `/fleet/[token]` (`Under-Lift Dark`, 1440px) |
+| --- | --- |
+| ![Fleet Portal Light 1440](docs/screenshots/Z65-fleet-portal-light-1440.png) | ![Fleet Portal Dark 1440](docs/screenshots/Z65-fleet-portal-dark-1440.png) |
+
+| Fleet Portal Mobile (`344px` Foldable) | PO Approval & Regex Enforcement (`Under-Lift Dark`) | PM & DOT Compliance Badges (`Daylight Light`) |
+| --- | --- | --- |
+| ![Fleet Portal Mobile 344](docs/screenshots/Z65-fleet-portal-mobile-344.png) | ![Fleet PO Approval Dark](docs/screenshots/Z65-closeup-po-approval-dark.png) | ![Fleet PM Badges Light](docs/screenshots/Z65-closeup-pm-badges-light.png) |
+
 ---
 
 ## Quick Start
@@ -198,7 +212,7 @@ Prerequisites for native builds: **Node.js >= 22**, **pnpm >= 10** (`pnpm@12.23.
 | **Windows 10/11 (Local)** | `powershell -ExecutionPolicy Bypass -File scripts\install-windows-app.ps1` (add `-CleanInstall` to skip demo seed for `/setup`) | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#2-windows-1011-native-app--scheduled-task) · [`package-windows-bundle.sh`](scripts/package-windows-bundle.sh) · [`uninstall-windows-app.ps1`](scripts/uninstall-windows-app.ps1) |
 | **macOS (Local)** | `pnpm install:mac-app` after `pnpm setup:mac` (or `bash scripts/setup-mac.sh --clean` for `/setup`) | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#3-macos-native-app--launchagent) · [`build-mac-dmg.sh`](scripts/build-mac-dmg.sh) · [`uninstall-mac-app.sh`](scripts/uninstall-mac-app.sh) |
 | **iOS / Android + Mobile Bay QR** | Scan offline Bay / Booking QR in **Settings -> Mobile & Bay QR** over LAN Caddy HTTPS or `tailscale serve` | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#4-ios-ipados-android-pwa-mobile-bay-qr-public-booking--tailscale-setup) |
-| **Native Android APK (`API 35`)** | `bash scripts/build-android-apk.sh --out-dir /tmp/openmechanic-v0.19.0 --apk-name OpenMechanic-android.apk` | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#19-live-obd-ii-bluetooth-scanner--plate-to-vin-auto-intake-v0190) · [`build-android-apk.sh`](scripts/build-android-apk.sh) |
+| **Native Android APK (`API 35`)** | `bash scripts/build-android-apk.sh --out-dir /tmp/openmechanic-v0.20.0 --apk-name OpenMechanic-android.apk` | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#20-commercial-fleet-manager-portal-pm-schedules--consolidated-billing-v0200) · [`build-android-apk.sh`](scripts/build-android-apk.sh) |
 
 ### Manual Local Development
 

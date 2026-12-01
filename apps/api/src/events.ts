@@ -28,7 +28,10 @@ export type DomainEventType =
   | 'wholesaler.updated'
   | 'inventory.updated'
   | 'accounting.synced'
-  | 'repair_info.updated';
+  | 'repair_info.updated'
+  | 'fleet.policy_updated'
+  | 'fleet.pm_updated'
+  | 'fleet.po_authorized';
 
 export interface DomainEvent {
   id: string;

@@ -1,4 +1,10 @@
-import { seedObjectiveCatalogs, seedV114DemoExtras, seedV114RepairCatalogs, withTenantTx } from '@openmechanic/db';
+import {
+  seedObjectiveCatalogs,
+  seedV114DemoExtras,
+  seedV114RepairCatalogs,
+  seedV120FleetDemo,
+  withTenantTx,
+} from '@openmechanic/db';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startEphemeralPg17, type EphemeralPgCluster } from './pg-harness.js';
 
@@ -929,6 +935,236 @@ describe('Stage 2A EXPLAIN ANALYZE Composite Index & Latency Proofs (< 15 ms)', 
       );
       if (seqScans.length > 0 || idxScans.length === 0) {
         failures.push(`${label} (expected ${expectedIdxs.join(' or ')}): ${JSON.stringify(qPlan.Plan)}`);
+      }
+      expect(qPlan['Execution Time']).toBeLessThan(15);
+      console.info(
+        `[EXPLAIN ANALYZE] ${label}: ${qPlan['Execution Time'].toFixed(3)} ms via ${idxScans[0]?.['Index Name'] ?? seqScans[0]?.['Node Type']}`,
+      );
+    }
+    expect(failures).toEqual([]);
+  });
+
+  it('executes V1.20 0020_fleet_portal_and_pm.sql composite & partial index queries in < 15 ms with 0 Seq Scan', async () => {
+    const { shopAId, advisorAId, customerAId, vehicleAId } = pg.seed;
+    const fleetDemo = await seedV120FleetDemo(pg.adminPool, pg.seed);
+
+    const seeded = await withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+      const revRes = await client.query<{ id: string }>(
+        `SELECT id FROM ro_revisions WHERE shop_id = $1 AND ro_id = $2 LIMIT 1`,
+        [shopAId, fleetDemo.awaitingAuthRoId],
+      );
+      const revId = revRes.rows[0]!.id;
+
+      // Insert additional PM rules on another customer/vehicle so customer+vehicle selectivity favors idx_fleet_vehicle_pm_rules_shop_cust_veh
+      for (let i = 0; i < 20; i += 1) {
+        await client.query(
+          `INSERT INTO fleet_vehicle_pm_rules (
+             shop_id, customer_id, vehicle_id, pm_tier, title, interval_miles, next_due_mileage, is_active
+           ) VALUES ($1, $2, $3, 'PM_A', $4, 5000, 70000, false)`,
+          [shopAId, customerAId, vehicleAId, `Archived PM Rule ${i}`],
+        );
+      }
+
+      for (let i = 0; i < 6; i += 1) {
+        await client.query(
+          `INSERT INTO fleet_po_authorizations (
+             shop_id, customer_id, ro_id, ro_revision_id, authorizer_name, authorizer_contact,
+             authorized_total_cents, decision
+           ) VALUES ($1, $2, $3, $4, 'Travis Holden', 'ap@northbayfleet.example', 118500, 'DECLINED')`,
+          [shopAId, fleetDemo.customerId, fleetDemo.awaitingAuthRoId, revId],
+        );
+      }
+
+      return { revId };
+    });
+
+    await pg.adminPool.query(
+      'ANALYZE customers, fleet_account_policies, fleet_vehicle_pm_rules, fleet_portal_tokens, fleet_po_authorizations',
+    );
+
+    const plans = await withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+      await client.query('SET LOCAL enable_seqscan = off');
+
+      const customersFleet = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, company_name, net_terms_days, account_code
+           FROM customers
+           WHERE shop_id = $1 AND (is_fleet = true OR customer_type = 'FLEET')
+           ORDER BY company_name ASC`,
+          [shopAId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      const policyByUpdated = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, customer_id, auto_approve_cap_cents, updated_at
+           FROM fleet_account_policies
+           WHERE shop_id = $1
+           ORDER BY updated_at DESC
+           LIMIT 25`,
+          [shopAId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      const pmCustVeh = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, pm_tier, title, next_due_mileage
+           FROM fleet_vehicle_pm_rules
+           WHERE shop_id = $1 AND customer_id = $2 AND vehicle_id = $3 AND is_active = true`,
+          [shopAId, fleetDemo.customerId, fleetDemo.silveradoVehicleId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      const pmVehDue = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, pm_tier, next_due_date, next_due_mileage
+           FROM fleet_vehicle_pm_rules
+           WHERE shop_id = $1 AND vehicle_id = $2
+           ORDER BY next_due_date ASC NULLS LAST, next_due_mileage ASC NULLS LAST`,
+          [shopAId, fleetDemo.silveradoVehicleId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      const pmDot = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, vehicle_id, dot_annual_due_date
+           FROM fleet_vehicle_pm_rules
+           WHERE shop_id = $1
+             AND customer_id = $2
+             AND is_active = true
+             AND dot_inspection_tracked = true
+           ORDER BY dot_annual_due_date ASC NULLS LAST`,
+          [shopAId, fleetDemo.customerId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      const portalTokens = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, label, expires_at, revoked_at, created_at
+           FROM fleet_portal_tokens
+           WHERE shop_id = $1 AND customer_id = $2
+           ORDER BY created_at DESC
+           LIMIT 25`,
+          [shopAId, fleetDemo.customerId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      const poAuthCust = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, fleet_po_number, decision, authorized_at
+           FROM fleet_po_authorizations
+           WHERE shop_id = $1 AND customer_id = $2
+           ORDER BY authorized_at DESC
+           LIMIT 25`,
+          [shopAId, fleetDemo.customerId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      const poAuthRo = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, fleet_po_number, decision, authorized_at
+           FROM fleet_po_authorizations
+           WHERE shop_id = $1 AND ro_id = $2
+           ORDER BY authorized_at DESC
+           LIMIT 25`,
+          [shopAId, fleetDemo.awaitingAuthRoId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      const poAuthRev = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, fleet_po_number, decision
+           FROM fleet_po_authorizations
+           WHERE shop_id = $1 AND ro_revision_id = $2`,
+          [shopAId, seeded.revId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      return {
+        customersFleet,
+        policyByUpdated,
+        pmCustVeh,
+        pmVehDue,
+        pmDot,
+        portalTokens,
+        poAuthCust,
+        poAuthRo,
+        poAuthRev,
+      };
+    });
+
+    const failures: string[] = [];
+    for (const [label, qPlan, expectedIdx, rel] of [
+      ['customers shop+fleet', plans.customersFleet, 'idx_customers_shop_fleet', 'customers'],
+      [
+        'fleet_account_policies shop+updated',
+        plans.policyByUpdated,
+        'idx_fleet_account_policies_shop_updated',
+        'fleet_account_policies',
+      ],
+      [
+        'fleet_vehicle_pm_rules shop+cust+veh',
+        plans.pmCustVeh,
+        'idx_fleet_vehicle_pm_rules_shop_cust_veh',
+        'fleet_vehicle_pm_rules',
+      ],
+      [
+        'fleet_vehicle_pm_rules shop+veh+due',
+        plans.pmVehDue,
+        'idx_fleet_vehicle_pm_rules_shop_veh_due',
+        'fleet_vehicle_pm_rules',
+      ],
+      [
+        'fleet_vehicle_pm_rules partial dot',
+        plans.pmDot,
+        'idx_fleet_vehicle_pm_rules_shop_dot',
+        'fleet_vehicle_pm_rules',
+      ],
+      [
+        'fleet_portal_tokens shop+cust+created',
+        plans.portalTokens,
+        'idx_fleet_portal_tokens_shop_cust_created',
+        'fleet_portal_tokens',
+      ],
+      [
+        'fleet_po_authorizations shop+cust+auth',
+        plans.poAuthCust,
+        'idx_fleet_po_auth_shop_cust_auth',
+        'fleet_po_authorizations',
+      ],
+      [
+        'fleet_po_authorizations shop+ro+auth',
+        plans.poAuthRo,
+        'idx_fleet_po_auth_shop_ro_auth',
+        'fleet_po_authorizations',
+      ],
+      [
+        'fleet_po_authorizations shop+rev',
+        plans.poAuthRev,
+        'idx_fleet_po_auth_shop_rev',
+        'fleet_po_authorizations',
+      ],
+    ] as const) {
+      const nodes = collectPlanNodes(qPlan.Plan);
+      const seqScans = nodes.filter((n) => n['Node Type'] === 'Seq Scan' && n['Relation Name'] === rel);
+      const idxScans = nodes.filter(
+        (n) =>
+          (n['Node Type'] === 'Index Scan' ||
+            n['Node Type'] === 'Index Only Scan' ||
+            n['Node Type'] === 'Bitmap Index Scan') &&
+          n['Index Name'] === expectedIdx,
+      );
+      if (seqScans.length > 0 || idxScans.length === 0) {
+        failures.push(`${label} (expected ${expectedIdx}): ${JSON.stringify(qPlan.Plan)}`);
       }
       expect(qPlan['Execution Time']).toBeLessThan(15);
       console.info(

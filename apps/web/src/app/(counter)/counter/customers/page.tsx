@@ -495,19 +495,30 @@ export default function CrmCustomersPage() {
                       ) : null}
                     </div>
                   </div>
-                  <Link
-                    href={`/counter/customers/${timeline.customer.id}/statement`}
-                    data-testid="crm-open-statement-link"
-                  >
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      size="compact"
-                      leftIcon={<Receipt className="h-3.5 w-3.5" aria-hidden="true" />}
+                  <div className="flex flex-wrap items-center gap-2">
+                    {timeline.customer.customer_type === 'FLEET' && (
+                      <Link
+                        href={`/counter/fleet?customerId=${encodeURIComponent(timeline.customer.id)}`}
+                        data-testid="customer-open-fleet-hub"
+                        className="min-h-[32px] px-3 py-1 rounded-md border border-[var(--accent-primary)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-surface-alt)] text-xs font-semibold text-[var(--accent-primary)] inline-flex items-center gap-1.5"
+                      >
+                        <span>Manage in Fleet Hub →</span>
+                      </Link>
+                    )}
+                    <Link
+                      href={`/counter/customers/${timeline.customer.id}/statement`}
+                      data-testid="crm-open-statement-link"
                     >
-                      AR Statement →
-                    </Button>
-                  </Link>
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="compact"
+                        leftIcon={<Receipt className="h-3.5 w-3.5" aria-hidden="true" />}
+                      >
+                        AR Statement →
+                      </Button>
+                    </Link>
+                  </div>
                 </div>
               </Card>
 

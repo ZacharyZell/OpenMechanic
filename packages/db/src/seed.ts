@@ -3106,6 +3106,9 @@ export async function seedGenuineMotorsDemoExtras(pool: Pool, seed: SeedResult):
   // V1.14 Built-In Generic Repair Info Catalogs (5 SVGs, 12 SOPs, 12 DTC Trees) + Shop A Confirmed Fixes
   await seedV114RepairCatalogs(pool);
   await seedV114DemoExtras(pool, seed);
+
+  // V1.20 Commercial Fleet Portal, PM/DOT Schedules & Awaiting-Auth Fleet Estimate
+  await seedV120FleetDemo(pool, seed);
 }
 
 export interface SeedV113DemoExtrasResult {
@@ -3834,6 +3837,403 @@ export async function seedV114DemoExtras(
     }
 
     return { confirmedFixesSeeded };
+  } catch (err) {
+    if (isPool) {
+      try {
+        await client.query('ROLLBACK');
+      } catch {
+        // ignore rollback error
+      }
+    }
+    throw err;
+  } finally {
+    if (isPool) {
+      client.release();
+    }
+  }
+}
+
+export interface SeedV120FleetDemoResult {
+  customerId: string;
+  silveradoVehicleId: string;
+  transitVehicleId: string;
+  pmRulesSeeded: number;
+  awaitingAuthRoId: string | null;
+  demoPortalToken: string;
+}
+
+/**
+ * Idempotently populates V1.20 Commercial Fleet Portal policies, PM/DOT schedules,
+ * 2nd fleet unit, awaiting-authorization estimate, and deterministic demo portal token.
+ * Leaves seedTwoShops() untouched (0 diff lines).
+ */
+export async function seedV120FleetDemo(
+  poolOrClient: Pool | PoolClient,
+  seed: SeedResult,
+): Promise<SeedV120FleetDemoResult> {
+  const isPool = !('release' in poolOrClient && typeof (poolOrClient as PoolClient).release === 'function');
+  const client: PoolClient = isPool
+    ? await (poolOrClient as Pool).connect()
+    : (poolOrClient as PoolClient);
+
+  try {
+    if (isPool) {
+      await client.query('BEGIN');
+    }
+
+    // 1. Reuse or create Shop A's North Bay Fleet & Contracting customer (0009 fleet columns)
+    const existingCust = await client.query<{ id: string }>(
+      `SELECT id
+       FROM public.customers
+       WHERE shop_id = $1
+         AND (company_name = 'North Bay Fleet & Contracting' OR account_code = 'NBF-001')
+       ORDER BY created_at ASC
+       LIMIT 1`,
+      [seed.shopAId],
+    );
+
+    let customerId: string;
+    if (existingCust.rows[0]) {
+      customerId = existingCust.rows[0].id;
+      await client.query(
+        `UPDATE public.customers
+         SET is_fleet = true,
+             customer_type = 'FLEET',
+             net_terms_days = CASE WHEN COALESCE(net_terms_days, 0) > 0 THEN net_terms_days ELSE 30 END,
+             credit_limit_cents = COALESCE(NULLIF(credit_limit_cents, 0), 1500000),
+             billing_email = COALESCE(billing_email, 'ap@northbayfleet.example'),
+             account_code = COALESCE(account_code, 'NBF-001')
+         WHERE id = $1 AND shop_id = $2`,
+        [customerId, seed.shopAId],
+      );
+    } else {
+      customerId = (
+        await client.query<{ id: string }>(
+          `INSERT INTO public.customers (
+             shop_id, customer_type, first_name, last_name, company_name, phone_e164, email,
+             sms_opt_in, fleet_credit_limit_cents, payment_terms_days,
+             is_fleet, net_terms_days, credit_limit_cents, billing_email, account_code
+           ) VALUES (
+             $1, 'FLEET', 'Travis', 'Holden', 'North Bay Fleet & Contracting', '+14155550250',
+             'ap@northbayfleet.example', true, 1500000, 30,
+             true, 30, 1500000, 'ap@northbayfleet.example', 'NBF-001'
+           ) RETURNING id`,
+          [seed.shopAId],
+        )
+      ).rows[0]!.id;
+    }
+
+    // 2. Reuse or create Silverado 2500HD
+    const existingSilverado = await client.query<{ id: string }>(
+      `SELECT id FROM public.vehicles
+       WHERE shop_id = $1 AND customer_id = $2 AND vin = '1GC4YNEY9NF128490'
+       LIMIT 1`,
+      [seed.shopAId, customerId],
+    );
+    const silveradoVehicleId = existingSilverado.rows[0]
+      ? existingSilverado.rows[0].id
+      : (
+          await client.query<{ id: string }>(
+            `INSERT INTO public.vehicles (
+               shop_id, customer_id, vin, vin_check_digit_valid, license_plate, plate_state,
+               year, make, model, trim, engine, odometer_last, odometer_unit, override_labor_rate_cents,
+               notes
+             ) VALUES (
+               $1, $2, '1GC4YNEY9NF128490', true, '8NBF250', 'CA',
+               2022, 'Chevrolet', 'Silverado 2500HD', 'WT 4WD Crew Cab', '6.6L Duramax V8 Turbo Diesel',
+               48620, 'MI', 16500, 'North Bay Fleet contract rate ($165/hr); Net-30 PO required.'
+             ) RETURNING id`,
+            [seed.shopAId, customerId],
+          )
+        ).rows[0]!.id;
+
+    // 3. Reuse or create 2nd commercial fleet vehicle: 2023 Ford Transit 350 HD
+    //    Keep updated_at earlier than Silverado so existing CRM tests expecting vehicles[0] = Silverado remain deterministic.
+    const existingTransit = await client.query<{ id: string }>(
+      `SELECT id FROM public.vehicles
+       WHERE shop_id = $1 AND vin = '1FDRU8PG9PKA44120'
+       LIMIT 1`,
+      [seed.shopAId],
+    );
+    const transitVehicleId = existingTransit.rows[0]
+      ? existingTransit.rows[0].id
+      : (
+          await client.query<{ id: string }>(
+            `INSERT INTO public.vehicles (
+               shop_id, customer_id, vin, vin_check_digit_valid, license_plate, plate_state,
+               year, make, model, trim, engine, odometer_last, odometer_unit, override_labor_rate_cents,
+               notes, created_at, updated_at
+             ) VALUES (
+               $1, $2, '1FDRU8PG9PKA44120', true, '9NBF350', 'CA',
+               2023, 'Ford', 'Transit 350 HD', 'Base Box Van', '3.5L EcoBoost V6',
+               62480, 'MI', 16500, 'Commercial delivery van — FMCSA DOT & PM-B tracked.',
+               now() - interval '2 minutes', now() - interval '2 minutes'
+             ) RETURNING id`,
+            [seed.shopAId, customerId],
+          )
+        ).rows[0]!.id;
+
+    // 4. Upsert fleet_account_policies
+    await client.query(
+      `INSERT INTO public.fleet_account_policies (
+         shop_id, customer_id, po_required, po_regex_pattern, auto_approve_cap_cents,
+         require_dot_tracking, pm_due_soon_miles, pm_due_soon_days, dot_expiring_window_days,
+         fleet_manager_name, fleet_manager_phone, fleet_manager_email, billing_cycle_day, notes
+       ) VALUES (
+         $1, $2, true, '^NBF-PO-[0-9]{4}-[0-9]{2,}$', 150000,
+         true, 500, 14, 30,
+         'Travis Holden', '+14155550250', 'ap@northbayfleet.example', 1,
+         'Standard Net-30 fleet account; PO format NBF-PO-YYYY-## required on every estimate authorization.'
+       )
+       ON CONFLICT (shop_id, customer_id) DO NOTHING`,
+      [seed.shopAId, customerId],
+    );
+
+    // 5. Idempotently insert 4 PM & DOT rules spanning OVERDUE, EXPIRING_30D, DUE_SOON, COMPLIANT
+    const pmSpecs = [
+      {
+        vehicleId: silveradoVehicleId,
+        pmTier: 'PM_A',
+        title: 'Oil & Fuel Filter Service',
+        intervalMiles: 5000,
+        intervalDays: 180,
+        lastServiceOdometer: 43500,
+        lastDaysAgo: 150,
+        nextDueMileage: 48500,
+        nextDaysOffset: 30,
+        dotTracked: false,
+        dotLastDaysAgo: null as number | null,
+        dotDueOffset: null as number | null,
+        inspector: null as string | null,
+        decal: null as string | null,
+      },
+      {
+        vehicleId: silveradoVehicleId,
+        pmTier: 'DOT_ANNUAL',
+        title: 'FMCSA 49 CFR 396.17 Annual DOT Inspection',
+        intervalMiles: null as number | null,
+        intervalDays: 365,
+        lastServiceOdometer: 40100,
+        lastDaysAgo: 347,
+        nextDueMileage: null as number | null,
+        nextDaysOffset: 18,
+        dotTracked: true,
+        dotLastDaysAgo: 347,
+        dotDueOffset: 18,
+        inspector: 'R. Vance',
+        decal: 'DOT-2025-441',
+      },
+      {
+        vehicleId: transitVehicleId,
+        pmTier: 'PM_B',
+        title: 'Intermediate Chassis, Tires & Brake Inspection',
+        intervalMiles: 10000,
+        intervalDays: 180,
+        lastServiceOdometer: 52800,
+        lastDaysAgo: 120,
+        nextDueMileage: 62800,
+        nextDaysOffset: 60,
+        dotTracked: false,
+        dotLastDaysAgo: null,
+        dotDueOffset: null,
+        inspector: null,
+        decal: null,
+      },
+      {
+        vehicleId: transitVehicleId,
+        pmTier: 'DOT_ANNUAL',
+        title: 'FMCSA Annual DOT Inspection',
+        intervalMiles: null,
+        intervalDays: 365,
+        lastServiceOdometer: 51000,
+        lastDaysAgo: 155,
+        nextDueMileage: null,
+        nextDaysOffset: 210,
+        dotTracked: true,
+        dotLastDaysAgo: 155,
+        dotDueOffset: 210,
+        inspector: 'R. Vance',
+        decal: 'DOT-2026-882',
+      },
+    ];
+
+    let pmRulesSeeded = 0;
+    for (const rule of pmSpecs) {
+      const existingRule = await client.query<{ id: string }>(
+        `SELECT id FROM public.fleet_vehicle_pm_rules
+         WHERE shop_id = $1 AND vehicle_id = $2 AND pm_tier = $3 AND title = $4
+         LIMIT 1`,
+        [seed.shopAId, rule.vehicleId, rule.pmTier, rule.title],
+      );
+      if (!existingRule.rows[0]) {
+        await client.query(
+          `INSERT INTO public.fleet_vehicle_pm_rules (
+             shop_id, customer_id, vehicle_id, pm_tier, title,
+             interval_miles, interval_days, last_service_odometer,
+             last_service_date, next_due_mileage, next_due_date,
+             dot_inspection_tracked, dot_last_inspected_date, dot_annual_due_date,
+             dot_inspector_name, dot_decal_number
+           ) VALUES (
+             $1, $2, $3, $4, $5,
+             $6, $7, $8,
+             (CURRENT_DATE - ($9::int * interval '1 day'))::date,
+             $10,
+             (CURRENT_DATE + ($11::int * interval '1 day'))::date,
+             $12,
+             CASE WHEN $13::int IS NULL THEN NULL ELSE (CURRENT_DATE - ($13::int * interval '1 day'))::date END,
+             CASE WHEN $14::int IS NULL THEN NULL ELSE (CURRENT_DATE + ($14::int * interval '1 day'))::date END,
+             $15, $16
+           )`,
+          [
+            seed.shopAId,
+            customerId,
+            rule.vehicleId,
+            rule.pmTier,
+            rule.title,
+            rule.intervalMiles,
+            rule.intervalDays,
+            rule.lastServiceOdometer,
+            rule.lastDaysAgo,
+            rule.nextDueMileage,
+            rule.nextDaysOffset,
+            rule.dotTracked,
+            rule.dotLastDaysAgo,
+            rule.dotDueOffset,
+            rule.inspector,
+            rule.decal,
+          ],
+        );
+        pmRulesSeeded += 1;
+      }
+    }
+
+    // 6. Create 1 AWAITING_AUTH RO (ro_number = 1102 or next free) on Transit 350 HD if none pending
+    const existingPendingRo = await client.query<{ id: string }>(
+      `SELECT id FROM public.repair_orders
+       WHERE shop_id = $1 AND customer_id = $2 AND lane_status = 'AWAITING_AUTH'
+       LIMIT 1`,
+      [seed.shopAId, customerId],
+    );
+
+    let awaitingAuthRoId: string | null = existingPendingRo.rows[0]?.id ?? null;
+    if (!awaitingAuthRoId) {
+      const shopInfo = await client.query<{ next_ro_number: number }>(
+        `SELECT next_ro_number FROM public.shops WHERE id = $1 FOR UPDATE`,
+        [seed.shopAId],
+      );
+      const maxExisting = await client.query<{ max_ro: number }>(
+        `SELECT COALESCE(MAX(ro_number), 1101) AS max_ro FROM public.repair_orders WHERE shop_id = $1`,
+        [seed.shopAId],
+      );
+      const roNumber = Math.max(
+        1102,
+        shopInfo.rows[0]?.next_ro_number ?? 1102,
+        (maxExisting.rows[0]?.max_ro ?? 1101) + 1,
+      );
+
+      awaitingAuthRoId = (
+        await client.query<{ id: string }>(
+          `INSERT INTO public.repair_orders (
+             shop_id, ro_number, customer_id, vehicle_id, advisor_user_id, lead_tech_user_id,
+             bay_label, lane_status, odometer_in, customer_concern, promised_ceiling_cents
+           ) VALUES (
+             $1, $2, $3, $4, $5, $6,
+             'Bay 3', 'AWAITING_AUTH', 62480,
+             '60k PM-B chassis inspection, rear brake pad replacement, and tire rotation',
+             118500
+           ) RETURNING id`,
+          [seed.shopAId, roNumber, customerId, transitVehicleId, seed.advisorAId, seed.techAId],
+        )
+      ).rows[0]!.id;
+
+      await client.query(
+        `UPDATE public.shops
+         SET next_ro_number = GREATEST(next_ro_number, $2)
+         WHERE id = $1`,
+        [seed.shopAId, roNumber + 1],
+      );
+
+      const jobId = (
+        await client.query<{ id: string }>(
+          `INSERT INTO public.jobs (
+             shop_id, ro_id, title, customer_description, tech_user_id,
+             approval_status, work_status, sort_order
+           ) VALUES (
+             $1, $2, 'PM-B Chassis Service & Rear Brake Pad Replacement',
+             'Full intermediate commercial PM-B inspection, severe-duty rear brake pads, and fluid top-off.',
+             $3, 'PENDING', 'NOT_STARTED', 1
+           ) RETURNING id`,
+          [seed.shopAId, awaitingAuthRoId, seed.techAId],
+        )
+      ).rows[0]!.id;
+
+      await client.query(
+        `INSERT INTO public.line_items (
+           shop_id, ro_id, job_id, line_type, part_condition, description, sku, brand,
+           qty, billed_hours, flagged_hours, unit_cost_cents, unit_price_cents,
+           line_subtotal_cents, is_taxable, tax_category, labor_rate_cents,
+           tech_user_id, is_locked_by_auth, sort_order
+         ) VALUES
+         ($1, $2, $3, 'PART', 'OEM', 'Motorcraft Severe-Duty Rear Brake Pad & Hardware Kit', 'BRK-TRANSIT-350', 'Motorcraft',
+          '1.0000', '0.00', '0.00', 21000, 52500, 52500, true, 'PARTS', 0, $4, false, 1),
+         ($1, $2, $3, 'REPAIR_LABOR', 'NONE', 'PM-B Commercial Van Service & Rear Brake Replacement', NULL, NULL,
+          '1.0000', '3.50', '3.50', 0, 16000, 56000, false, 'LABOR', 16000, $4, false, 2),
+         ($1, $2, $3, 'SHOP_SUPPLY', 'NONE', 'Shop Supplies & Environmental Disposal', NULL, NULL,
+          '1.0000', '0.00', '0.00', 0, 5000, 5000, false, 'FEE', 0, $4, false, 3)`,
+        [seed.shopAId, awaitingAuthRoId, jobId, seed.techAId],
+      );
+
+      const snap = {
+        ro_number: roNumber,
+        parts_subtotal_cents: 52500,
+        labor_subtotal_cents: 56000,
+        fees_subtotal_cents: 5000,
+        tax_cents: 5000,
+        grand_total_cents: 118500,
+      };
+      const snapHash = createHash('sha256').update(JSON.stringify(snap)).digest('hex');
+
+      await client.query(
+        `INSERT INTO public.ro_revisions (
+           shop_id, ro_id, revision_number, revision_type, status, snapshot_jsonb, snapshot_sha256,
+           authorized_ceiling_cents, parts_subtotal_cents, labor_subtotal_cents,
+           fees_subtotal_cents, tax_cents, grand_total_cents, created_by_user_id
+         ) VALUES (
+           $1, $2, 1, 'INITIAL_ESTIMATE', 'SENT', $3::jsonb, $4,
+           118500, 52500, 56000, 5000, 5000, 118500, $5
+         )`,
+        [seed.shopAId, awaitingAuthRoId, JSON.stringify(snap), snapHash, seed.advisorAId],
+      );
+    }
+
+    // 7. Deterministic demo portal token (hash-only storage)
+    const demoPortalToken = 'v120-north-bay-fleet-demo-token';
+    const tokenHash = createHash('sha256').update(demoPortalToken).digest();
+    await client.query(
+      `INSERT INTO public.fleet_portal_tokens (
+         shop_id, customer_id, token_hash, label, recipient_name, recipient_email,
+         can_approve_estimates, can_view_statements, can_view_dot_compliance,
+         created_by_user_id, expires_at
+       ) VALUES (
+         $1, $2, $3, 'North Bay Fleet Demo Portal', 'Travis Holden', 'ap@northbayfleet.example',
+         true, true, true, $4, now() + interval '90 days'
+       )
+       ON CONFLICT (token_hash) DO NOTHING`,
+      [seed.shopAId, customerId, tokenHash, seed.advisorAId],
+    );
+
+    if (isPool) {
+      await client.query('COMMIT');
+    }
+
+    return {
+      customerId,
+      silveradoVehicleId,
+      transitVehicleId,
+      pmRulesSeeded,
+      awaitingAuthRoId,
+      demoPortalToken,
+    };
   } catch (err) {
     if (isPool) {
       try {

@@ -1,5 +1,10 @@
-import { randomUUID } from 'node:crypto';
-import { seedV114DemoExtras, seedV114RepairCatalogs, withTenantTx } from '@openmechanic/db';
+import { createHash, randomUUID } from 'node:crypto';
+import {
+  seedV114DemoExtras,
+  seedV114RepairCatalogs,
+  seedV120FleetDemo,
+  withTenantTx,
+} from '@openmechanic/db';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startEphemeralPg17, type EphemeralPgCluster } from './pg-harness.js';
 
@@ -1122,5 +1127,259 @@ describe('Stage 2A Cross-Tenant RLS Penetration & Least-Privilege Role Enforceme
         );
       }),
     ).rejects.toMatchObject({ code: '42501' });
+  });
+
+  it('enforces V1.20 0020_fleet_portal_and_pm.sql FORCE RLS, om_portal 42501, Shop B cross-tenant isolation across all 4 fleet tables, and portal_guest/NULL 22P02-safe fail-closed RLS', async () => {
+    const {
+      shopAId,
+      shopBId,
+      advisorAId,
+      advisorBId,
+      customerBId,
+      vehicleBId,
+      shopBRoId,
+    } = pg.seed;
+
+    const fleetDemo = await seedV120FleetDemo(pg.adminPool, pg.seed);
+    expect(fleetDemo.awaitingAuthRoId).toBeTruthy();
+
+    // Verify ENABLE + FORCE ROW LEVEL SECURITY on all 4 V1.20 tables
+    const rlsMeta = await pg.adminPool.query<{
+      relname: string;
+      relrowsecurity: boolean;
+      relforcerowsecurity: boolean;
+    }>(
+      `SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity
+       FROM pg_class c
+       JOIN pg_namespace n ON n.oid = c.relnamespace
+       WHERE n.nspname = 'public'
+         AND c.relname IN (
+           'fleet_account_policies',
+           'fleet_vehicle_pm_rules',
+           'fleet_portal_tokens',
+           'fleet_po_authorizations'
+         )
+       ORDER BY c.relname`,
+    );
+    expect(rlsMeta.rows).toHaveLength(4);
+    for (const row of rlsMeta.rows) {
+      expect(row.relrowsecurity, `${row.relname} must enable RLS`).toBe(true);
+      expect(row.relforcerowsecurity, `${row.relname} must force RLS`).toBe(true);
+    }
+
+    // Seed a fleet_po_authorizations row in Shop A so all 4 V1.20 tables have Shop A rows
+    const seededShopA = await withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+      const revRes = await client.query<{ id: string }>(
+        `SELECT id FROM ro_revisions WHERE shop_id = $1 AND ro_id = $2 LIMIT 1`,
+        [shopAId, fleetDemo.awaitingAuthRoId],
+      );
+      const revId = revRes.rows[0]!.id;
+
+      const authEvtRes = await client.query<{ id: string }>(
+        `INSERT INTO authorization_events (
+           shop_id, ro_id, ro_revision_id, channel, authorizer_name, authorizer_contact,
+           delta_cents, authorized_total_cents, recorded_by_user_id
+         ) VALUES ($1, $2, $3, 'FLEET_PO', 'Travis Holden', 'ap@northbayfleet.example', 0, 118500, $4)
+         RETURNING id`,
+        [shopAId, fleetDemo.awaitingAuthRoId, revId, advisorAId],
+      );
+
+      const poAuthRes = await client.query<{ id: string }>(
+        `INSERT INTO fleet_po_authorizations (
+           shop_id, customer_id, ro_id, ro_revision_id, authorization_event_id,
+           fleet_po_number, authorizer_name, authorizer_contact, authorized_total_cents, decision
+         ) VALUES ($1, $2, $3, $4, $5, 'NBF-PO-2026-100', 'Travis Holden', 'ap@northbayfleet.example', 118500, 'APPROVED')
+         RETURNING id`,
+        [shopAId, fleetDemo.customerId, fleetDemo.awaitingAuthRoId, revId, authEvtRes.rows[0]!.id],
+      );
+
+      const tokenRes = await client.query<{ id: string }>(
+        `SELECT id FROM fleet_portal_tokens WHERE shop_id = $1 AND customer_id = $2 LIMIT 1`,
+        [shopAId, fleetDemo.customerId],
+      );
+      const ruleRes = await client.query<{ id: string }>(
+        `SELECT id FROM fleet_vehicle_pm_rules WHERE shop_id = $1 AND customer_id = $2 LIMIT 1`,
+        [shopAId, fleetDemo.customerId],
+      );
+
+      return {
+        revId,
+        poAuthId: poAuthRes.rows[0]!.id,
+        tokenId: tokenRes.rows[0]!.id,
+        ruleId: ruleRes.rows[0]!.id,
+      };
+    });
+
+    // 1. om_portal has zero direct SELECT / INSERT / UPDATE / DELETE privileges (42501) on all 4 V1.20 tables
+    for (const tbl of [
+      'fleet_account_policies',
+      'fleet_vehicle_pm_rules',
+      'fleet_portal_tokens',
+      'fleet_po_authorizations',
+    ] as const) {
+      await expect(pg.portalPool.query(`SELECT count(*) FROM ${tbl}`)).rejects.toMatchObject({
+        code: '42501',
+      });
+    }
+    await expect(
+      pg.portalPool.query(
+        `INSERT INTO fleet_account_policies (shop_id, customer_id) VALUES ($1, $2)`,
+        [shopAId, fleetDemo.customerId],
+      ),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    // 2. Shop B sees 0 Shop A rows across all 4 tables, and cross-tenant UPDATE affects 0 rows
+    await withTenantTx(pg.appPool, shopBId, advisorBId, async (client) => {
+      for (const tbl of [
+        'fleet_account_policies',
+        'fleet_vehicle_pm_rules',
+        'fleet_portal_tokens',
+        'fleet_po_authorizations',
+      ] as const) {
+        const res = await client.query(`SELECT id FROM ${tbl} WHERE shop_id = $1`, [shopAId]);
+        expect(res.rows, `Shop B must see 0 Shop A rows in ${tbl}`).toHaveLength(0);
+      }
+
+      const updPolicy = await client.query(
+        `UPDATE fleet_account_policies SET auto_approve_cap_cents = 1 WHERE customer_id = $1`,
+        [fleetDemo.customerId],
+      );
+      expect(updPolicy.rowCount).toBe(0);
+
+      const updRule = await client.query(
+        `UPDATE fleet_vehicle_pm_rules SET title = 'Tampered' WHERE id = $1`,
+        [seededShopA.ruleId],
+      );
+      expect(updRule.rowCount).toBe(0);
+
+      const updToken = await client.query(
+        `UPDATE fleet_portal_tokens SET revoked_at = now() WHERE id = $1`,
+        [seededShopA.tokenId],
+      );
+      expect(updToken.rowCount).toBe(0);
+    });
+
+    // 3. Cross-tenant INSERT targeting Shop B from Shop A fails closed with 42501 across all 4 tables
+    await expect(
+      withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+        await client.query(
+          `INSERT INTO fleet_account_policies (shop_id, customer_id) VALUES ($1, $2)`,
+          [shopBId, customerBId],
+        );
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    await expect(
+      withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+        await client.query(
+          `INSERT INTO fleet_vehicle_pm_rules (shop_id, customer_id, vehicle_id, pm_tier, title, interval_miles)
+           VALUES ($1, $2, $3, 'PM_A', 'Cross-Shop Rule', 5000)`,
+          [shopBId, customerBId, vehicleBId],
+        );
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    await expect(
+      withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+        await client.query(
+          `INSERT INTO fleet_portal_tokens (shop_id, customer_id, token_hash, label, expires_at)
+           VALUES ($1, $2, $3, 'Cross-Shop Token', now() + interval '1 day')`,
+          [shopBId, customerBId, createHash('sha256').update('cross-shop-tok').digest()],
+        );
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    await expect(
+      withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+        await client.query(
+          `INSERT INTO fleet_po_authorizations (
+             shop_id, customer_id, ro_id, ro_revision_id, authorizer_name, authorizer_contact,
+             authorized_total_cents, decision
+           ) VALUES ($1, $2, $3, $4, 'Intruder', '+1', 1000, 'DECLINED')`,
+          [shopBId, customerBId, shopBRoId, seededShopA.revId],
+        );
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    // Cross-tenant UPDATE attempting to rewrite Shop A shop_id -> Shop B fails with 42501
+    await expect(
+      withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+        await client.query(
+          `UPDATE fleet_account_policies SET shop_id = $1 WHERE customer_id = $2`,
+          [shopBId, fleetDemo.customerId],
+        );
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    await expect(
+      withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+        await client.query(
+          `UPDATE fleet_vehicle_pm_rules SET shop_id = $1 WHERE id = $2`,
+          [shopBId, seededShopA.ruleId],
+        );
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    await expect(
+      withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+        await client.query(
+          `UPDATE fleet_portal_tokens SET shop_id = $1 WHERE id = $2`,
+          [shopBId, seededShopA.tokenId],
+        );
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    // 4. 'portal_guest' actor & NULL/empty app.current_shop_id never raise 22P02 and fail closed on cross-tenant / missing-tenant writes
+    const guestSummary = await withTenantTx(pg.appPool, shopAId, 'portal_guest', async (client) => {
+      const pol = await client.query('SELECT id FROM fleet_account_policies');
+      const pm = await client.query('SELECT id FROM fleet_vehicle_pm_rules');
+      const tok = await client.query('SELECT id FROM fleet_portal_tokens');
+      const auth = await client.query('SELECT id FROM fleet_po_authorizations');
+      return {
+        policies: pol.rows.length,
+        pmRules: pm.rows.length,
+        tokens: tok.rows.length,
+        poAuths: auth.rows.length,
+      };
+    });
+    expect(guestSummary.policies).toBeGreaterThanOrEqual(1);
+    expect(guestSummary.pmRules).toBeGreaterThanOrEqual(4);
+    expect(guestSummary.tokens).toBeGreaterThanOrEqual(1);
+    expect(guestSummary.poAuths).toBeGreaterThanOrEqual(1);
+
+    await expect(
+      withTenantTx(pg.appPool, shopAId, 'portal_guest', async (client) => {
+        await client.query(
+          `INSERT INTO fleet_account_policies (shop_id, customer_id) VALUES ($1, $2)`,
+          [shopBId, customerBId],
+        );
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    // Empty/unset app.current_shop_id evaluates NULLIF(..., '')::uuid -> NULL without 22P02 and returns 0 rows
+    const emptyShopClient = await pg.appPool.connect();
+    try {
+      await emptyShopClient.query('BEGIN');
+      await emptyShopClient.query("SELECT set_config('app.current_shop_id', '', true)");
+      await emptyShopClient.query("SELECT set_config('app.current_user_id', '', true)");
+      for (const tbl of [
+        'fleet_account_policies',
+        'fleet_vehicle_pm_rules',
+        'fleet_portal_tokens',
+        'fleet_po_authorizations',
+      ] as const) {
+        const res = await emptyShopClient.query(`SELECT id FROM ${tbl}`);
+        expect(res.rows).toHaveLength(0);
+      }
+      await expect(
+        emptyShopClient.query(
+          `INSERT INTO fleet_account_policies (shop_id, customer_id) VALUES ($1, $2)`,
+          [shopAId, fleetDemo.customerId],
+        ),
+      ).rejects.toMatchObject({ code: '42501' });
+      await emptyShopClient.query('ROLLBACK');
+    } finally {
+      emptyShopClient.release();
+    }
   });
 });

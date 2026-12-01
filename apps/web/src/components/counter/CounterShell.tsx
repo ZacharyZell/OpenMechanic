@@ -36,6 +36,7 @@ import {
   Package,
   Search,
   Settings,
+  Truck,
   Upload,
   Users,
   Wrench,
@@ -387,7 +388,9 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
           ? 'Follow-Up Calls'
           : pathname.startsWith('/counter/customers')
             ? 'Customers & Cars'
-            : pathname.startsWith('/counter/inventory')
+            : pathname.startsWith('/counter/fleet')
+              ? 'Commercial Fleet Hub'
+              : pathname.startsWith('/counter/inventory')
               ? 'Inventory & Tires'
               : pathname.startsWith('/counter/parts')
               ? 'Parts & Orders'
@@ -440,6 +443,14 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
       shortcut: null,
       active: pathname.startsWith('/counter/customers'),
       Icon: Users,
+    },
+    {
+      href: '/counter/fleet',
+      label: 'Fleet Accounts',
+      shortcut: null,
+      active: pathname.startsWith('/counter/fleet'),
+      Icon: Truck,
+      testId: 'nav-fleet',
     },
     {
       href: '/counter/parts',

@@ -7,7 +7,7 @@ import {
   TenantSecretCryptoError,
   type EncryptedSecretEnvelope,
 } from '@openmechanic/contracts';
-import { withTenantTx } from '@openmechanic/db';
+import { seedV120FleetDemo, withTenantTx } from '@openmechanic/db';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startEphemeralPg17, type EphemeralPgCluster } from './pg-harness.js';
 
@@ -24,7 +24,7 @@ describe('Stage 2A SECURITY DEFINER Hardening & Tenant Secret Encryption AAD/Rot
     }
   });
 
-  it('verifies search_path pinning and PUBLIC privilege revocation on all 6 SECURITY DEFINER helpers', async () => {
+  it('verifies search_path pinning and PUBLIC privilege revocation on all 7 SECURITY DEFINER helpers', async () => {
     const fnRes = await pg.adminPool.query<{
       proname: string;
       prosecdef: boolean;
@@ -49,12 +49,13 @@ describe('Stage 2A SECURITY DEFINER Hardening & Tenant Secret Encryption AAD/Rot
            'resolve_webhook_shop',
            'resolve_approval_token',
            'resolve_unsubscribe_token',
-           'list_qbo_daily_sync_candidates'
+           'list_qbo_daily_sync_candidates',
+           'resolve_fleet_portal_token'
          )
        ORDER BY p.proname`,
     );
 
-    expect(fnRes.rows).toHaveLength(6);
+    expect(fnRes.rows).toHaveLength(7);
     for (const fn of fnRes.rows) {
       expect(fn.prosecdef, `${fn.proname} must be SECURITY DEFINER`).toBe(true);
       expect(fn.proconfig ?? [], `${fn.proname} must pin search_path`).toContain(
@@ -62,7 +63,11 @@ describe('Stage 2A SECURITY DEFINER Hardening & Tenant Secret Encryption AAD/Rot
       );
       expect(fn.public_exec, `PUBLIC must not execute ${fn.proname}`).toBe(false);
       expect(fn.app_exec, `om_app must be able to execute ${fn.proname}`).toBe(true);
-      if (fn.proname === 'resolve_approval_token' || fn.proname === 'resolve_unsubscribe_token') {
+      if (
+        fn.proname === 'resolve_approval_token' ||
+        fn.proname === 'resolve_unsubscribe_token' ||
+        fn.proname === 'resolve_fleet_portal_token'
+      ) {
         expect(fn.portal_exec).toBe(true);
       } else {
         expect(fn.portal_exec, `om_portal must NOT execute ${fn.proname}`).toBe(false);
@@ -344,5 +349,75 @@ describe('Stage 2A SECURITY DEFINER Hardening & Tenant Secret Encryption AAD/Rot
         keyring: retiredKey1Ring,
       }),
     ).toBe(plaintextSecret);
+  });
+
+  it('enforces resolve_fleet_portal_token(bytea) active, revoked, expired, unknown, and fleet-only checks under om_portal', async () => {
+    const { shopAId, customerAId } = pg.seed;
+    const fleetDemo = await seedV120FleetDemo(pg.adminPool, pg.seed);
+
+    // 1. Active token resolves cleanly via om_portal
+    const activeHash = createHash('sha256').update(fleetDemo.demoPortalToken).digest();
+    const activeRes = await pg.portalPool.query<{
+      token_id: string;
+      shop_id: string;
+      customer_id: string;
+      can_approve_estimates: boolean;
+      can_view_statements: boolean;
+      can_view_dot_compliance: boolean;
+      expires_at: Date;
+    }>('SELECT * FROM public.resolve_fleet_portal_token($1)', [activeHash]);
+
+    expect(activeRes.rows).toHaveLength(1);
+    expect(activeRes.rows[0]).toMatchObject({
+      shop_id: shopAId,
+      customer_id: fleetDemo.customerId,
+      can_approve_estimates: true,
+      can_view_statements: true,
+      can_view_dot_compliance: true,
+    });
+    expect(activeRes.rows[0]!.token_id).toBeTruthy();
+
+    // 2. Unknown token hash returns 0 rows
+    const unknownHash = createHash('sha256').update('unknown-fleet-token-value').digest();
+    const unknownRes = await pg.portalPool.query('SELECT * FROM public.resolve_fleet_portal_token($1)', [
+      unknownHash,
+    ]);
+    expect(unknownRes.rows).toHaveLength(0);
+
+    // 3. Expired token returns 0 rows
+    const expiredHash = createHash('sha256').update('expired-fleet-token-secdef').digest();
+    await pg.adminPool.query(
+      `INSERT INTO fleet_portal_tokens (shop_id, customer_id, token_hash, label, expires_at)
+       VALUES ($1, $2, $3, 'Expired Fleet Token', now() - interval '1 minute')`,
+      [shopAId, fleetDemo.customerId, expiredHash],
+    );
+    const expiredRes = await pg.portalPool.query('SELECT * FROM public.resolve_fleet_portal_token($1)', [
+      expiredHash,
+    ]);
+    expect(expiredRes.rows).toHaveLength(0);
+
+    // 4. Revoked token returns 0 rows
+    const revokedHash = createHash('sha256').update('revoked-fleet-token-secdef').digest();
+    await pg.adminPool.query(
+      `INSERT INTO fleet_portal_tokens (shop_id, customer_id, token_hash, label, expires_at, revoked_at)
+       VALUES ($1, $2, $3, 'Revoked Fleet Token', now() + interval '30 days', now() - interval '1 second')`,
+      [shopAId, fleetDemo.customerId, revokedHash],
+    );
+    const revokedRes = await pg.portalPool.query('SELECT * FROM public.resolve_fleet_portal_token($1)', [
+      revokedHash,
+    ]);
+    expect(revokedRes.rows).toHaveLength(0);
+
+    // 5. Token attached to a RETAIL (non-fleet) customer returns 0 rows
+    const retailHash = createHash('sha256').update('retail-customer-fleet-token').digest();
+    await pg.adminPool.query(
+      `INSERT INTO fleet_portal_tokens (shop_id, customer_id, token_hash, label, expires_at)
+       VALUES ($1, $2, $3, 'Retail Non-Fleet Token', now() + interval '30 days')`,
+      [shopAId, customerAId, retailHash],
+    );
+    const retailRes = await pg.portalPool.query('SELECT * FROM public.resolve_fleet_portal_token($1)', [
+      retailHash,
+    ]);
+    expect(retailRes.rows).toHaveLength(0);
   });
 });

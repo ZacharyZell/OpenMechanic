@@ -47,6 +47,10 @@ import {
   payrollPeriodLines,
   obdScanSessions,
   plateLookupCache,
+  fleetAccountPolicies,
+  fleetVehiclePmRules,
+  fleetPortalTokens,
+  fleetPoAuthorizations,
   US_VEHICLE_SERVICE_SPECS,
   US_MAINTENANCE_SCHEDULES,
   NHTSA_ODI_TSB_SAMPLES,
@@ -188,7 +192,11 @@ describe('Drizzle schema exports', () => {
     expect(getTableName(payrollPeriodLines)).toBe('payroll_period_lines');
     expect(getTableName(obdScanSessions)).toBe('obd_scan_sessions');
     expect(getTableName(plateLookupCache)).toBe('plate_lookup_cache');
-    expect(Object.keys(schema).length).toBeGreaterThanOrEqual(60);
+    expect(getTableName(fleetAccountPolicies)).toBe('fleet_account_policies');
+    expect(getTableName(fleetVehiclePmRules)).toBe('fleet_vehicle_pm_rules');
+    expect(getTableName(fleetPortalTokens)).toBe('fleet_portal_tokens');
+    expect(getTableName(fleetPoAuthorizations)).toBe('fleet_po_authorizations');
+    expect(Object.keys(schema).length).toBeGreaterThanOrEqual(64);
   });
 
   it('exposes V1.14 built-in 5 safe SVGs, 12 generic SOPs, and 12 DTC trees (DEBRAND_CLEAN)', () => {

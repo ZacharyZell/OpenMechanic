@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { withTenantTx } from '@openmechanic/db';
+import { seedV120FleetDemo, withTenantTx } from '@openmechanic/db';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startEphemeralPg17, type EphemeralPgCluster } from './pg-harness.js';
 
@@ -787,5 +787,112 @@ describe('Stage 2A Immutability Triggers, Partial Uniqueness & DB Idempotency', 
       return res.rows[0]!.id;
     });
     expect(shopBCacheId).toBeTruthy();
+  });
+
+  it('enforces V1.20 append-only fleet_po_authorizations (REVOKE UPDATE, DELETE + trigger), fleet_portal_tokens REVOKE DELETE, and FLEET_PORTAL_AUTH idempotency', async () => {
+    const { shopAId, advisorAId } = pg.seed;
+    const fleetDemo = await seedV120FleetDemo(pg.adminPool, pg.seed);
+
+    const seeded = await withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+      const revRes = await client.query<{ id: string }>(
+        `SELECT id FROM ro_revisions WHERE shop_id = $1 AND ro_id = $2 LIMIT 1`,
+        [shopAId, fleetDemo.awaitingAuthRoId],
+      );
+      const revId = revRes.rows[0]!.id;
+
+      const authEvtRes = await client.query<{ id: string }>(
+        `INSERT INTO authorization_events (
+           shop_id, ro_id, ro_revision_id, channel, authorizer_name, authorizer_contact,
+           delta_cents, authorized_total_cents, recorded_by_user_id
+         ) VALUES ($1, $2, $3, 'FLEET_PO', 'Travis Holden', 'ap@northbayfleet.example', 0, 118500, $4)
+         RETURNING id`,
+        [shopAId, fleetDemo.awaitingAuthRoId, revId, advisorAId],
+      );
+
+      const poAuthRes = await client.query<{ id: string }>(
+        `INSERT INTO fleet_po_authorizations (
+           shop_id, customer_id, ro_id, ro_revision_id, authorization_event_id,
+           fleet_po_number, authorizer_name, authorizer_contact, authorized_total_cents, decision
+         ) VALUES ($1, $2, $3, $4, $5, 'NBF-PO-2026-200', 'Travis Holden', 'ap@northbayfleet.example', 118500, 'APPROVED')
+         RETURNING id`,
+        [shopAId, fleetDemo.customerId, fleetDemo.awaitingAuthRoId, revId, authEvtRes.rows[0]!.id],
+      );
+
+      const tokRes = await client.query<{ id: string }>(
+        `INSERT INTO fleet_portal_tokens (
+           shop_id, customer_id, token_hash, label, expires_at
+         ) VALUES ($1, $2, $3, 'Immutability Test Token', now() + interval '7 days')
+         RETURNING id`,
+        [shopAId, fleetDemo.customerId, createHash('sha256').update(`immut-${randomUUID()}`).digest()],
+      );
+
+      return {
+        poAuthId: poAuthRes.rows[0]!.id,
+        tokenId: tokRes.rows[0]!.id,
+      };
+    });
+
+    // 1. REVOKE UPDATE, DELETE on fleet_po_authorizations blocks om_app mutations with 42501
+    await expect(
+      withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+        await client.query(
+          `UPDATE fleet_po_authorizations SET fleet_po_number = 'TAMPERED' WHERE id = $1`,
+          [seeded.poAuthId],
+        );
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    await expect(
+      withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+        await client.query(`DELETE FROM fleet_po_authorizations WHERE id = $1`, [seeded.poAuthId]);
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    // 2. Append-only trigger blocks UPDATE & DELETE on fleet_po_authorizations even for table owner
+    await expect(
+      pg.adminPool.query(
+        `UPDATE fleet_po_authorizations SET fleet_po_number = 'ADMIN-TAMPER' WHERE id = $1`,
+        [seeded.poAuthId],
+      ),
+    ).rejects.toThrow(/append-only/i);
+
+    await expect(
+      pg.adminPool.query(`DELETE FROM fleet_po_authorizations WHERE id = $1`, [seeded.poAuthId]),
+    ).rejects.toThrow(/append-only/i);
+
+    // 3. REVOKE DELETE on fleet_portal_tokens blocks om_app DELETE (42501), while UPDATE (revocation) succeeds
+    await expect(
+      withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+        await client.query(`DELETE FROM fleet_portal_tokens WHERE id = $1`, [seeded.tokenId]);
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    await withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+      const rev = await client.query<{ revoked_at: Date | null }>(
+        `UPDATE fleet_portal_tokens SET revoked_at = now() WHERE id = $1 RETURNING revoked_at`,
+        [seeded.tokenId],
+      );
+      expect(rev.rows[0]?.revoked_at).toBeTruthy();
+    });
+
+    // 4. idempotency_keys supports FLEET_PORTAL_AUTH scope and enforces uniqueness
+    const idemKey = `fleet-portal-auth-${randomUUID()}`;
+    await withTenantTx(pg.appPool, shopAId, 'portal_guest', async (client) => {
+      await client.query(
+        `INSERT INTO idempotency_keys (shop_id, scope, idempotency_key, request_hash, response_status)
+         VALUES ($1, 'FLEET_PORTAL_AUTH', $2, 'hash-a', 200)`,
+        [shopAId, idemKey],
+      );
+    });
+
+    await expect(
+      withTenantTx(pg.appPool, shopAId, 'portal_guest', async (client) => {
+        await client.query(
+          `INSERT INTO idempotency_keys (shop_id, scope, idempotency_key, request_hash, response_status)
+           VALUES ($1, 'FLEET_PORTAL_AUTH', $2, 'hash-b', 200)`,
+          [shopAId, idemKey],
+        );
+      }),
+    ).rejects.toMatchObject({ code: '23505' });
   });
 });

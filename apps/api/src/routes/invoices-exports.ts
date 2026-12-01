@@ -255,7 +255,12 @@ export function registerInvoicesExportsRoutes(app: FastifyInstance, ctx: AppCont
         financial_summary: fs,
       };
 
-      const custPaymentTerms = Number(custRes.rows[0]?.payment_terms_days ?? 0);
+      const custRow = custRes.rows[0];
+      const isFleetCustomer =
+        custRow?.is_fleet === true || String(custRow?.customer_type ?? '') === 'FLEET';
+      const custPaymentTerms = isFleetCustomer
+        ? Number(custRow?.net_terms_days ?? custRow?.payment_terms_days ?? 0)
+        : Number(custRow?.payment_terms_days ?? 0);
       const arDueDate =
         custPaymentTerms > 0
           ? new Date(Date.now() + custPaymentTerms * 86400 * 1000).toISOString()

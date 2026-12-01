@@ -302,3 +302,23 @@ OpenMechanic V1.20 (`v0.20.0`) adds an end-to-end **Commercial Fleet Manager Por
 - **Public Unauthenticated Fleet Manager Portal (`/fleet/[token]`):** Gives fleet managers passwordless, zero-friction access from desktop (`1440px`), tablet (`720px`), and narrow foldables (`344px`) in both **Daylight (`Light`)** and **Under-Lift (`Dark`)** themes with zero horizontal overflow. Managers can review pending estimates, inspect unit/DOT/PM compliance health, print a formatted DOT/PM compliance sheet, download consolidated Net-30 statements (`Current`, `1–30`, `31–60`, `61–90`, `90+` aging buckets), and click **Authorize with PO** or **Decline** (persisted via `authorization_events` `FLEET_PO` and `@openmechanic/finance` FSM).
 - **Strict Zero-Leakage & Database Isolation (`0020_fleet_portal_and_pm.sql`):** All fleet portal responses are filtered through strict `.strict()` Zod DTOs so internal shop fields (`unit_cost_cents`, `core_cost_cents`, `gp_percent`, `vendor_id`, `tech_note`) are never serialized to external fleet tokens. PostgreSQL 17 migration `0020_fleet_portal_and_pm.sql` enforces `ENABLE + FORCE ROW LEVEL SECURITY`, `om_portal` `42501` privilege isolation, and `SECURITY DEFINER` token-scoped lookup functions.
 - **Native Android App Parity (`1.20.0` / `versionCode 12000`):** Bumps `apps/android/app/build.gradle.kts` to `versionName = "1.20.0"` (`versionCode = 12000`) alongside the V1.20 `/tmp/openmechanic-v0.20.0` Android APK build pipeline while preserving Classic Bluetooth SPP OBD-II scanning and mobile Fleet Portal access.
+
+---
+
+## 21. Warranty Split Billing, Core & RMA Returns & Sublets (`v0.21.0`)
+
+OpenMechanic V1.21 (`v0.21.0`) adds a unified **Warranty, Cores & Sublets Hub (`/counter/warranties`)**, an inline RO summary card (`/counter/ro/[id]`), and a `/counter/parts` cross-link (`Warranty, Cores & Sublets`) across desktop, tablet, and foldable mobile devices:
+
+- **4-Tab Counter Operations (`/counter/warranties`):**
+  1. **Parts Cores & Aging:** Tracks core return deadlines (`OVERDUE`, `EXPIRING_7D`, `OPEN`, `CREDITED`), supports 1-click idempotent RO core extraction (`Sync Cores from ROs`), and issues customer credit memos upon reconciliation.
+  2. **Defective RMAs & Labor Claims:** Tracks vendor parts RMAs and warranty labor recovery claims alongside claimed-vs-credited variance reconciliation.
+  3. **Extended Warranty & Split Billing:** Coordinates third-party extended service contract (`WARRANTY_ESC`) authorizations, deductibles, split payments (warranty escrow payout + optional customer uncovered balance/deductible collection), and QBO sync queuing.
+  4. **Sublet Work Orders:** Manages outside vendor sublet POs (alignment, ADAS calibration, machine shop) with automatic `< 20%` gross profit (`GP`) floor warnings and BAR-ceiling-checked RO line synchronization.
+- **Responsive Cards, Tables & Daylight / Under-Lift Parity (`1440px` / `720px` / `344px`):** On `1440px` desktop and `720px` tablet viewports, `/counter/warranties` renders dense operational tables, KPI strip cards, and split-pay / RO-sync modals; on `344px` foldable cover screens, tabs and filter pills wrap cleanly into stacked mobile cards with `0px` horizontal overflow. Both **Daylight (`Light`)** and **Under-Lift (`Dark`)** palettes pass `@axe-core/playwright` contrast checks (`0` violations).
+- **Database Isolation & `BigInt` Split-Billing Invariants (`0021_warranty_cores_rma_and_sublets.sql`):** All four V1.21 tables (`parts_core_returns`, `parts_rma_claims`, `warranty_claims`, `sublet_work_orders`) enforce `ENABLE + FORCE ROW LEVEL SECURITY`, fail-closed `app.current_shop_id` UUID handling (`22P02`-safe against `'portal_guest'` / empty / `NULL`), explicit `om_portal` (`42501`) denials, and 13 composite/partial indexes (`0` `Seq Scan`s under `EXPLAIN ANALYZE`). Warranty split calculations execute in exact `BigInt` cents inside `@openmechanic/finance`, guaranteeing `warrantyPayableCents + customerPayableCents === grandTotalCents` across every invoice split.
+- **REST API Endpoints (`apps/api/src/routes/warranty-cores-sublets.ts`):**
+  - Summary & inline RO card: `GET /v1/warranty-hub/summary`, `GET /v1/repair-orders/:roId/warranty-sublet-summary`
+  - Parts cores: `GET /v1/parts-cores`, `POST /v1/parts-cores`, `POST /v1/parts-cores/sync-from-ro`, `PATCH /v1/parts-cores/:id`
+  - Defective RMAs & labor claims: `GET /v1/parts-rmas`, `POST /v1/parts-rmas`, `PATCH /v1/parts-rmas/:id`
+  - Extended warranty claims & split payments: `GET /v1/warranty-claims`, `POST /v1/warranty-claims`, `PATCH /v1/warranty-claims/:id`, `POST /v1/warranty-claims/:id/split-pay`
+  - Sublet work orders: `GET /v1/sublets`, `POST /v1/sublets`, `PATCH /v1/sublets/:id`, `POST /v1/sublets/:id/sync-to-ro`

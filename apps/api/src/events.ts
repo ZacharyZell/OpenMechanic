@@ -31,7 +31,11 @@ export type DomainEventType =
   | 'repair_info.updated'
   | 'fleet.policy_updated'
   | 'fleet.pm_updated'
-  | 'fleet.po_authorized';
+  | 'fleet.po_authorized'
+  | 'warranty.updated'
+  | 'core.updated'
+  | 'rma.updated'
+  | 'sublet.updated';
 
 export interface DomainEvent {
   id: string;

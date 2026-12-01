@@ -3109,6 +3109,9 @@ export async function seedGenuineMotorsDemoExtras(pool: Pool, seed: SeedResult):
 
   // V1.20 Commercial Fleet Portal, PM/DOT Schedules & Awaiting-Auth Fleet Estimate
   await seedV120FleetDemo(pool, seed);
+
+  // V1.21 Warranty Split Billing, Parts Core & RMA Returns, and Sublet Work Orders
+  await seedV121WarrantyCoreDemo(pool, seed);
 }
 
 export interface SeedV113DemoExtrasResult {
@@ -4233,6 +4236,505 @@ export async function seedV120FleetDemo(
       pmRulesSeeded,
       awaitingAuthRoId,
       demoPortalToken,
+    };
+  } catch (err) {
+    if (isPool) {
+      try {
+        await client.query('ROLLBACK');
+      } catch {
+        // ignore rollback error
+      }
+    }
+    throw err;
+  } finally {
+    if (isPool) {
+      client.release();
+    }
+  }
+}
+
+export interface SeedV121WarrantyCoreDemoResult {
+  roId: string;
+  invoiceId: string;
+  warrantyClaimId: string;
+  subletWorkOrderId: string;
+  coresSeeded: number;
+  rmaClaimId: string;
+}
+
+/**
+ * Idempotently populates V1.21 Shop A warranty split-pay claim, overdue/expiring/open
+ * parts core returns, defective RMA labor claim, and alignment sublet work order.
+ * Leaves seedTwoShops() untouched (0 diff lines).
+ */
+export async function seedV121WarrantyCoreDemo(
+  poolOrClient: Pool | PoolClient,
+  seed?: Partial<SeedResult>,
+): Promise<SeedV121WarrantyCoreDemoResult> {
+  const isPool = !('release' in poolOrClient && typeof (poolOrClient as PoolClient).release === 'function');
+  const client: PoolClient = isPool
+    ? await (poolOrClient as Pool).connect()
+    : (poolOrClient as PoolClient);
+
+  try {
+    if (isPool) {
+      await client.query('BEGIN');
+    }
+
+    const shopAId =
+      seed?.shopAId ??
+      (
+        await client.query<{ id: string }>(
+          `SELECT id FROM public.shops ORDER BY created_at ASC LIMIT 1`,
+        )
+      ).rows[0]!.id;
+
+    const advisorAId =
+      seed?.advisorAId ??
+      (
+        await client.query<{ user_id: string }>(
+          `SELECT usr.user_id FROM public.user_shop_roles usr
+           JOIN public.roles r ON r.id = usr.role_id
+           WHERE usr.shop_id = $1 AND r.code IN ('SERVICE_ADVISOR', 'MANAGER', 'OWNER')
+           ORDER BY usr.created_at ASC LIMIT 1`,
+          [shopAId],
+        )
+      ).rows[0]!.user_id;
+
+    const techAId =
+      seed?.techAId ??
+      (
+        await client.query<{ user_id: string }>(
+          `SELECT usr.user_id FROM public.user_shop_roles usr
+           JOIN public.roles r ON r.id = usr.role_id
+           WHERE usr.shop_id = $1 AND r.code = 'TECH'
+           ORDER BY usr.created_at ASC LIMIT 1`,
+          [shopAId],
+        )
+      ).rows[0]?.user_id ??
+      advisorAId;
+
+    const customerAId =
+      seed?.customerAId ??
+      (
+        await client.query<{ id: string }>(
+          `SELECT id FROM public.customers
+           WHERE shop_id = $1 AND customer_type = 'RETAIL'
+           ORDER BY created_at ASC LIMIT 1`,
+          [shopAId],
+        )
+      ).rows[0]!.id;
+
+    const vehicleAId =
+      seed?.vehicleAId ??
+      (
+        await client.query<{ id: string }>(
+          `SELECT id FROM public.vehicles
+           WHERE shop_id = $1 AND customer_id = $2
+           ORDER BY created_at ASC LIMIT 1`,
+          [shopAId, customerAId],
+        )
+      ).rows[0]!.id;
+
+    const vendorAId =
+      seed?.vendorAId ??
+      (
+        await client.query<{ id: string }>(
+          `SELECT id FROM public.vendors
+           WHERE shop_id = $1
+           ORDER BY created_at ASC LIMIT 1`,
+          [shopAId],
+        )
+      ).rows[0]!.id;
+
+    const napaVendorId =
+      (
+        await client.query<{ id: string }>(
+          `SELECT id FROM public.vendors
+           WHERE shop_id = $1 AND name ILIKE '%NAPA%'
+           ORDER BY created_at ASC LIMIT 1`,
+          [shopAId],
+        )
+      ).rows[0]?.id ?? vendorAId;
+
+    const worldpacVendorId =
+      (
+        await client.query<{ id: string }>(
+          `SELECT id FROM public.vendors
+           WHERE shop_id = $1 AND name ILIKE '%Worldpac%'
+           ORDER BY created_at ASC LIMIT 1`,
+          [shopAId],
+        )
+      ).rows[0]?.id ?? vendorAId;
+
+    // 1. Sublet alignment vendor
+    const existingSubletVendor = await client.query<{ id: string }>(
+      `SELECT id FROM public.vendors
+       WHERE shop_id = $1 AND name = 'North Bay Alignment & Calibration'
+       LIMIT 1`,
+      [shopAId],
+    );
+    const northBayAlignmentVendorId = existingSubletVendor.rows[0]
+      ? existingSubletVendor.rows[0].id
+      : (
+          await client.query<{ id: string }>(
+            `INSERT INTO public.vendors (shop_id, name, account_number, adapter_type, payment_terms)
+             VALUES ($1, 'North Bay Alignment & Calibration', 'NBAC-94949', 'MANUAL', 'Net 15')
+             RETURNING id`,
+            [shopAId],
+          )
+        ).rows[0]!.id;
+
+    // 2. Idempotently find or create Warranty & Sublet Demo RO + Finalized Invoice
+    const existingClaim = await client.query<{
+      id: string;
+      ro_id: string;
+      invoice_id: string | null;
+    }>(
+      `SELECT id, ro_id, invoice_id
+       FROM public.warranty_claims
+       WHERE shop_id = $1
+         AND contract_number = 'AVC-9941820'
+         AND claim_number = 'CLM-2026-7710'
+       LIMIT 1`,
+      [shopAId],
+    );
+
+    let roId: string;
+    let invoiceId: string;
+    let jobId: string;
+    let partLineItemId: string | null = null;
+    let subletLineItemId: string | null = null;
+
+    if (existingClaim.rows[0]?.ro_id && existingClaim.rows[0]?.invoice_id) {
+      roId = existingClaim.rows[0].ro_id;
+      invoiceId = existingClaim.rows[0].invoice_id;
+      const lines = await client.query<{ id: string; line_type: string; job_id: string | null }>(
+        `SELECT id, line_type, job_id FROM public.line_items WHERE shop_id = $1 AND ro_id = $2 ORDER BY sort_order ASC`,
+        [shopAId, roId],
+      );
+      jobId = lines.rows[0]?.job_id ?? '';
+      partLineItemId = lines.rows.find((l) => l.line_type === 'PART')?.id ?? null;
+      subletLineItemId = lines.rows.find((l) => l.line_type === 'SUBLET')?.id ?? null;
+    } else {
+      const shopInfo = await client.query<{ next_ro_number: number; next_invoice_number: number }>(
+        `SELECT next_ro_number, next_invoice_number FROM public.shops WHERE id = $1 FOR UPDATE`,
+        [shopAId],
+      );
+      const maxRo = await client.query<{ max_ro: number }>(
+        `SELECT COALESCE(MAX(ro_number), 1102) AS max_ro FROM public.repair_orders WHERE shop_id = $1`,
+        [shopAId],
+      );
+      const maxInv = await client.query<{ max_inv: number }>(
+        `SELECT COALESCE(MAX(invoice_number), 1002) AS max_inv FROM public.invoices WHERE shop_id = $1`,
+        [shopAId],
+      );
+      const roNumber = Math.max(
+        1103,
+        shopInfo.rows[0]?.next_ro_number ?? 1103,
+        (maxRo.rows[0]?.max_ro ?? 1102) + 1,
+      );
+      const invoiceNumber = Math.max(
+        1003,
+        shopInfo.rows[0]?.next_invoice_number ?? 1003,
+        (maxInv.rows[0]?.max_inv ?? 1002) + 1,
+      );
+
+      roId = (
+        await client.query<{ id: string }>(
+          `INSERT INTO public.repair_orders (
+             shop_id, ro_number, customer_id, vehicle_id, advisor_user_id, lead_tech_user_id,
+             bay_label, lane_status, odometer_in, odometer_out,
+             customer_concern, promised_ceiling_cents, locked_financial_version
+           ) VALUES (
+             $1, $2, $3, $4, $5, $6,
+             'Bay 2', 'INVOICED', 64310, 64314,
+             'Charging system warning light & alignment pull under extended service contract',
+             137004, 1
+           ) RETURNING id`,
+          [shopAId, roNumber, customerAId, vehicleAId, advisorAId, techAId],
+        )
+      ).rows[0]!.id;
+
+      await client.query(
+        `UPDATE public.shops
+         SET next_ro_number = GREATEST(next_ro_number, $2),
+             next_invoice_number = GREATEST(next_invoice_number, $3)
+         WHERE id = $1`,
+        [shopAId, roNumber + 1, invoiceNumber + 1],
+      );
+
+      jobId = (
+        await client.query<{ id: string }>(
+          `INSERT INTO public.jobs (
+             shop_id, ro_id, title, customer_description, tech_user_id,
+             approval_status, work_status, sort_order
+           ) VALUES (
+             $1, $2, 'Extended Warranty Powertrain & Alignment Repair',
+             'Remanufactured high-output alternator, drive belt service, and 4-wheel laser alignment.',
+             $3, 'AUTHORIZED', 'COMPLETED', 1
+           ) RETURNING id`,
+          [shopAId, roId, techAId],
+        )
+      ).rows[0]!.id;
+
+      const insertedLines = await client.query<{ id: string; line_type: string }>(
+        `INSERT INTO public.line_items (
+           shop_id, ro_id, job_id, line_type, part_condition, description, sku, brand,
+           vendor_id, qty, billed_hours, flagged_hours, unit_cost_cents, unit_price_cents,
+           core_cost_cents, core_price_cents, line_subtotal_cents, is_taxable, tax_category,
+           labor_rate_cents, tech_user_id, is_locked_by_auth, sort_order
+         ) VALUES
+         ($1, $2, $3, 'PART', 'OEM', 'ACDelco Remanufactured High-Output Alternator', 'ALT-GM-160A', 'ACDelco',
+          $4, '1.0000', '0.00', '0.00', 31500, 54000,
+          5500, 5500, 59500, true, 'PARTS', 0, $5, true, 1),
+         ($1, $2, $3, 'REPAIR_LABOR', 'NONE', 'Alternator & Drive Belt Replacement', NULL, NULL,
+          NULL, '1.0000', '3.00', '3.00', 0, 18500,
+          0, 0, 55500, false, 'LABOR', 18500, $5, true, 2),
+         ($1, $2, $3, 'SUBLET', 'NONE', '4-Wheel Laser Alignment & Steering Angle Calibration', NULL, NULL,
+          $6, '1.0000', '0.00', '0.00', 9500, 16500,
+          0, 0, 16500, false, 'SUBLET', 0, $5, true, 3)
+         RETURNING id, line_type`,
+        [shopAId, roId, jobId, vendorAId, techAId, northBayAlignmentVendorId],
+      );
+      partLineItemId = insertedLines.rows.find((l) => l.line_type === 'PART')?.id ?? null;
+      subletLineItemId = insertedLines.rows.find((l) => l.line_type === 'SUBLET')?.id ?? null;
+
+      const snap = {
+        ro_number: roNumber,
+        invoice_number: invoiceNumber,
+        parts_subtotal_cents: 54000,
+        cores_subtotal_cents: 5500,
+        labor_subtotal_cents: 55500,
+        sublet_subtotal_cents: 16500,
+        tax_cents: 5504,
+        grand_total_cents: 137004,
+      };
+      const snapHash = createHash('sha256').update(JSON.stringify(snap)).digest('hex');
+
+      const revId = (
+        await client.query<{ id: string }>(
+          `INSERT INTO public.ro_revisions (
+             shop_id, ro_id, revision_number, revision_type, status, snapshot_jsonb, snapshot_sha256,
+             authorized_ceiling_cents, parts_subtotal_cents, cores_subtotal_cents,
+             labor_subtotal_cents, sublet_subtotal_cents, tax_cents, grand_total_cents, created_by_user_id
+           ) VALUES (
+             $1, $2, 1, 'INITIAL_ESTIMATE', 'AUTHORIZED', $3::jsonb, $4,
+             137004, 54000, 5500, 55500, 16500, 5504, 137004, $5
+           ) RETURNING id`,
+          [shopAId, roId, JSON.stringify(snap), snapHash, advisorAId],
+        )
+      ).rows[0]!.id;
+
+      await client.query(`UPDATE public.jobs SET authorized_revision_id = $1 WHERE id = $2`, [
+        revId,
+        jobId,
+      ]);
+
+      await client.query(
+        `INSERT INTO public.authorization_events (
+           shop_id, ro_id, ro_revision_id, channel, authorizer_name, authorizer_contact,
+           old_parts_return_ack, delta_cents, authorized_total_cents, recorded_by_user_id
+         ) VALUES (
+           $1, $2, $3, 'IN_PERSON_SIGN', 'Elena Vance', '+14155550191',
+           true, 0, 137004, $4
+         )`,
+        [shopAId, roId, revId, advisorAId],
+      );
+
+      invoiceId = (
+        await client.query<{ id: string }>(
+          `INSERT INTO public.invoices (
+             shop_id, ro_id, invoice_number, authorized_revision_id, snapshot_jsonb,
+             parts_subtotal_cents, labor_subtotal_cents, sublet_subtotal_cents,
+             fees_subtotal_cents, cores_subtotal_cents, discount_cents, tax_cents,
+             grand_total_cents, amount_paid_cents, balance_due_cents, status,
+             finalized_at, finalized_by_user_id
+           ) VALUES (
+             $1, $2, $3, $4, $5::jsonb,
+             54000, 55500, 16500, 0, 5500, 0, 5504,
+             137004, 0, 137004, 'OPEN', now() - interval '1 day', $6
+           ) RETURNING id`,
+          [shopAId, roId, invoiceNumber, revId, JSON.stringify(snap), advisorAId],
+        )
+      ).rows[0]!.id;
+
+      await client.query(
+        `UPDATE public.repair_orders
+         SET active_authorized_revision_id = $1, finalized_invoice_id = $2
+         WHERE id = $3`,
+        [revId, invoiceId, roId],
+      );
+    }
+
+    // 3. Seed 3 realistic parts_core_returns rows (OVERDUE, EXPIRING_7D, OPEN)
+    let coresSeeded = 0;
+    if (partLineItemId) {
+      const c1 = await client.query(
+        `INSERT INTO public.parts_core_returns (
+           shop_id, ro_id, ro_line_item_id, vendor_id, part_sku, part_description,
+           qty, customer_core_cents, customer_core_tax_cents, vendor_core_cents,
+           status, return_deadline_date, created_by_user_id
+         ) VALUES (
+           $1, $2, $3, $4, 'ALT-GM-160A', 'ACDelco Reman Alternator Core (160A)',
+           1.0000, 5500, 509, 5500, 'IN_CORE_BIN', (CURRENT_DATE - interval '7 days')::date, $5
+         )
+         ON CONFLICT (shop_id, ro_line_item_id) WHERE ro_line_item_id IS NOT NULL DO NOTHING`,
+        [shopAId, roId, partLineItemId, vendorAId, advisorAId],
+      );
+      coresSeeded += c1.rowCount ?? 0;
+    }
+
+    const extraCores = [
+      {
+        vendorId: napaVendorId,
+        sku: 'STR-22841',
+        desc: 'Reman Electric Steering Rack Core',
+        custCents: 12500,
+        taxCents: 1156,
+        vendCents: 12500,
+        status: 'AWAITING_PICKUP',
+        deadlineOffset: 3,
+        driver: 'D. Ortiz (NAPA Route)',
+        rma: null as string | null,
+      },
+      {
+        vendorId: vendorAId,
+        sku: 'ACD-48AGM',
+        desc: 'Group 48 AGM Battery Core',
+        custCents: 2200,
+        taxCents: 204,
+        vendCents: 2200,
+        status: 'SHIPPED_TO_VENDOR',
+        deadlineOffset: 21,
+        driver: null as string | null,
+        rma: 'CORE-RMA-8841',
+      },
+    ];
+
+    for (const core of extraCores) {
+      const exists = await client.query<{ id: string }>(
+        `SELECT id FROM public.parts_core_returns
+         WHERE shop_id = $1 AND part_sku = $2 AND part_description = $3
+         LIMIT 1`,
+        [shopAId, core.sku, core.desc],
+      );
+      if (!exists.rows[0]) {
+        await client.query(
+          `INSERT INTO public.parts_core_returns (
+             shop_id, vendor_id, part_sku, part_description, qty,
+             customer_core_cents, customer_core_tax_cents, vendor_core_cents,
+             status, return_deadline_date, rma_number, pickup_driver_name,
+             shipped_at, created_by_user_id
+           ) VALUES (
+             $1, $2, $3, $4, 1.0000,
+             $5, $6, $7, $8,
+             (CURRENT_DATE + ($9::int * interval '1 day'))::date,
+             $10, $11,
+             CASE WHEN $8 = 'SHIPPED_TO_VENDOR' THEN now() - interval '2 days' ELSE NULL END,
+             $12
+           )`,
+          [
+            shopAId,
+            core.vendorId,
+            core.sku,
+            core.desc,
+            core.custCents,
+            core.taxCents,
+            core.vendCents,
+            core.status,
+            core.deadlineOffset,
+            core.rma,
+            core.driver,
+            advisorAId,
+          ],
+        );
+        coresSeeded += 1;
+      }
+    }
+
+    // 4. Seed 1 Defective RMA & Labor Claim
+    await client.query(
+      `INSERT INTO public.parts_rma_claims (
+         shop_id, claim_number, claim_type, status, vendor_id, original_ro_id,
+         part_sku, part_description, qty, rma_number, tracking_number, failure_reason,
+         install_date, install_odometer, failure_odometer, parts_claim_cents, labor_claim_cents,
+         credited_cents, submitted_at, shipped_at, created_by_user_id
+       ) VALUES (
+         $1, 'RMA-2026-0412', 'WARRANTY_LABOR_CLAIM', 'CREDIT_PENDING', $2, $3,
+         'WP-BOSCH-HPFP', 'Bosch High-Pressure Fuel Pump (Defective Out-of-Box)', 1.0000,
+         'WP-RMA-77491', '1Z999AA10192837465',
+         'Internal check-valve bleed-down causing extended hot crank immediately post-install',
+         (CURRENT_DATE - interval '14 days')::date, 48100, 48112,
+         42500, 27750, 0, now() - interval '4 days', now() - interval '3 days', $4
+       )
+       ON CONFLICT (shop_id, claim_number) DO NOTHING`,
+      [shopAId, worldpacVendorId, roId, advisorAId],
+    );
+    const rmaClaimId = (
+      await client.query<{ id: string }>(
+        `SELECT id FROM public.parts_rma_claims WHERE shop_id = $1 AND claim_number = 'RMA-2026-0412' LIMIT 1`,
+        [shopAId],
+      )
+    ).rows[0]!.id;
+
+    // 5. Seed 1 Extended Warranty Claim awaiting split pay
+    let warrantyClaimId = existingClaim.rows[0]?.id;
+    if (!warrantyClaimId) {
+      warrantyClaimId = (
+        await client.query<{ id: string }>(
+          `INSERT INTO public.warranty_claims (
+             shop_id, ro_id, invoice_id, provider_name, contract_number, claim_number,
+             adjuster_name, adjuster_phone, adjuster_email, authorization_code,
+             deductible_cents, authorized_labor_rate_cents, authorized_parts_cents,
+             authorized_labor_cents, authorized_sublet_cents, authorized_tax_cents,
+             authorized_total_cents, warranty_payable_cents, customer_responsibility_cents,
+             warranty_paid_cents, status, submitted_at, approved_at, created_by_user_id
+           ) VALUES (
+             $1, $2, $3, 'Assurant Vehicle Care', 'AVC-9941820', 'CLM-2026-7710',
+             'Marcus Bell', '+18005550174', 'claims@assurant-demo.example', 'AUTH-AVC-4402',
+             10000, 17500, 54000, 52500, 16500, 5504,
+             128504, 118504, 18500, 0, 'APPROVED',
+             now() - interval '2 days', now() - interval '1 day', $4
+           ) RETURNING id`,
+          [shopAId, roId, invoiceId, advisorAId],
+        )
+      ).rows[0]!.id;
+    }
+
+    // 6. Seed 1 Sublet Work Order
+    await client.query(
+      `INSERT INTO public.sublet_work_orders (
+         shop_id, sublet_po_number, ro_id, job_id, ro_line_item_id, vendor_id,
+         category, description, vendor_invoice_no, vendor_cost_cents, customer_price_cents,
+         is_taxable, status, dispatched_at, completed_at, created_by_user_id
+       ) VALUES (
+         $1, 'SUB-2026-019', $2, $3, $4, $5,
+         'ALIGNMENT', '4-Wheel Laser Alignment & Steering Angle Calibration', 'NBAC-5510',
+         9500, 16500, false, 'INVOICED_ON_RO',
+         now() - interval '2 days', now() - interval '1 day', $6
+       )
+       ON CONFLICT (shop_id, sublet_po_number) DO NOTHING`,
+      [shopAId, roId, jobId || null, subletLineItemId, northBayAlignmentVendorId, advisorAId],
+    );
+    const subletWorkOrderId = (
+      await client.query<{ id: string }>(
+        `SELECT id FROM public.sublet_work_orders WHERE shop_id = $1 AND sublet_po_number = 'SUB-2026-019' LIMIT 1`,
+        [shopAId],
+      )
+    ).rows[0]!.id;
+
+    if (isPool) {
+      await client.query('COMMIT');
+    }
+
+    return {
+      roId,
+      invoiceId,
+      warrantyClaimId,
+      subletWorkOrderId,
+      coresSeeded,
+      rmaClaimId,
     };
   } catch (err) {
     if (isPool) {

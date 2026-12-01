@@ -3,6 +3,7 @@ import {
   seedV114DemoExtras,
   seedV114RepairCatalogs,
   seedV120FleetDemo,
+  seedV121WarrantyCoreDemo,
   withTenantTx,
 } from '@openmechanic/db';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -1152,6 +1153,339 @@ describe('Stage 2A EXPLAIN ANALYZE Composite Index & Latency Proofs (< 15 ms)', 
         plans.poAuthRev,
         'idx_fleet_po_auth_shop_rev',
         'fleet_po_authorizations',
+      ],
+    ] as const) {
+      const nodes = collectPlanNodes(qPlan.Plan);
+      const seqScans = nodes.filter((n) => n['Node Type'] === 'Seq Scan' && n['Relation Name'] === rel);
+      const idxScans = nodes.filter(
+        (n) =>
+          (n['Node Type'] === 'Index Scan' ||
+            n['Node Type'] === 'Index Only Scan' ||
+            n['Node Type'] === 'Bitmap Index Scan') &&
+          n['Index Name'] === expectedIdx,
+      );
+      if (seqScans.length > 0 || idxScans.length === 0) {
+        failures.push(`${label} (expected ${expectedIdx}): ${JSON.stringify(qPlan.Plan)}`);
+      }
+      expect(qPlan['Execution Time']).toBeLessThan(15);
+      console.info(
+        `[EXPLAIN ANALYZE] ${label}: ${qPlan['Execution Time'].toFixed(3)} ms via ${idxScans[0]?.['Index Name'] ?? seqScans[0]?.['Node Type']}`,
+      );
+    }
+    expect(failures).toEqual([]);
+  });
+
+  it('executes V1.21 0021_warranty_cores_rma_and_sublets.sql all 13 composite & partial index queries in < 15 ms with 0 Seq Scan', async () => {
+    const { shopAId, advisorAId, vendorAId, shopARoIds } = pg.seed;
+    const v121Demo = await seedV121WarrantyCoreDemo(pg.adminPool, pg.seed);
+    const otherRoId = shopARoIds[10]!;
+
+    const seeded = await withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+      const partLineRes = await client.query<{ id: string }>(
+        `SELECT ro_line_item_id AS id FROM parts_core_returns
+         WHERE shop_id = $1 AND ro_line_item_id IS NOT NULL LIMIT 1`,
+        [shopAId],
+      );
+      const targetLineItemId = partLineRes.rows[0]!.id;
+
+      const altVendorId = (
+        await client.query<{ id: string }>(
+          `INSERT INTO vendors (shop_id, name, account_number, payment_terms)
+           VALUES ($1, 'V1.21 Secondary Core Vendor', 'V2-121', 'NET_30')
+           RETURNING id`,
+          [shopAId],
+        )
+      ).rows[0]!.id;
+
+      // Seed enough varied rows across statuses, ROs, vendors, and invoices so the planner selects each specific index
+      for (let i = 0; i < 20; i += 1) {
+        await client.query(
+          `INSERT INTO parts_core_returns (
+             shop_id, ro_id, vendor_id, part_sku, part_description,
+             customer_core_cents, vendor_core_cents, status, return_deadline_date
+           ) VALUES (
+             $1, $2, $3, $4, $5,
+             5000, 5000, 'VENDOR_CREDITED', (CURRENT_DATE + ($6::int * interval '1 day'))::date
+           )`,
+          [shopAId, otherRoId, altVendorId, `EX-CORE-${i}`, `Credited Core ${i}`, i + 1],
+        );
+
+        await client.query(
+          `INSERT INTO parts_rma_claims (
+             shop_id, claim_number, claim_type, status, vendor_id, original_ro_id,
+             part_description, failure_reason, parts_claim_cents, labor_claim_cents
+           ) VALUES (
+             $1, $2, 'DEFECTIVE_RETURN', 'CREDITED', $3, $4,
+             $5, 'Historical RMA', 10000, 0
+           )`,
+          [shopAId, `RMA-HIST-${i}`, altVendorId, otherRoId, `Historical Part ${i}`],
+        );
+
+        await client.query(
+          `INSERT INTO warranty_claims (
+             shop_id, ro_id, invoice_id, provider_name, contract_number, status
+           ) VALUES (
+             $1, $2, NULL, 'Historical Warranty Co', $3, 'CLOSED'
+           )`,
+          [shopAId, otherRoId, `HIST-WC-${i}`],
+        );
+
+        await client.query(
+          `INSERT INTO sublet_work_orders (
+             shop_id, sublet_po_number, ro_id, vendor_id, category, description,
+             vendor_cost_cents, customer_price_cents, status
+           ) VALUES (
+             $1, $2, $3, $4, 'TOWING', $5,
+             8000, 12500, 'CANCELLED'
+           )`,
+          [shopAId, `SUB-HIST-${i}`, otherRoId, altVendorId, `Historical Sublet ${i}`],
+        );
+      }
+
+      return { targetLineItemId };
+    });
+
+    await pg.adminPool.query(
+      'ANALYZE parts_core_returns, parts_rma_claims, warranty_claims, sublet_work_orders',
+    );
+
+    const plans = await withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+      await client.query('SET LOCAL enable_seqscan = off');
+
+      const coreRoLine = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, status, vendor_core_cents
+           FROM parts_core_returns
+           WHERE shop_id = $1 AND ro_line_item_id = $2 AND ro_line_item_id IS NOT NULL`,
+          [shopAId, seeded.targetLineItemId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      const coreStatusDeadline = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, part_description, return_deadline_date
+           FROM parts_core_returns
+           WHERE shop_id = $1 AND status = 'IN_CORE_BIN'
+           ORDER BY return_deadline_date ASC`,
+          [shopAId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      const coreShopRo = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, part_description, created_at
+           FROM parts_core_returns
+           WHERE shop_id = $1 AND ro_id = $2
+           ORDER BY created_at DESC`,
+          [shopAId, v121Demo.roId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      const coreVendorDeadline = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, part_description, return_deadline_date
+           FROM parts_core_returns
+           WHERE shop_id = $1 AND vendor_id = $2
+           ORDER BY return_deadline_date ASC`,
+          [shopAId, vendorAId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      const rmaStatusCreated = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, claim_number, status, created_at
+           FROM parts_rma_claims
+           WHERE shop_id = $1 AND status = 'CREDIT_PENDING'
+           ORDER BY created_at DESC`,
+          [shopAId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      const rmaVendorStatus = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, claim_number, status
+           FROM parts_rma_claims
+           WHERE shop_id = $1 AND vendor_id = $2 AND status = 'CREDIT_PENDING'`,
+          [shopAId, vendorAId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      const rmaShopRo = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, claim_number
+           FROM parts_rma_claims
+           WHERE shop_id = $1 AND original_ro_id = $2`,
+          [shopAId, v121Demo.roId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      const wcStatusCreated = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, provider_name, status, created_at
+           FROM warranty_claims
+           WHERE shop_id = $1 AND status = 'APPROVED'
+           ORDER BY created_at DESC`,
+          [shopAId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      const wcRoCreated = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, provider_name, created_at
+           FROM warranty_claims
+           WHERE shop_id = $1 AND ro_id = $2
+           ORDER BY created_at DESC`,
+          [shopAId, v121Demo.roId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      const wcInvoice = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, provider_name, warranty_payable_cents
+           FROM warranty_claims
+           WHERE shop_id = $1 AND invoice_id = $2`,
+          [shopAId, v121Demo.invoiceId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      const subStatusCreated = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, sublet_po_number, status, created_at
+           FROM sublet_work_orders
+           WHERE shop_id = $1 AND status = 'INVOICED_ON_RO'
+           ORDER BY created_at DESC`,
+          [shopAId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      const subRoCreated = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, sublet_po_number, created_at
+           FROM sublet_work_orders
+           WHERE shop_id = $1 AND ro_id = $2
+           ORDER BY created_at DESC`,
+          [shopAId, v121Demo.roId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      const subVendorStatus = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, sublet_po_number, status
+           FROM sublet_work_orders
+           WHERE shop_id = $1 AND vendor_id = $2 AND status = 'INVOICED_ON_RO'`,
+          [shopAId, vendorAId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      return {
+        coreRoLine,
+        coreStatusDeadline,
+        coreShopRo,
+        coreVendorDeadline,
+        rmaStatusCreated,
+        rmaVendorStatus,
+        rmaShopRo,
+        wcStatusCreated,
+        wcRoCreated,
+        wcInvoice,
+        subStatusCreated,
+        subRoCreated,
+        subVendorStatus,
+      };
+    });
+
+    const failures: string[] = [];
+    for (const [label, qPlan, expectedIdx, rel] of [
+      [
+        'parts_core_returns partial uq shop+ro_line',
+        plans.coreRoLine,
+        'uq_parts_core_returns_shop_ro_line',
+        'parts_core_returns',
+      ],
+      [
+        'parts_core_returns shop+status+deadline',
+        plans.coreStatusDeadline,
+        'idx_parts_core_returns_shop_status_deadline',
+        'parts_core_returns',
+      ],
+      [
+        'parts_core_returns shop+ro',
+        plans.coreShopRo,
+        'idx_parts_core_returns_shop_ro',
+        'parts_core_returns',
+      ],
+      [
+        'parts_core_returns shop+vendor+deadline',
+        plans.coreVendorDeadline,
+        'idx_parts_core_returns_shop_vendor_deadline',
+        'parts_core_returns',
+      ],
+      [
+        'parts_rma_claims shop+status+created',
+        plans.rmaStatusCreated,
+        'idx_parts_rma_claims_shop_status_created',
+        'parts_rma_claims',
+      ],
+      [
+        'parts_rma_claims shop+vendor+status',
+        plans.rmaVendorStatus,
+        'idx_parts_rma_claims_shop_vendor_status',
+        'parts_rma_claims',
+      ],
+      [
+        'parts_rma_claims shop+ro',
+        plans.rmaShopRo,
+        'idx_parts_rma_claims_shop_ro',
+        'parts_rma_claims',
+      ],
+      [
+        'warranty_claims shop+status+created',
+        plans.wcStatusCreated,
+        'idx_warranty_claims_shop_status_created',
+        'warranty_claims',
+      ],
+      [
+        'warranty_claims shop+ro+created',
+        plans.wcRoCreated,
+        'idx_warranty_claims_shop_ro_created',
+        'warranty_claims',
+      ],
+      [
+        'warranty_claims shop+invoice',
+        plans.wcInvoice,
+        'idx_warranty_claims_shop_invoice',
+        'warranty_claims',
+      ],
+      [
+        'sublet_work_orders shop+status+created',
+        plans.subStatusCreated,
+        'idx_sublet_work_orders_shop_status_created',
+        'sublet_work_orders',
+      ],
+      [
+        'sublet_work_orders shop+ro+created',
+        plans.subRoCreated,
+        'idx_sublet_work_orders_shop_ro_created',
+        'sublet_work_orders',
+      ],
+      [
+        'sublet_work_orders shop+vendor+status',
+        plans.subVendorStatus,
+        'idx_sublet_work_orders_shop_vendor_status',
+        'sublet_work_orders',
       ],
     ] as const) {
       const nodes = collectPlanNodes(qPlan.Plan);

@@ -21,13 +21,18 @@ import type {
   CommissionScope,
   CommissionTier,
   ConfirmedFixDto,
+  CoreAgingBucket,
   CreateConfirmedFixBody,
   CreateFleetPmRuleBody,
   CreateFleetPortalTokenBody,
   CreateObdScanBody,
   CreateObdScanResponse,
+  CreatePartsCoreReturnBody,
+  CreatePartsRmaClaimBody,
   CreatePayrollPeriodBody,
   CreateRepairProcedureBody,
+  CreateSubletWorkOrderBody,
+  CreateWarrantyClaimBody,
   CreateWiringDiagramBody,
   DtcBranchNode,
   DtcDiagnosticTreeDto,
@@ -37,6 +42,7 @@ import type {
   Elm327RawFramesBody,
   Elm327SimulatorPreset,
   EmployeePayPlan,
+  ExtendedWarrantyClaimStatus,
   FlagAttributionMode,
   FleetAccountPolicy,
   FleetConsolidatedStatementDto,
@@ -234,7 +240,16 @@ import type {
   NhtsaTsbRecordDto,
   OldPartsReturnPref,
   PartCondition,
+  PartsCoreReturnDto,
+  PartsCoreReturnStatus,
   PartsMatrixMode,
+  PartsRmaClaimDto,
+  PartsRmaClaimStatus,
+  PartsRmaClaimType,
+  PatchPartsCoreReturnBody,
+  PatchPartsRmaClaimBody,
+  PatchSubletWorkOrderBody,
+  PatchWarrantyClaimBody,
   Payment,
   PaymentProviderType,
   PoLine,
@@ -265,6 +280,7 @@ import type {
   RoRevision,
   RoleCode,
   RoRevisionType,
+  RoWarrantySubletSummaryDto,
   SaeJ2012Classification,
   SafetyTriageLevel,
   ScheduleExceptionType,
@@ -275,7 +291,12 @@ import type {
   ShopScheduleException,
   SparseInspectionItemPatch,
   StateRegLabel,
+  SubletCategory,
+  SubletWorkOrderDto,
+  SubletWorkOrderStatus,
   SymptomCategoryId,
+  SyncCoresFromRoBody,
+  SyncSubletToRoBody,
   TaxCategory,
   TeamMemberScheduleDto,
   TechTimeEntry,
@@ -302,6 +323,9 @@ import type {
   VehicleSafetyAlertsResult,
   Vendor,
   VerifyJobIntelPlaybookBody,
+  WarrantyClaimDto,
+  WarrantyHubSummaryDto,
+  WarrantySplitPayBody,
   WholesalerCartItem,
   WholesalerCartItemInput,
   WholesalerCommissionLedgerResponse,
@@ -324,17 +348,23 @@ export type {
   CommissionBasis,
   CommissionScope,
   CommissionTier,
+  CoreAgingBucket,
   CreateFleetPmRuleBody,
   CreateFleetPortalTokenBody,
   CreateObdScanBody,
   CreateObdScanResponse,
+  CreatePartsCoreReturnBody,
+  CreatePartsRmaClaimBody,
   CreatePayrollPeriodBody,
+  CreateSubletWorkOrderBody,
+  CreateWarrantyClaimBody,
   DtcStatus,
   EfficiencyBonusMode,
   EfficiencyTier,
   Elm327RawFramesBody,
   Elm327SimulatorPreset,
   EmployeePayPlan,
+  ExtendedWarrantyClaimStatus,
   FlagAttributionMode,
   FleetAccountPolicy,
   FleetConsolidatedStatementDto,
@@ -510,6 +540,15 @@ export type {
   NhtsaSyncRunDto,
   NhtsaSyncRunStatus,
   NhtsaTsbRecordDto,
+  PartsCoreReturnDto,
+  PartsCoreReturnStatus,
+  PartsRmaClaimDto,
+  PartsRmaClaimStatus,
+  PartsRmaClaimType,
+  PatchPartsCoreReturnBody,
+  PatchPartsRmaClaimBody,
+  PatchSubletWorkOrderBody,
+  PatchWarrantyClaimBody,
   PromoAppliesToScope,
   PromoCouponDto,
   PromoDiscountType,
@@ -528,6 +567,7 @@ export type {
   PunchoutMode,
   PunchoutSessionStatus,
   ReviewTimeOffBody,
+  RoWarrantySubletSummaryDto,
   SafetyTriageLevel,
   ScheduleExceptionType,
   SchedulerWorkspaceResponse,
@@ -535,7 +575,12 @@ export type {
   ShopIntegrationProvider,
   ShopReviewBreakdown,
   ShopScheduleException,
+  SubletCategory,
+  SubletWorkOrderDto,
+  SubletWorkOrderStatus,
   SymptomCategoryId,
+  SyncCoresFromRoBody,
+  SyncSubletToRoBody,
   TeamMemberScheduleDto,
   TimeOffStatus,
   TimeOffType,
@@ -551,6 +596,9 @@ export type {
   UpsertMechanicProfileBody,
   UpsertScheduleExceptionBody,
   VehicleDossierResponse,
+  WarrantyClaimDto,
+  WarrantyHubSummaryDto,
+  WarrantySplitPayBody,
   WholesalerCartItem,
   WholesalerCartItemInput,
   WholesalerCommissionLedgerResponse,
@@ -4748,6 +4796,128 @@ export const publicFleetApi = {
     ),
 };
 
+function buildQuery(params?: Record<string, string | undefined>): string {
+  if (!params) return '';
+  const qs = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    if (v && v.trim()) qs.set(k, v.trim());
+  }
+  const str = qs.toString();
+  return str ? `?${str}` : '';
+}
+
+export const warrantyHubApi = {
+  getSummary: () =>
+    apiFetch<WarrantyHubSummaryDto>('/v1/warranty-hub/summary'),
+  listCores: (params?: {
+    status?: string;
+    aging?: string;
+    vendor_id?: string;
+    ro_id?: string;
+  }) =>
+    apiFetch<{ cores: PartsCoreReturnDto[] }>(
+      `/v1/parts-cores${buildQuery(params)}`,
+    ),
+  createCore: (body: CreatePartsCoreReturnBody) =>
+    apiFetch<{ core: PartsCoreReturnDto }>('/v1/parts-cores', {
+      method: 'POST',
+      body,
+    }),
+  syncCoresFromRo: (body?: SyncCoresFromRoBody) =>
+    apiFetch<{
+      synced_count: number;
+      skipped_count: number;
+      cores: PartsCoreReturnDto[];
+    }>('/v1/parts-cores/sync-from-ro', {
+      method: 'POST',
+      body: body ?? { default_return_window_days: 30 },
+    }),
+  patchCore: (id: string, body: PatchPartsCoreReturnBody) =>
+    apiFetch<{ core: PartsCoreReturnDto }>(
+      `/v1/parts-cores/${encodeURIComponent(id)}`,
+      { method: 'PATCH', body },
+    ),
+  listRmas: (params?: {
+    status?: string;
+    claim_type?: string;
+    vendor_id?: string;
+    ro_id?: string;
+  }) =>
+    apiFetch<{ rmas: PartsRmaClaimDto[] }>(
+      `/v1/parts-rmas${buildQuery(params)}`,
+    ),
+  createRma: (body: CreatePartsRmaClaimBody) =>
+    apiFetch<{ rma: PartsRmaClaimDto }>('/v1/parts-rmas', {
+      method: 'POST',
+      body,
+    }),
+  patchRma: (id: string, body: PatchPartsRmaClaimBody) =>
+    apiFetch<{ rma: PartsRmaClaimDto }>(
+      `/v1/parts-rmas/${encodeURIComponent(id)}`,
+      { method: 'PATCH', body },
+    ),
+  listWarrantyClaims: (params?: { status?: string; ro_id?: string }) =>
+    apiFetch<{ warranty_claims: WarrantyClaimDto[] }>(
+      `/v1/warranty-claims${buildQuery(params)}`,
+    ),
+  createWarrantyClaim: (body: CreateWarrantyClaimBody) =>
+    apiFetch<{ warranty_claim: WarrantyClaimDto }>('/v1/warranty-claims', {
+      method: 'POST',
+      body,
+    }),
+  patchWarrantyClaim: (id: string, body: PatchWarrantyClaimBody) =>
+    apiFetch<{ warranty_claim: WarrantyClaimDto }>(
+      `/v1/warranty-claims/${encodeURIComponent(id)}`,
+      { method: 'PATCH', body },
+    ),
+  splitPayWarrantyClaim: (
+    id: string,
+    body: WarrantySplitPayBody,
+    idempotencyKey = generateIdempotencyKey(),
+  ) =>
+    apiFetch<{
+      warranty_claim: WarrantyClaimDto;
+      invoice?: Record<string, unknown>;
+      warranty_payment_id?: string | null;
+      customer_payment_id?: string | null;
+      idempotent_replay?: boolean;
+    }>(`/v1/warranty-claims/${encodeURIComponent(id)}/split-pay`, {
+      method: 'POST',
+      body: { ...body, idempotency_key: body.idempotency_key ?? idempotencyKey },
+      headers: {
+        'Idempotency-Key': idempotencyKey,
+      },
+    }),
+  listSublets: (params?: {
+    status?: string;
+    category?: string;
+    vendor_id?: string;
+    ro_id?: string;
+  }) =>
+    apiFetch<{ sublets: SubletWorkOrderDto[] }>(
+      `/v1/sublets${buildQuery(params)}`,
+    ),
+  createSublet: (body: CreateSubletWorkOrderBody) =>
+    apiFetch<{ sublet: SubletWorkOrderDto }>('/v1/sublets', {
+      method: 'POST',
+      body,
+    }),
+  patchSublet: (id: string, body: PatchSubletWorkOrderBody) =>
+    apiFetch<{ sublet: SubletWorkOrderDto }>(
+      `/v1/sublets/${encodeURIComponent(id)}`,
+      { method: 'PATCH', body },
+    ),
+  syncSubletToRo: (id: string, body?: SyncSubletToRoBody) =>
+    apiFetch<{ sublet: SubletWorkOrderDto; ro_line_item_id?: string }>(
+      `/v1/sublets/${encodeURIComponent(id)}/sync-to-ro`,
+      { method: 'POST', body: body ?? {} },
+    ),
+  getRoSummary: (roId: string) =>
+    apiFetch<RoWarrantySubletSummaryDto>(
+      `/v1/repair-orders/${encodeURIComponent(roId)}/warranty-sublet-summary`,
+    ),
+};
+
 export const bootstrapStatus = setupApi.bootstrapStatus;
 export const bootstrapShop = setupApi.bootstrapShop;
 export const createShop = setupApi.createShop;
@@ -4810,4 +4980,5 @@ export const apiClient = {
   plateLookup: plateLookupApi,
   fleet: fleetApi,
   publicFleet: publicFleetApi,
+  warrantyHub: warrantyHubApi,
 };

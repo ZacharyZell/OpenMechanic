@@ -29,6 +29,7 @@ import { registerDviMediaRoutes } from './routes/dvi-media.js';
 import { registerImportRoutes } from './routes/import.js';
 import { registerIntakeRoutes } from './routes/intake.js';
 import { registerFleetPortalRoutes } from './routes/fleet-portal.js';
+import { registerWarrantyCoresSubletsRoutes } from './routes/warranty-cores-sublets.js';
 import { registerIntegrationRoutes } from './routes/integrations.js';
 import { registerObdScanRoutes } from './routes/obd-scans.js';
 import type { PlateDnsLookupFn } from './plate-service.js';
@@ -302,6 +303,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<{
     plateDnsLookupFn: options.plateDnsLookupFn,
   });
   registerFleetPortalRoutes(app, ctx);
+  registerWarrantyCoresSubletsRoutes(app, ctx);
 
   app.addHook('onClose', async () => {
     await events.close();

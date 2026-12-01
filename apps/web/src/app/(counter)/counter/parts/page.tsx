@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useState } from 'react';
+import Link from 'next/link';
 import {
   Award,
   CheckCircle2,
@@ -559,16 +560,25 @@ export default function PartsHubPage() {
             Idempotent PO ordering, multi-outcome receiving (Exact / Short-Ship / Backorder / RMA), and decoupled per-unit Core Ledger.
           </p>
         </div>
-        <Button
-          type="button"
-          variant="secondary"
-          size="compact"
-          loading={loading}
-          onClick={() => void loadAll()}
-          leftIcon={<RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />}
-        >
-          Refresh
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Link
+            href="/counter/warranties?tab=cores"
+            data-testid="parts-open-warranties-hub"
+            className="min-h-[32px] px-3 py-1 rounded-md border border-[var(--accent-primary)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-surface-alt)] text-xs font-semibold text-[var(--accent-primary)] inline-flex items-center gap-1"
+          >
+            <span>Warranty, Cores &amp; RMA Hub →</span>
+          </Link>
+          <Button
+            type="button"
+            variant="secondary"
+            size="compact"
+            loading={loading}
+            onClick={() => void loadAll()}
+            leftIcon={<RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />}
+          >
+            Refresh
+          </Button>
+        </div>
       </div>
 
       {/* Hub Tabs */}
@@ -1170,6 +1180,17 @@ export default function PartsHubPage() {
       {/* TAB 4: CORES & RETURNS LEDGER */}
       {activeTab === 'cores' && (
         <div className="flex flex-col gap-3">
+          <div className="rounded-lg border border-[var(--accent-primary)] bg-[var(--bg-surface)] px-3 py-2 text-xs flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[var(--text-primary)]">
+              Track vendor core return aging (Overdue / Expiring 7d), RMA labor claims, and customer core credit memos in the Warranty, Cores &amp; RMA Hub.
+            </span>
+            <Link
+              href="/counter/warranties?tab=cores"
+              className="font-bold text-[var(--accent-primary)] underline shrink-0"
+            >
+              Open Core Aging &amp; RMA Claims →
+            </Link>
+          </div>
           <div className="flex flex-wrap items-center gap-1.5">
             {(
               [

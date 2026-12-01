@@ -3,6 +3,7 @@ import {
   seedV114DemoExtras,
   seedV114RepairCatalogs,
   seedV120FleetDemo,
+  seedV121WarrantyCoreDemo,
   withTenantTx,
 } from '@openmechanic/db';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -1380,6 +1381,281 @@ describe('Stage 2A Cross-Tenant RLS Penetration & Least-Privilege Role Enforceme
       await emptyShopClient.query('ROLLBACK');
     } finally {
       emptyShopClient.release();
+    }
+  });
+
+  it('enforces V1.21 FORCE RLS, om_portal 42501 denials, Shop B isolation, and portal_guest/NULL 22P02-safe fail-closed RLS on all 4 V1.21 tables', async () => {
+    const { shopAId, shopBId, advisorAId, advisorBId, shopBRoId, vendorAId } = pg.seed;
+    const v121Demo = await seedV121WarrantyCoreDemo(pg.adminPool, pg.seed);
+
+    const v121Tables = [
+      'parts_core_returns',
+      'parts_rma_claims',
+      'warranty_claims',
+      'sublet_work_orders',
+    ] as const;
+
+    // 0. Verify ENABLE + FORCE ROW LEVEL SECURITY explicitly on all 4 V1.21 tables
+    const rlsMeta = await pg.adminPool.query<{
+      relname: string;
+      relrowsecurity: boolean;
+      relforcerowsecurity: boolean;
+    }>(
+      `SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity
+       FROM pg_class c
+       JOIN pg_namespace n ON n.oid = c.relnamespace
+       WHERE n.nspname = 'public'
+         AND c.relname = ANY($1::text[])
+       ORDER BY c.relname`,
+      [v121Tables],
+    );
+    expect(rlsMeta.rows).toHaveLength(4);
+    for (const row of rlsMeta.rows) {
+      expect(row.relrowsecurity, `${row.relname} must ENABLE RLS`).toBe(true);
+      expect(row.relforcerowsecurity, `${row.relname} must FORCE RLS`).toBe(true);
+    }
+
+    const seededCoreId = (
+      await pg.adminPool.query<{ id: string }>(
+        `SELECT id FROM parts_core_returns WHERE shop_id = $1 LIMIT 1`,
+        [shopAId],
+      )
+    ).rows[0]!.id;
+
+    // Seed a Shop B vendor so cross-tenant FK checks don't mask RLS 42501
+    const vendorBId = (
+      await withTenantTx(pg.appPool, shopBId, advisorBId, async (client) => {
+        return client.query<{ id: string }>(
+          `INSERT INTO vendors (shop_id, name, account_number, payment_terms)
+           VALUES ($1, 'Shop B Supply', 'SB-100', 'NET_30')
+           RETURNING id`,
+          [shopBId],
+        );
+      })
+    ).rows[0]!.id;
+
+    // 1. om_portal has zero direct SELECT / INSERT / UPDATE / DELETE privileges (42501) on all 4 V1.21 tables
+    for (const tbl of v121Tables) {
+      await expect(pg.portalPool.query(`SELECT count(*) FROM ${tbl}`)).rejects.toMatchObject({
+        code: '42501',
+      });
+    }
+    await expect(
+      pg.portalPool.query(
+        `INSERT INTO parts_core_returns (shop_id, part_description, return_deadline_date)
+         VALUES ($1, 'Portal Probe Core', CURRENT_DATE)`,
+        [shopAId],
+      ),
+    ).rejects.toMatchObject({ code: '42501' });
+    await expect(
+      pg.portalPool.query(
+        `INSERT INTO parts_rma_claims (
+           shop_id, claim_number, claim_type, vendor_id, part_description, failure_reason
+         ) VALUES ($1, 'RMA-PORTAL-1', 'DEFECTIVE_RETURN', $2, 'Portal Probe', 'Probe')`,
+        [shopAId, vendorAId],
+      ),
+    ).rejects.toMatchObject({ code: '42501' });
+    await expect(
+      pg.portalPool.query(
+        `INSERT INTO warranty_claims (shop_id, ro_id, provider_name, contract_number)
+         VALUES ($1, $2, 'Portal Probe', 'P-001')`,
+        [shopAId, v121Demo.roId],
+      ),
+    ).rejects.toMatchObject({ code: '42501' });
+    await expect(
+      pg.portalPool.query(
+        `INSERT INTO sublet_work_orders (
+           shop_id, sublet_po_number, ro_id, vendor_id, category, description
+         ) VALUES ($1, 'SUB-PORTAL-1', $2, $3, 'TOWING', 'Portal Probe')`,
+        [shopAId, v121Demo.roId, vendorAId],
+      ),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    // 2. Shop B sees 0 Shop A rows across all 4 tables, and cross-tenant UPDATE/DELETE affects 0 rows
+    await withTenantTx(pg.appPool, shopBId, advisorBId, async (client) => {
+      for (const tbl of v121Tables) {
+        const res = await client.query(`SELECT id FROM ${tbl} WHERE shop_id = $1`, [shopAId]);
+        expect(res.rows, `Shop B must see 0 Shop A rows in ${tbl}`).toHaveLength(0);
+      }
+
+      const updCore = await client.query(
+        `UPDATE parts_core_returns SET status = 'FORFEITED' WHERE id = $1`,
+        [seededCoreId],
+      );
+      expect(updCore.rowCount).toBe(0);
+
+      const updRma = await client.query(
+        `UPDATE parts_rma_claims SET status = 'DENIED' WHERE id = $1`,
+        [v121Demo.rmaClaimId],
+      );
+      expect(updRma.rowCount).toBe(0);
+
+      const updWc = await client.query(
+        `UPDATE warranty_claims SET status = 'DENIED' WHERE id = $1`,
+        [v121Demo.warrantyClaimId],
+      );
+      expect(updWc.rowCount).toBe(0);
+
+      const updSub = await client.query(
+        `UPDATE sublet_work_orders SET status = 'CANCELLED' WHERE id = $1`,
+        [v121Demo.subletWorkOrderId],
+      );
+      expect(updSub.rowCount).toBe(0);
+
+      for (const tbl of v121Tables) {
+        const del = await client.query(`DELETE FROM ${tbl} WHERE shop_id = $1`, [shopAId]);
+        expect(del.rowCount, `Shop B DELETE on ${tbl} must affect 0 Shop A rows`).toBe(0);
+      }
+    });
+
+    // 3. Cross-tenant INSERT targeting Shop B from Shop A fails closed with 42501 across all 4 tables
+    await expect(
+      withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+        await client.query(
+          `INSERT INTO parts_core_returns (shop_id, part_description, return_deadline_date)
+           VALUES ($1, 'Cross-Shop Core', CURRENT_DATE)`,
+          [shopBId],
+        );
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    await expect(
+      withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+        await client.query(
+          `INSERT INTO parts_rma_claims (
+             shop_id, claim_number, claim_type, vendor_id, part_description, failure_reason
+           ) VALUES ($1, 'RMA-CROSS-1', 'DEFECTIVE_RETURN', $2, 'Cross-Shop Part', 'Fail')`,
+          [shopBId, vendorBId],
+        );
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    await expect(
+      withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+        await client.query(
+          `INSERT INTO warranty_claims (shop_id, ro_id, provider_name, contract_number)
+           VALUES ($1, $2, 'Cross-Shop Warranty', 'CS-999')`,
+          [shopBId, shopBRoId],
+        );
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    await expect(
+      withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+        await client.query(
+          `INSERT INTO sublet_work_orders (
+             shop_id, sublet_po_number, ro_id, vendor_id, category, description
+           ) VALUES ($1, 'SUB-CROSS-1', $2, $3, 'ALIGNMENT', 'Cross-Shop Sublet')`,
+          [shopBId, shopBRoId, vendorBId],
+        );
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    // Cross-tenant UPDATE attempting to rewrite Shop A shop_id -> Shop B fails with 42501 across all 4 tables
+    await expect(
+      withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+        await client.query(`UPDATE parts_core_returns SET shop_id = $1 WHERE id = $2`, [
+          shopBId,
+          seededCoreId,
+        ]);
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    await expect(
+      withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+        await client.query(`UPDATE parts_rma_claims SET shop_id = $1 WHERE id = $2`, [
+          shopBId,
+          v121Demo.rmaClaimId,
+        ]);
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    await expect(
+      withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+        await client.query(`UPDATE warranty_claims SET shop_id = $1 WHERE id = $2`, [
+          shopBId,
+          v121Demo.warrantyClaimId,
+        ]);
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    await expect(
+      withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+        await client.query(`UPDATE sublet_work_orders SET shop_id = $1 WHERE id = $2`, [
+          shopBId,
+          v121Demo.subletWorkOrderId,
+        ]);
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    // 4. 'portal_guest' actor & NULL/empty app.current_shop_id never raise 22P02 and fail closed
+    const guestCounts = await withTenantTx(pg.appPool, shopAId, 'portal_guest', async (client) => {
+      const c = await client.query('SELECT id FROM parts_core_returns');
+      const r = await client.query('SELECT id FROM parts_rma_claims');
+      const w = await client.query('SELECT id FROM warranty_claims');
+      const s = await client.query('SELECT id FROM sublet_work_orders');
+      return {
+        cores: c.rows.length,
+        rmas: r.rows.length,
+        warranties: w.rows.length,
+        sublets: s.rows.length,
+      };
+    });
+    expect(guestCounts.cores).toBeGreaterThanOrEqual(3);
+    expect(guestCounts.rmas).toBeGreaterThanOrEqual(1);
+    expect(guestCounts.warranties).toBeGreaterThanOrEqual(1);
+    expect(guestCounts.sublets).toBeGreaterThanOrEqual(1);
+
+    await expect(
+      withTenantTx(pg.appPool, shopAId, 'portal_guest', async (client) => {
+        await client.query(
+          `INSERT INTO parts_core_returns (shop_id, part_description, return_deadline_date)
+           VALUES ($1, 'Guest Cross Core', CURRENT_DATE)`,
+          [shopBId],
+        );
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    const emptyShopClient = await pg.appPool.connect();
+    try {
+      await emptyShopClient.query('BEGIN');
+      await emptyShopClient.query("SELECT set_config('app.current_shop_id', '', true)");
+      await emptyShopClient.query("SELECT set_config('app.current_user_id', '', true)");
+      for (const tbl of v121Tables) {
+        const res = await emptyShopClient.query(`SELECT id FROM ${tbl}`);
+        expect(res.rows, `Empty shop_id must return 0 rows on ${tbl}`).toHaveLength(0);
+      }
+      await expect(
+        emptyShopClient.query(
+          `INSERT INTO warranty_claims (shop_id, ro_id, provider_name, contract_number)
+           VALUES ($1, $2, 'No Tenant', 'NT-1')`,
+          [shopAId, v121Demo.roId],
+        ),
+      ).rejects.toMatchObject({ code: '42501' });
+      await emptyShopClient.query('ROLLBACK');
+    } finally {
+      emptyShopClient.release();
+    }
+
+    // Unset (NULL) app.current_shop_id on a fresh connection evaluates current_setting(..., true) -> NULL without 22P02
+    const nullShopClient = await pg.appPool.connect();
+    try {
+      await nullShopClient.query('BEGIN');
+      for (const tbl of v121Tables) {
+        const res = await nullShopClient.query(`SELECT id FROM ${tbl}`);
+        expect(res.rows, `NULL shop_id must return 0 rows on ${tbl}`).toHaveLength(0);
+      }
+      await expect(
+        nullShopClient.query(
+          `INSERT INTO sublet_work_orders (
+             shop_id, sublet_po_number, ro_id, vendor_id, category, description
+           ) VALUES ($1, 'SUB-NULL-1', $2, $3, 'TOWING', 'Null Tenant Probe')`,
+          [shopAId, v121Demo.roId, vendorAId],
+        ),
+      ).rejects.toMatchObject({ code: '42501' });
+      await nullShopClient.query('ROLLBACK');
+    } finally {
+      nullShopClient.release();
     }
   });
 });

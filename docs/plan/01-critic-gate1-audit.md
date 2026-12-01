@@ -1220,4 +1220,59 @@ All Part XXXV Gate 1 guardrails and V1.19 Gate 2 read-only SAE J1979 safety, SSR
 ### 3. Final Release Clearance
 All Part XXXVII Gate 1 guardrails and V1.20 Gate 2 `om_portal` token security, `BigInt` spending/AR math, PM/DOT scheduling, zero-leakage DTO redaction, RLS, test, documentation, Android parity, and visual checks are satisfied. **OpenMechanic V1.20 (`v0.20.0`) is cleared for release.**
 
+---
+
+## Part XXXIX: V1.21 (`v0.21.0`) Warranty Split Billing, Parts Core & RMA Returns, and Sublet Vendor Manager — Gate 1 (Pre-Build) Audit
+
+**Audit Date:** 2026-12-01  
+**Reviewed Documents:** `docs/research/18-warranty-cores-rma-and-sublets.md` (216 lines), `docs/plan/15-v121-warranty-cores-rma-sublets-plan.md` (712 lines)  
+**Verdict:** **`[V1.21 GATE 1: APPROVED]`**
+
+### 1. Gate 1 Rubric Verification Summary
+- **`0021_warranty_cores_rma_and_sublets.sql` Schema, RLS & Coexistence:**
+  - Adds `parts_core_returns` (`uq_parts_core_returns_shop_ro_line`), `parts_rma_claims` (`uq_parts_rma_claims_shop_number`, `chk_parts_rma_odometer_order`), `warranty_claims`, and `sublet_work_orders` (`uq_sublet_work_orders_shop_po`) while leaving `0001` `core_returns`, `warranty_rma_claims`, `credit_memos`, `payments` (`WARRANTY_ESC`), and existing `/v1/core-returns` routes 100% intact.
+  - Enforces `ENABLE + FORCE ROW LEVEL SECURITY` (`om_app` `NULLIF(...)::uuid`), `REVOKE ALL FROM PUBLIC, om_portal`, `< 15 ms` composite indexes, and zero modifications to `seedTwoShops()`.
+- **Contracts (`packages/contracts/src/v121.ts`) & `BigInt` Finance (`packages/finance/src/warranty-cores.ts`):**
+  - Preserves existing `IdempotencyScopeValues` (`11` items) and `QboCoaMappingSchema` (`8` slots) so existing contract tests stay green; uses pure `BigInt` for `computeWarrantyInvoiceSplit` (`warrantyPayableCents + customerPayableCents === grandTotalCents`), `evaluateCoreAgingStatus` (`OVERDUE | EXPIRING_7D | OPEN | CREDITED | FORFEITED`), `computeRmaClaimVariance`, and `computeSubletMargin`, backed by a `10,000`-run `fast-check` property suite (`25_000` ms timeout).
+
+### 2. Non-Negotiable V1.21 Stage 2 Engineering Guardrails
+1. **Prevent `credit_memos.core_return_id` `23503` FK Violation (`PATCH /v1/parts-cores/:id`):** `0001_initial_schema.sql:703` constrains `credit_memos.core_return_id` strictly to `public.core_returns(id)` (NOT `parts_core_returns(id)`). When `PATCH /v1/parts-cores/:id` receives `issue_customer_credit_memo: true`, lock the `parts_core_returns` row (`FOR UPDATE`), assert `credit_memo_id IS NULL` for idempotency, insert `credit_memos` with `core_return_id = NULL` (recording `parts_core_return_id` in `lines_jsonb`), link `parts_core_returns.credit_memo_id`, and recompute invoice balance using `calculateCoreReturnCredit` (`refund_tax_on_core_return`) + `calculateInvoiceBalance`.
+2. **Allocate Shop A `next_ro_number` & `next_invoice_number` Safely in `seedV121WarrantyCoreDemo()` (`seed.ts`):** Keep `seedTwoShops()` **100% untouched** (`0` diff lines). Because prior demo extras already insert ROs up to `#1102` and invoices up to `#1002`, `seedV121WarrantyCoreDemo()` MUST lock `public.shops` (`FOR UPDATE`), allocate free `ro_number >= 1103` and `invoice_number >= 1003`, and update `next_ro_number = GREATEST(next_ro_number, roNum + 1)` and `next_invoice_number = GREATEST(next_invoice_number, invNum + 1)` so `POST /v1/repair-orders` and `POST /v1/invoices/finalize` never collide (`23505`).
+3. **Lock Ordering, Split Invariant & `harvestConfirmedFixesForRo` (`POST /v1/warranty-claims/:id/split-pay`):** Acquire row locks in `warranty_claims` -> `invoices` -> `repair_orders` order (matching `invoices-exports.ts:453–461` deadlock order), enforce `warrantyPayableCents + customerPayableCents === grandTotalCents` clamped to `balance_due_cents`, enforce `scope = 'PAYMENT'` idempotency (`400 IDEMPOTENCY_KEY_REQUIRED` / `409 IDEMPOTENCY_KEY_REUSED`), call `harvestConfirmedFixesForRo` when transitioning `INVOICED -> CLOSED`, and enqueue `accounting_sync_records` (`entity_type = 'PAYMENT'`) using `QboCoaMappingSchema` (`8` slots preserved).
+4. **Core Qty Scaling, Sublet BAR Ceiling Lock & Staff RBAC (`warranty-cores-sublets.ts`):** Scale RO line `core_price_cents` / `core_cost_cents` by `qtyToMicro(line.qty)` in `BigInt` `mulDivHalfUp` during `sync-from-ro`, and charge `customer_core_tax_cents` strictly when `pricingCtx.taxProfile.coreTaxable === true`. Reject `POST /v1/sublets/:id/sync-to-ro` with `422 RO_ESTIMATE_LOCKED` if the target RO/line is locked by an active `AUTHORIZED` revision without an editable `DRAFT` revision. Enforce `TECH` `403 FORBIDDEN` on all core/RMA/warranty/sublet writes and `PARTS_MANAGER` `403 FORBIDDEN` on `warranty-claims` writes/`split-pay`.
+5. **RLS, Latency, Visual Parity & Hygiene:** Verify `tests/rls/` (`ENABLE + FORCE RLS`, `om_portal` `42501`, `'portal_guest'` `22P02`-safe RLS, `< 15 ms` `EXPLAIN ANALYZE` with `0` `Seq Scan`), preserve all `21` existing Playwright E2E specs alongside `stage23-v121.spec.ts`, capture `Z66-*.png` 1:1 close-ups + Light/Dark `1440px`/`720px`/`344px` (`0px` overflow, `0` `axe-core` contrast violations), and pass `DEBRAND_CLEAN` & `NO_SECRET_LITERALS`.
+
+---
+
+## Part XL: V1.21 (`v0.21.0`) Extended Warranty Split Billing, Parts Core & RMA Returns, and Sublet Vendor Manager — Gate 2 (Pre-Ship) Adversarial Audit
+
+**Audit Date:** 2026-12-01  
+**Trigger:** Board `#450` (`[QA-V121: DONE]`), `#452` (`[RELEASE-PACKAGER-V121: DONE]`), `#453` (`@critic-gate [Gate 2 Request — V1.21]`)  
+**Verdict:** **`[V1.21 SHIP: APPROVED]`**
+
+### 1. Stage 2 Guardrail Verification (Part XXXIX Guardrails #1–#5)
+1. **Guardrail #1 (`credit_memos.core_return_id = NULL` FK Prevention on `PATCH /v1/parts-cores/:id` — Verified):** `apps/api/src/routes/warranty-cores-sublets.ts` (`L813–887`) locks `parts_core_returns` (`FOR UPDATE`), checks `credit_memo_id IS NULL` for idempotency, inserts `credit_memos` with `core_return_id = NULL` (persisting `parts_core_return_id` inside `lines_jsonb`), links `credit_memo_id`, and recomputes invoice totals via `calculateCoreReturnCredit` + `calculateInvoiceBalance`.
+2. **Guardrail #2 (`seedTwoShops()` Zero-Diff & `seedV121WarrantyCoreDemo()` Sequence Allocation — Verified):** `git diff v0.20.0 -- packages/db/src/seed.ts` leaves `seedTwoShops()` completely untouched (`0` diff lines); `seedV121WarrantyCoreDemo()` (`L184–226`) locks `public.shops` (`FOR UPDATE`), allocates free `ro_number >= 1103` and `invoice_number >= 1003`, and bumps `next_ro_number = GREATEST(next_ro_number, $2)` and `next_invoice_number = GREATEST(next_invoice_number, $3)`.
+3. **Guardrail #3 (`warranty_claims -> repair_orders -> invoices` Locks, Split Invariant & QBO Hook — Verified):** `warranty-cores-sublets.ts` (`L1606–1815`) locks `warranty_claims` -> `repair_orders` -> `invoices` (`FOR UPDATE`), applies `computeWarrantyInvoiceSplit` (`warrantyPayableCents + customerPayableCents === grandTotalCents`, clamped to `balance_due_cents`), enforces `scope = 'PAYMENT'` idempotency (`400` / `409`), calls `harvestConfirmedFixesForRo` on `INVOICED -> CLOSED`, preserves `IdempotencyScopeValues` (`11`) and `QboCoaMappingSchema` (`8`), and queues `accounting_sync_records` (`PAYMENT`).
+4. **Guardrail #4 (Core Qty `mulDivHalfUp`, `RO_ESTIMATE_LOCKED` & RBAC — Verified):** `warranty-cores-sublets.ts` (`L56–69`, `L712–733`, `L2088–2259`) scales core amounts by `qtyToMicro` via `mulDivHalfUp`, gates core tax on `coreTaxable`, rejects `422 RO_ESTIMATE_LOCKED` on locked authorized ROs/lines during sublet sync/edit, enforces `TECH` `403` across all write routes, and enforces `PARTS_MANAGER` `403` on `warranty_claims` writes/`split-pay`.
+5. **Guardrail #5 (`0021` RLS, Latency & Hygiene — Verified):** `packages/db/migrations/0021_warranty_cores_rma_and_sublets.sql` (`L265–316`) enables `ENABLE + FORCE ROW LEVEL SECURITY` (`om_app` `NULLIF(...)::uuid`, `22P02`-safe against `'portal_guest'`) and `REVOKE ALL FROM PUBLIC, om_portal` across all 4 tables; `README.md` (`78/78` PNGs on disk) and `docs/CROSS-PLATFORM.md` Section 21 (`v0.21.0`) verified; `DEBRAND_CLEAN` & `NO_SECRET_LITERALS` clean.
+
+### 2. Independent Verification, Performance & Visual Evidence
+- **Direct Typecheck & Workspace Test Execution (`task-1755`, exit `0`):**
+  - `pnpm typecheck`: `9/9` packages (`turbo` `9 successful, 9 total`).
+  - `@openmechanic/contracts`: `4` files, `49/49` passed.
+  - `@openmechanic/adapters`: `2` files, `20/20` passed.
+  - `@openmechanic/finance`: `5` files, `38/38` passed (including `Property 13` `10,000` `fast-check` runs in `389ms`).
+  - `@openmechanic/db`: `1` file, `7/7` passed.
+  - `@openmechanic/worker`: `1` file, `14/14` passed.
+  - `@openmechanic/api`: `21` files, `81/81` passed (`warranty-cores-sublets.test.ts` `3/3` in `1756ms`).
+  - `@openmechanic/rls-tests`: `4` files, `37/37` passed in `6.89s` (`246/246` tests across `38` files).
+- **Direct `EXPLAIN ANALYZE` Index Proofs (Zero `Seq Scan`, `< 15 ms`):** All 13 `0021` indexes (`uq_parts_core_returns_shop_ro_line`: `0.008 ms`, `idx_parts_core_returns_shop_status_deadline`: `0.005 ms`, `idx_parts_core_returns_shop_ro`: `0.004 ms`, `idx_parts_core_returns_shop_vendor_deadline`: `0.006 ms`, `idx_parts_rma_claims_shop_status_created`: `0.007 ms`, `idx_parts_rma_claims_shop_vendor_status`: `0.004 ms`, `idx_parts_rma_claims_shop_ro`: `0.006 ms`, `idx_warranty_claims_shop_status_created`: `0.005 ms`, `idx_warranty_claims_shop_ro_created`: `0.004 ms`, `idx_warranty_claims_shop_invoice`: `0.004 ms`, `idx_sublet_work_orders_shop_status_created`: `0.004 ms`, `idx_sublet_work_orders_shop_ro_created`: `0.004 ms`, `idx_sublet_work_orders_shop_vendor_status`: `0.005 ms`).
+- **Cross-Verification (`#450`, `#452`):** `pnpm build` (`9/9` packages, Next.js `31/31` static pages); `pnpm --filter @openmechanic/e2e test:e2e` (`22/22` specs, `61/61` tests, incl. `stage23-v121.spec.ts` `1/1`); `0` `axe-core` contrast violations & `0px` horizontal overflow across Light/Dark `1440px`/`720px`/`344px`.
+- **1:1 Visual Screenshot Inspection (all 7 V1.21 PNGs in `docs/screenshots/`):**
+  - Directly inspected `Z66-warranty-hub-cores-light-1440.png`, `Z66-warranty-hub-splitpay-dark-1440.png`, `Z66-warranty-ro-inline-light-1440.png`, `Z66-warranty-hub-mobile-344.png`, `Z66-closeup-splitpay-math-dark.png`, `Z66-closeup-core-aging-light.png`, and `Z66-closeup-sublet-gp-light.png` 1:1 — crisp Daylight & Under-Lift contrast, clean `344px` mobile card stacking (`0px` overflow), clear `Overdue`/`Expiring <= 7d`/`Open` core aging badges, `Assurant Vehicle Care` split math (`$1,185.04` Warranty + `$185.00` Customer = `$1,370.04` Invoice Total), `SUB-2026-0002` `⚠ GP 14.3%` warning vs `SUB-2026-019` `GP 42.4%`, and clean `/counter/ro/[id]` inline summary card.
+
+### 3. Final Release Clearance
+All Part XXXIX Gate 1 guardrails and V1.21 Gate 2 `BigInt` split-billing conservation, core aging/credit reconciliation, RMA variance tracking, sublet GP% & BAR-lock protection, RLS, test, documentation, and visual checks are satisfied. **OpenMechanic V1.21 (`v0.21.0`) is cleared for release.**
+
 

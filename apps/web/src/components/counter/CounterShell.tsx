@@ -36,6 +36,7 @@ import {
   Package,
   Search,
   Settings,
+  ShieldCheck,
   Truck,
   Upload,
   Users,
@@ -394,7 +395,9 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
               ? 'Inventory & Tires'
               : pathname.startsWith('/counter/parts')
               ? 'Parts & Orders'
-              : pathname.startsWith('/counter/payroll')
+              : pathname.startsWith('/counter/warranties')
+                ? 'Warranty, Cores & Sublets'
+                : pathname.startsWith('/counter/payroll')
                 ? 'Weekly Payroll & Pay Plans'
                 : pathname.startsWith('/counter/reports')
                 ? 'Money & Reports'
@@ -458,6 +461,14 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
       shortcut: null,
       active: pathname.startsWith('/counter/parts'),
       Icon: Package,
+    },
+    {
+      href: '/counter/warranties',
+      label: 'Warranty, Cores & Sublets',
+      shortcut: null,
+      active: pathname.startsWith('/counter/warranties'),
+      Icon: ShieldCheck,
+      testId: 'nav-warranties',
     },
     {
       href: '/counter/inventory',

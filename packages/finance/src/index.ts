@@ -12,3 +12,4 @@ export * from './promotions.js';
 export * from './inventory.js';
 export * from './payroll.js';
 export * from './fleet.js';
+export * from './warranty-cores.js';

@@ -2166,3 +2166,153 @@ export const fleetPoAuthorizations = pgTable('fleet_po_authorizations', {
   userAgent: text('user_agent'),
   authorizedAt: timestamp('authorized_at', { withTimezone: true }).notNull().defaultNow(),
 });
+
+// ============================================================================
+// 28. V1.21 Warranty Split Billing, Parts Core & RMA Returns, and Sublet Work Orders
+// ============================================================================
+
+export const partsCoreReturns = pgTable('parts_core_returns', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id, { onDelete: 'cascade' }),
+  roId: uuid('ro_id').references(() => repairOrders.id, { onDelete: 'set null' }),
+  roLineItemId: uuid('ro_line_item_id').references(() => lineItems.id, { onDelete: 'set null' }),
+  poId: uuid('po_id').references(() => purchaseOrders.id, { onDelete: 'set null' }),
+  poLineId: uuid('po_line_id').references(() => poLines.id, { onDelete: 'set null' }),
+  vendorId: uuid('vendor_id').references(() => vendors.id, { onDelete: 'set null' }),
+  partSku: text('part_sku'),
+  partDescription: text('part_description').notNull(),
+  qty: numeric('qty', { precision: 10, scale: 4 }).notNull().default('1.0000'),
+  customerCoreCents: bigint('customer_core_cents', { mode: 'bigint' }).notNull().default(0n),
+  customerCoreTaxCents: bigint('customer_core_tax_cents', { mode: 'bigint' })
+    .notNull()
+    .default(0n),
+  vendorCoreCents: bigint('vendor_core_cents', { mode: 'bigint' }).notNull().default(0n),
+  vendorCreditedCents: bigint('vendor_credited_cents', { mode: 'bigint' }).notNull().default(0n),
+  status: text('status').notNull().default('PENDING_REMOVAL'),
+  returnDeadlineDate: date('return_deadline_date').notNull(),
+  rmaNumber: text('rma_number'),
+  vendorCreditMemoNo: text('vendor_credit_memo_no'),
+  pickupDriverName: text('pickup_driver_name'),
+  creditMemoId: uuid('credit_memo_id').references(() => creditMemos.id, { onDelete: 'set null' }),
+  shippedAt: timestamp('shipped_at', { withTimezone: true }),
+  creditedAt: timestamp('credited_at', { withTimezone: true }),
+  notes: text('notes'),
+  createdByUserId: uuid('created_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const partsRmaClaims = pgTable('parts_rma_claims', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id, { onDelete: 'cascade' }),
+  claimNumber: text('claim_number').notNull(),
+  claimType: text('claim_type').notNull(),
+  status: text('status').notNull().default('OPEN'),
+  vendorId: uuid('vendor_id')
+    .notNull()
+    .references(() => vendors.id, { onDelete: 'restrict' }),
+  originalRoId: uuid('original_ro_id').references(() => repairOrders.id, { onDelete: 'set null' }),
+  replacementRoId: uuid('replacement_ro_id').references(() => repairOrders.id, {
+    onDelete: 'set null',
+  }),
+  roLineItemId: uuid('ro_line_item_id').references(() => lineItems.id, { onDelete: 'set null' }),
+  poId: uuid('po_id').references(() => purchaseOrders.id, { onDelete: 'set null' }),
+  poLineId: uuid('po_line_id').references(() => poLines.id, { onDelete: 'set null' }),
+  partSku: text('part_sku'),
+  partDescription: text('part_description').notNull(),
+  qty: numeric('qty', { precision: 10, scale: 4 }).notNull().default('1.0000'),
+  rmaNumber: text('rma_number'),
+  trackingNumber: text('tracking_number'),
+  vendorCreditMemoNo: text('vendor_credit_memo_no'),
+  failureReason: text('failure_reason').notNull(),
+  installDate: date('install_date'),
+  installOdometer: integer('install_odometer'),
+  failureOdometer: integer('failure_odometer'),
+  partsClaimCents: bigint('parts_claim_cents', { mode: 'bigint' }).notNull().default(0n),
+  laborClaimCents: bigint('labor_claim_cents', { mode: 'bigint' }).notNull().default(0n),
+  creditedCents: bigint('credited_cents', { mode: 'bigint' }).notNull().default(0n),
+  submittedAt: timestamp('submitted_at', { withTimezone: true }),
+  shippedAt: timestamp('shipped_at', { withTimezone: true }),
+  resolvedAt: timestamp('resolved_at', { withTimezone: true }),
+  notes: text('notes'),
+  createdByUserId: uuid('created_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const warrantyClaims = pgTable('warranty_claims', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id, { onDelete: 'cascade' }),
+  roId: uuid('ro_id')
+    .notNull()
+    .references(() => repairOrders.id, { onDelete: 'restrict' }),
+  invoiceId: uuid('invoice_id').references(() => invoices.id, { onDelete: 'set null' }),
+  providerName: text('provider_name').notNull(),
+  contractNumber: text('contract_number').notNull(),
+  claimNumber: text('claim_number'),
+  adjusterName: text('adjuster_name'),
+  adjusterPhone: text('adjuster_phone'),
+  adjusterEmail: text('adjuster_email'),
+  authorizationCode: text('authorization_code'),
+  deductibleCents: bigint('deductible_cents', { mode: 'bigint' }).notNull().default(0n),
+  authorizedLaborRateCents: bigint('authorized_labor_rate_cents', { mode: 'bigint' }),
+  authorizedPartsCents: bigint('authorized_parts_cents', { mode: 'bigint' }).notNull().default(0n),
+  authorizedLaborCents: bigint('authorized_labor_cents', { mode: 'bigint' }).notNull().default(0n),
+  authorizedSubletCents: bigint('authorized_sublet_cents', { mode: 'bigint' }).notNull().default(0n),
+  authorizedTaxCents: bigint('authorized_tax_cents', { mode: 'bigint' }).notNull().default(0n),
+  authorizedTotalCents: bigint('authorized_total_cents', { mode: 'bigint' }).notNull().default(0n),
+  warrantyPayableCents: bigint('warranty_payable_cents', { mode: 'bigint' }).notNull().default(0n),
+  customerResponsibilityCents: bigint('customer_responsibility_cents', { mode: 'bigint' })
+    .notNull()
+    .default(0n),
+  warrantyPaidCents: bigint('warranty_paid_cents', { mode: 'bigint' }).notNull().default(0n),
+  warrantyPaymentId: uuid('warranty_payment_id').references(() => payments.id, {
+    onDelete: 'set null',
+  }),
+  customerPaymentId: uuid('customer_payment_id').references(() => payments.id, {
+    onDelete: 'set null',
+  }),
+  status: text('status').notNull().default('DRAFT'),
+  submittedAt: timestamp('submitted_at', { withTimezone: true }),
+  approvedAt: timestamp('approved_at', { withTimezone: true }),
+  splitPaidAt: timestamp('split_paid_at', { withTimezone: true }),
+  notes: text('notes'),
+  createdByUserId: uuid('created_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const subletWorkOrders = pgTable('sublet_work_orders', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id, { onDelete: 'cascade' }),
+  subletPoNumber: text('sublet_po_number').notNull(),
+  roId: uuid('ro_id')
+    .notNull()
+    .references(() => repairOrders.id, { onDelete: 'restrict' }),
+  jobId: uuid('job_id').references(() => jobs.id, { onDelete: 'set null' }),
+  roLineItemId: uuid('ro_line_item_id').references(() => lineItems.id, { onDelete: 'set null' }),
+  vendorId: uuid('vendor_id')
+    .notNull()
+    .references(() => vendors.id, { onDelete: 'restrict' }),
+  category: text('category').notNull(),
+  description: text('description').notNull(),
+  vendorInvoiceNo: text('vendor_invoice_no'),
+  vendorCostCents: bigint('vendor_cost_cents', { mode: 'bigint' }).notNull().default(0n),
+  customerPriceCents: bigint('customer_price_cents', { mode: 'bigint' }).notNull().default(0n),
+  isTaxable: boolean('is_taxable').notNull().default(false),
+  status: text('status').notNull().default('REQUESTED'),
+  dispatchedAt: timestamp('dispatched_at', { withTimezone: true }),
+  completedAt: timestamp('completed_at', { withTimezone: true }),
+  notes: text('notes'),
+  createdByUserId: uuid('created_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});

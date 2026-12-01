@@ -51,6 +51,10 @@ import {
   fleetVehiclePmRules,
   fleetPortalTokens,
   fleetPoAuthorizations,
+  partsCoreReturns,
+  partsRmaClaims,
+  warrantyClaims,
+  subletWorkOrders,
   US_VEHICLE_SERVICE_SPECS,
   US_MAINTENANCE_SCHEDULES,
   NHTSA_ODI_TSB_SAMPLES,
@@ -196,7 +200,11 @@ describe('Drizzle schema exports', () => {
     expect(getTableName(fleetVehiclePmRules)).toBe('fleet_vehicle_pm_rules');
     expect(getTableName(fleetPortalTokens)).toBe('fleet_portal_tokens');
     expect(getTableName(fleetPoAuthorizations)).toBe('fleet_po_authorizations');
-    expect(Object.keys(schema).length).toBeGreaterThanOrEqual(64);
+    expect(getTableName(partsCoreReturns)).toBe('parts_core_returns');
+    expect(getTableName(partsRmaClaims)).toBe('parts_rma_claims');
+    expect(getTableName(warrantyClaims)).toBe('warranty_claims');
+    expect(getTableName(subletWorkOrders)).toBe('sublet_work_orders');
+    expect(Object.keys(schema).length).toBeGreaterThanOrEqual(68);
   });
 
   it('exposes V1.14 built-in 5 safe SVGs, 12 generic SOPs, and 12 DTC trees (DEBRAND_CLEAN)', () => {

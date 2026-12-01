@@ -41,6 +41,7 @@ import {
   type PromoCouponDto,
 } from '@/lib/api-client';
 import { VehicleQuickSpecsCard } from '@/components/counter/VehicleQuickSpecsCard';
+import { RoWarrantySubletSummary } from '@/components/counter/RoWarrantySubletSummary';
 import { useCounterShell } from '@/components/counter/CounterShell';
 import {
   ALL_DISPATCH_LANES,
@@ -853,7 +854,12 @@ export default function RoBuilderPage() {
             onUpdateLineItem={handleUpdateLineItem}
             onDeleteLineItem={handleDeleteLineItem}
           />
-          <div className="mt-4">
+          <div className="mt-4 flex flex-col gap-4">
+            <RoWarrantySubletSummary
+              roId={detail.ro.id}
+              activeInvoice={detail.invoices.find((i) => i.status !== 'VOIDED') ?? null}
+              onRefreshRo={() => loadRo(true)}
+            />
             <VehicleQuickSpecsCard
               year={vehicle.year}
               make={vehicle.make}

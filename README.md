@@ -2,7 +2,7 @@
 
 An all-in-one, self-hostable and cloud-ready open-source **Shop Management System (SMS)**, **Bay Digital Vehicle Inspection (DVI) PWA**, **Customer Approval & Payment Portal**, and **Parts Procurement & Core-Return Ledger** for independent automotive repair shops.
 
-> **Release V1.20 (`v0.20.0`) — Commercial Fleet Manager Portal, Preventive Maintenance (PM) & DOT Schedules, PO Auto-Approval Caps & Consolidated Billing (`Z65`)** — Adds a full-stack **Commercial Fleet Portal & PM Engine** backed by PostgreSQL 17 migration `0020_fleet_portal_and_pm.sql` (`ENABLE + FORCE ROW LEVEL SECURITY`, `om_portal` `42501` isolation, `SECURITY DEFINER` token scoping): **Shop Staff Fleet Hub (`/counter/fleet`)** with Net-30 credit limits & utilization bars, PO auto-approval caps & regex enforcement, **PM-A / PM-B / PM-C** mileage + calendar interval tracking (`OVERDUE` / `DUE_SOON` / `OK`), **FMCSA 49 CFR 396.17 Annual DOT Compliance** (`EXPIRED` / `EXPIRING_30D` / `COMPLIANT`), 1-click SHA-256 256-bit portal invite links + instant revocation, and FIFO batch AR payment reconciliation; plus the **Public Unauthenticated Fleet Manager Portal (`/fleet/[token]`)** with strict `.strict()` DTO zero-leakage (never exposing `unit_cost_cents`, `core_cost_cents`, `gp_percent`, `vendor_id`, or `tech_note`), 1-click **Authorize with PO** (`authorization_events` `FLEET_PO`, `@openmechanic/finance` FSM), printable DOT/PM compliance sheets, and downloadable Net-30 consolidated CSV statements — building on V1.19 Live OBD-II Scanner & Plate-to-VIN, V1.18 Weekly-First Payroll, V1.17 Role-Based Onboarding, V1.16 7-Step Shop Onboarding, V1.15 1-Click QBO OAuth, and V1.14 ALLDATA Repair Info Engine.
+> **Release V1.21 (`v0.21.0`) — Extended Warranty Split Billing, Parts Core & RMA Returns, and Sublet Vendor Manager (`Z66`)** — Adds the **`/counter/warranties` 4-Tab Warranty, Cores & Sublets Hub** ([Section 21](docs/CROSS-PLATFORM.md#21-warranty-split-billing-core-rma-returns--sublets-v0210)), backed by PostgreSQL 17 migration `0021_warranty_cores_rma_and_sublets.sql` (`ENABLE + FORCE ROW LEVEL SECURITY`, `om_portal` isolation, 13 composite/partial indexes): **Parts Cores & Aging** (`OVERDUE` / `EXPIRING_7D` / `OPEN` aging alerts, customer core credit memo issuance, and 1-click idempotent RO core sync), **Defective RMAs & Labor Claims** (vendor recovery & variance reconciliation), **Extended Warranty & Split Billing** (exact `BigInt` split `warrantyPayableCents + customerPayableCents === grandTotalCents`, `WARRANTY_ESC` + customer balance split-pay & QBO sync queue), and **Sublet Work Orders** (`< 20%` GP floor warnings & BAR-locked RO sync), plus an inline `/counter/ro/[id]` summary card and `/counter/parts` cross-link — building on V1.20 Commercial Fleet Portal, V1.19 Live OBD-II Scanner & Plate-to-VIN, V1.18 Weekly-First Payroll, V1.17 Role-Based Onboarding, and V1.16 7-Step Shop Onboarding.
 
 ---
 
@@ -198,6 +198,20 @@ An all-in-one, self-hostable and cloud-ready open-source **Shop Management Syste
 | --- | --- | --- |
 | ![Fleet Portal Mobile 344](docs/screenshots/Z65-fleet-portal-mobile-344.png) | ![Fleet PO Approval Dark](docs/screenshots/Z65-closeup-po-approval-dark.png) | ![Fleet PM Badges Light](docs/screenshots/Z65-closeup-pm-badges-light.png) |
 
+### Extended Warranty Split Billing, Parts Core & RMA Returns & Sublets (Z66)
+
+| Warranty Hub Cores & Aging (`/counter/warranties`, `Daylight Light`) | Warranty Split Billing (`/counter/warranties`, `Under-Lift Dark`) |
+| --- | --- |
+| ![Warranty Hub Cores Light 1440](docs/screenshots/Z66-warranty-hub-cores-light-1440.png) | ![Warranty Hub Splitpay Dark 1440](docs/screenshots/Z66-warranty-hub-splitpay-dark-1440.png) |
+
+| RO Inline Warranty, Cores & Sublets (`/counter/ro/[id]`, `Daylight Light`) | Warranty Hub Mobile (`344px` Foldable) |
+| --- | --- |
+| ![Warranty RO Inline Light 1440](docs/screenshots/Z66-warranty-ro-inline-light-1440.png) | ![Warranty Hub Mobile 344](docs/screenshots/Z66-warranty-hub-mobile-344.png) |
+
+| `WARRANTY_ESC` Split-Pay Math (`Under-Lift Dark`) | Core Aging Badges (`Daylight Light`) | Sublet GP Floor Warning (`Daylight Light`) |
+| --- | --- | --- |
+| ![Splitpay Math Dark](docs/screenshots/Z66-closeup-splitpay-math-dark.png) | ![Core Aging Light](docs/screenshots/Z66-closeup-core-aging-light.png) | ![Sublet GP Light](docs/screenshots/Z66-closeup-sublet-gp-light.png) |
+
 ---
 
 ## Quick Start
@@ -213,6 +227,7 @@ Prerequisites for native builds: **Node.js >= 22**, **pnpm >= 10** (`pnpm@12.23.
 | **macOS (Local)** | `pnpm install:mac-app` after `pnpm setup:mac` (or `bash scripts/setup-mac.sh --clean` for `/setup`) | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#3-macos-native-app--launchagent) · [`build-mac-dmg.sh`](scripts/build-mac-dmg.sh) · [`uninstall-mac-app.sh`](scripts/uninstall-mac-app.sh) |
 | **iOS / Android + Mobile Bay QR** | Scan offline Bay / Booking QR in **Settings -> Mobile & Bay QR** over LAN Caddy HTTPS or `tailscale serve` | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#4-ios-ipados-android-pwa-mobile-bay-qr-public-booking--tailscale-setup) |
 | **Native Android APK (`API 35`)** | `bash scripts/build-android-apk.sh --out-dir /tmp/openmechanic-v0.20.0 --apk-name OpenMechanic-android.apk` | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#20-commercial-fleet-manager-portal-pm-schedules--consolidated-billing-v0200) · [`build-android-apk.sh`](scripts/build-android-apk.sh) |
+| **Warranty, Cores & Sublets (`v0.21.0`)** | Open `/counter/warranties` (`Daily Desk -> Warranty, Cores & Sublets`) or inline inside `/counter/ro/[id]` | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#21-warranty-split-billing-core-rma-returns--sublets-v0210) |
 
 ### Manual Local Development
 

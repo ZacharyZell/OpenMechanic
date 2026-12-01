@@ -7,6 +7,7 @@ export * from './providers/payments.js';
 export * from './providers/sms.js';
 export * from './providers/parts.js';
 export * from './providers/labor-data.js';
+export * from './providers/plate-to-vin.js';
 
 const isDirectEntry =
   process.argv[1] !== undefined &&

@@ -327,6 +327,8 @@ describe('Stage 2A Cross-Tenant RLS Penetration & Least-Privilege Role Enforceme
       'employee_pay_plans',
       'payroll_periods',
       'payroll_period_lines',
+      'obd_scan_sessions',
+      'plate_lookup_cache',
     ]) {
       await expect(pg.portalPool.query(`SELECT count(*) FROM ${tbl}`)).rejects.toMatchObject({
         code: '42501',
@@ -967,6 +969,156 @@ describe('Stage 2A Cross-Tenant RLS Penetration & Least-Privilege Role Enforceme
              shop_id, payroll_period_id, user_id, employee_name, employee_email, role_code, pay_plan_type
            ) VALUES ($1, $2, $3, 'Guest', 'guest@shopa.local', 'TECH', 'HOURLY')`,
           [shopAId, seeded.draftPeriodId, techAId],
+        );
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+  });
+
+  it('enforces V1.19 0019_obd_scans_and_plate_lookup.sql om_portal 42501, Shop B cross-tenant isolation across obd_scan_sessions & plate_lookup_cache, and portal_guest 22P02 safety', async () => {
+    const {
+      shopAId,
+      shopBId,
+      advisorAId,
+      advisorBId,
+      techAId,
+      vehicleAId,
+      vehicleBId,
+      fiftyLineRoId,
+      shopBRoId,
+    } = pg.seed;
+
+    // 1. Seed inspection, obd_scan_sessions, and plate_lookup_cache rows in Shop A
+    const seeded = await withTenantTx(pg.appPool, shopAId, techAId, async (client) => {
+      const inspRes = await client.query<{ id: string }>(
+        `INSERT INTO inspections (shop_id, ro_id, vehicle_id, template_name, tech_user_id)
+         VALUES ($1, $2, $3, 'V1.19 OBD Test Inspection', $4)
+         RETURNING id`,
+        [shopAId, fiftyLineRoId, vehicleAId, techAId],
+      );
+      const inspectionId = inspRes.rows[0]!.id;
+
+      const scanRes = await client.query<{ id: string }>(
+        `INSERT INTO obd_scan_sessions (
+           shop_id, ro_id, inspection_id, vehicle_id, scanned_by_user_id,
+           scan_phase, transport_type, adapter_name, protocol_name,
+           ecu_vin, vin_match_status, battery_voltage_mv, odometer_km,
+           mil_on, confirmed_dtc_count, readiness_jsonb, freeze_frame_jsonb, dtcs_jsonb
+         ) VALUES (
+           $1, $2, $3, $4, $5,
+           'PRE_SCAN', 'SIMULATOR', 'OM Simulator', 'ISO 15765-4 (CAN 11/500)',
+           '1HGCV1F37JA000001', 'MATCH', 12600, 74200,
+           true, 1, '{"mil_on":true}'::jsonb, '{"engine_rpm":2450}'::jsonb, '[{"code":"P0300","status":"ACTIVE"}]'::jsonb
+         )
+         RETURNING id`,
+        [shopAId, fiftyLineRoId, inspectionId, vehicleAId, techAId],
+      );
+
+      const cacheRes = await client.query<{ id: string }>(
+        `INSERT INTO plate_lookup_cache (
+           shop_id, state_code, plate_normalized, provider, vin, vin_check_digit_valid,
+           year, make, model
+         ) VALUES (
+           $1, 'CA', '7ABC123', 'sandbox_plate', '1HGCV1F37JA000001', true,
+           2018, 'Honda', 'Accord'
+         )
+         RETURNING id`,
+        [shopAId],
+      );
+
+      return {
+        inspectionId,
+        scanId: scanRes.rows[0]!.id,
+        cacheId: cacheRes.rows[0]!.id,
+      };
+    });
+
+    // 2. om_portal has zero SELECT/INSERT privileges (42501) on obd_scan_sessions and plate_lookup_cache
+    for (const tbl of ['obd_scan_sessions', 'plate_lookup_cache']) {
+      await expect(pg.portalPool.query(`SELECT count(*) FROM ${tbl}`)).rejects.toMatchObject({
+        code: '42501',
+      });
+    }
+    await expect(
+      pg.portalPool.query(
+        `INSERT INTO plate_lookup_cache (shop_id, state_code, plate_normalized, provider, vin)
+         VALUES ($1, 'CA', '9PORTAL', 'sandbox_plate', '1HGCV1F37JA000001')`,
+        [shopAId],
+      ),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    // 3. Shop B sees 0 Shop A rows on both obd_scan_sessions & plate_lookup_cache
+    await withTenantTx(pg.appPool, shopBId, advisorBId, async (client) => {
+      const scans = await client.query(
+        `SELECT id FROM obd_scan_sessions WHERE id = $1 OR shop_id = $2`,
+        [seeded.scanId, shopAId],
+      );
+      const cache = await client.query(
+        `SELECT id FROM plate_lookup_cache WHERE id = $1 OR shop_id = $2`,
+        [seeded.cacheId, shopAId],
+      );
+      expect(scans.rows).toHaveLength(0);
+      expect(cache.rows).toHaveLength(0);
+
+      // Cross-tenant UPDATE targeting Shop A cache row from Shop B affects 0 rows
+      const crossUpdate = await client.query(
+        `UPDATE plate_lookup_cache SET vin = '1FTFW1E80MFA00001' WHERE id = $1`,
+        [seeded.cacheId],
+      );
+      expect(crossUpdate.rowCount).toBe(0);
+    });
+
+    // 4. Cross-tenant INSERT targeting Shop B from Shop A fails closed with 42501
+    await expect(
+      withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+        await client.query(
+          `INSERT INTO obd_scan_sessions (
+             shop_id, ro_id, inspection_id, vehicle_id, scan_phase, transport_type
+           ) VALUES ($1, $2, $3, $4, 'PRE_SCAN', 'SIMULATOR')`,
+          [shopBId, shopBRoId, seeded.inspectionId, vehicleBId],
+        );
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    await expect(
+      withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+        await client.query(
+          `INSERT INTO plate_lookup_cache (
+             shop_id, state_code, plate_normalized, provider, vin
+           ) VALUES ($1, 'TX', 'CROSS99', 'sandbox_plate', '1HGCV1F37JA000001')`,
+          [shopBId],
+        );
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    // Cross-tenant UPDATE attempting to rewrite Shop A plate_lookup_cache shop_id to Shop B fails with 42501
+    await expect(
+      withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+        await client.query(
+          `UPDATE plate_lookup_cache SET shop_id = $1 WHERE id = $2`,
+          [shopBId, seeded.cacheId],
+        );
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    // 5. Non-UUID actor ('portal_guest') runs cleanly without raising 22P02 and cross-tenant writes fail closed with 42501
+    const guestResult = await withTenantTx(pg.appPool, shopAId, 'portal_guest', async (client) => {
+      const scanSelect = await client.query('SELECT id FROM obd_scan_sessions');
+      const cacheSelect = await client.query('SELECT id FROM plate_lookup_cache');
+      return {
+        scanCount: scanSelect.rows.length,
+        cacheCount: cacheSelect.rows.length,
+      };
+    });
+    expect(guestResult.scanCount).toBeGreaterThanOrEqual(1);
+    expect(guestResult.cacheCount).toBeGreaterThanOrEqual(1);
+
+    await expect(
+      withTenantTx(pg.appPool, shopAId, 'portal_guest', async (client) => {
+        await client.query(
+          `INSERT INTO plate_lookup_cache (
+             shop_id, state_code, plate_normalized, provider, vin
+           ) VALUES ($1, 'CA', 'GUEST99', 'sandbox_plate', '1HGCV1F37JA000001')`,
+          [shopBId],
         );
       }),
     ).rejects.toMatchObject({ code: '42501' });

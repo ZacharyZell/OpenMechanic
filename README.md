@@ -2,7 +2,7 @@
 
 An all-in-one, self-hostable and cloud-ready open-source **Shop Management System (SMS)**, **Bay Digital Vehicle Inspection (DVI) PWA**, **Customer Approval & Payment Portal**, and **Parts Procurement & Core-Return Ledger** for independent automotive repair shops.
 
-> **Release V1.18 (`v0.18.0`) — Weekly-First Technician Payroll, Pay Plans, Flat-Rate Commissions & CA Labor Code § 226.2 Engine (`Z63`)** — Adds **Weekly-First Technician Payroll & Commissions** (`/counter/payroll` backed by PG17 `0018_payroll_engine.sql` with `Run This Week` Mon–Sun default alongside `Biweekly`, `Semi-Monthly`, and `Monthly` cadences), **6 Configurable Employee Pay Plans** (`HOURLY`, `FLAT_RATE`, `FLAT_WITH_GUARANTEE`, `TIERED_FLAT_RATE`, `SALARY`, `SALARY_PLUS_COMMISSION` in exact `BigInt` cents), **CA Labor Code § 226.2 Non-Productive & Paid Rest-Break Separation** (with open-timer period lock guard & immutable `LOCKED` snapshots), **Gusto / ADP RUN / QuickBooks Payroll / Canonical CSV Exports** (RFC-4180 formula-injection safe), and **Bay Self-Service `My Pay Stubs` Modal** (`/bay` returning strictly the authenticated technician's own approved/locked pay stubs) — building on V1.17 Universal Role-Based Onboarding, V1.16 7-Step Shop Onboarding, V1.15 1-Click QBO OAuth, V1.14 ALLDATA Repair Info Engine, and V1.13 R.O. Writer Parity.
+> **Release V1.19 (`v0.19.0`) — Live OBD-II Bluetooth Scanner (ELM327 / OBDLink) & Plate-to-VIN Auto-Intake (`Z64`)** — Adds strictly read-only **SAE J1979 / ISO-TP Live OBD-II Diagnostics** (`/bay/dvi/[roId]` over **Android Classic Bluetooth SPP RFCOMM** `1.19.0` / `versionCode 11900`, **Web Bluetooth BLE**, **Deterministic Simulator**, and **Raw ELM327 Hex Import**; Mode `04` clear blocked on client & server `400 COMMAND_FORBIDDEN_READ_ONLY`) with **Pre-Scan / Diagnostic / Post-Scan History**, **Pre-vs-Post Diff**, **ECU VIN Mismatch Check**, **Mode `02` Freeze-Frame & I/M Readiness**, **`PERMANENT` Mode `0A` DTCs**, and **1-Click Repair Info DTC Trees**, plus **SSRF-Hardened Plate-to-VIN Auto-Intake** (`PlateToVinProvider` + `plate_lookup_cache` on `/counter/intake` & Settings `plate_to_vin`, backed by PG17 `0019_obd_scans_and_plate_lookup.sql`) — building on V1.18 Weekly-First Payroll, V1.17 Role-Based Onboarding, V1.16 7-Step Shop Onboarding, V1.15 1-Click QBO OAuth, and V1.14 ALLDATA Repair Info Engine.
 
 ---
 
@@ -166,6 +166,24 @@ An all-in-one, self-hostable and cloud-ready open-source **Shop Management Syste
 | --- | --- |
 | ![Full Payroll Daylight](docs/screenshots/full-payroll-daylight.png) | ![Full Payroll Underlift](docs/screenshots/full-payroll-underlift.png) |
 
+### Live OBD-II Bluetooth Scanner & Plate-to-VIN Auto-Intake (`Z64`)
+
+| Plate-to-VIN Intake Bar (`/counter/intake`) | Live OBD-II Scanner (SAE J1979 Read-Only) |
+| --- | --- |
+| ![Plate-to-VIN Intake](docs/screenshots/Z64-PLATE-TO-VIN-INTAKE.png) | ![Live OBD-II Scanner](docs/screenshots/Z64-OBD-LIVE-SCANNER.png) |
+
+| Mode `02` Freeze-Frame & SAE I/M Readiness | Mobile OBD-II Scanner (`344px` Cover Viewport) |
+| --- | --- |
+| ![OBD Freeze Frame and Readiness](docs/screenshots/Z64-OBD-READINESS-FREEZE.png) | ![OBD Mobile 344px](docs/screenshots/Z64-OBD-MOBILE-344.png) |
+
+| Full `/counter/intake` Plate-to-VIN (`Daylight`) | Full `/bay/dvi` Live OBD-II Scanner (`Daylight`) |
+| --- | --- |
+| ![Full Intake Plate-to-VIN](docs/screenshots/full-intake-plate-daylight.png) | ![Full OBD Scanner Daylight](docs/screenshots/full-obd-scanner-daylight.png) |
+
+| Full `/bay/dvi` Live OBD-II Scanner (`Under-Lift Dark`) |
+| --- |
+| ![Full OBD Scanner Underlift](docs/screenshots/full-obd-scanner-underlift.png) |
+
 ---
 
 ## Quick Start
@@ -180,7 +198,7 @@ Prerequisites for native builds: **Node.js >= 22**, **pnpm >= 10** (`pnpm@12.23.
 | **Windows 10/11 (Local)** | `powershell -ExecutionPolicy Bypass -File scripts\install-windows-app.ps1` (add `-CleanInstall` to skip demo seed for `/setup`) | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#2-windows-1011-native-app--scheduled-task) · [`package-windows-bundle.sh`](scripts/package-windows-bundle.sh) · [`uninstall-windows-app.ps1`](scripts/uninstall-windows-app.ps1) |
 | **macOS (Local)** | `pnpm install:mac-app` after `pnpm setup:mac` (or `bash scripts/setup-mac.sh --clean` for `/setup`) | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#3-macos-native-app--launchagent) · [`build-mac-dmg.sh`](scripts/build-mac-dmg.sh) · [`uninstall-mac-app.sh`](scripts/uninstall-mac-app.sh) |
 | **iOS / Android + Mobile Bay QR** | Scan offline Bay / Booking QR in **Settings -> Mobile & Bay QR** over LAN Caddy HTTPS or `tailscale serve` | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#4-ios-ipados-android-pwa-mobile-bay-qr-public-booking--tailscale-setup) |
-| **Native Android APK (`API 35`)** | `bash scripts/build-android-apk.sh --out-dir /tmp/openmechanic-v0.18.0 --apk-name OpenMechanic-android.apk` | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#18-weekly-first-payroll-pay-plans--ca-2262-engine-v0180) · [`build-android-apk.sh`](scripts/build-android-apk.sh) |
+| **Native Android APK (`API 35`)** | `bash scripts/build-android-apk.sh --out-dir /tmp/openmechanic-v0.19.0 --apk-name OpenMechanic-android.apk` | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#19-live-obd-ii-bluetooth-scanner--plate-to-vin-auto-intake-v0190) · [`build-android-apk.sh`](scripts/build-android-apk.sh) |
 
 ### Manual Local Development
 

@@ -26,7 +26,7 @@
     <string name="setup_step1_title">How will this device be used?</string>
     <string name="setup_step1_subtitle">Select the role for this phone or tablet. You can switch anytime from Setup.</string>
     <string name="setup_mode_staff_title">Shop Staff / Bay Tablet</string>
-    <string name="setup_mode_staff_subtitle">Counter dispatch, Bay queue, DVI photos &amp; VIN barcode scans (/?mode=staff)</string>
+    <string name="setup_mode_staff_subtitle">Counter dispatch, Bay queue, DVI photos, VIN &amp; OBD-II scans (/?mode=staff)</string>
     <string name="setup_mode_driver_title">Driver Companion</string>
     <string name="setup_mode_driver_subtitle">Find trusted local shops, virtual estimates &amp; online booking (/drivers)</string>
 
@@ -48,4 +48,7 @@
     <string name="setup_grant_camera">Allow Camera</string>
     <string name="setup_skip_and_launch">Skip for Now &amp; Launch</string>
     <string name="setup_launch">Launch OpenMechanic</string>
+
+    <string name="obd_bluetooth_permission_requested">Bluetooth permission requested. Allow Nearby devices and retry your OBD-II scan.</string>
+    <string name="obd_bluetooth_permission_denied">Bluetooth permission was denied. Enable Nearby devices in App Settings to use OBD-II adapters.</string>
 </resources>

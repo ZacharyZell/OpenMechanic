@@ -507,6 +507,16 @@ export type DeliveryStatus = z.infer<typeof DeliveryStatusSchema>;
 
 // V1.12 Automotive Data Hub, Wholesaler Punchout & Commercial Labor Enums
 
+export const DtcStatusValues = [
+  'ACTIVE',
+  'PENDING',
+  'PERMANENT',
+  'HISTORY',
+  'CLEARED',
+] as const;
+export const DtcStatusSchema = z.enum(DtcStatusValues);
+export type DtcStatus = z.infer<typeof DtcStatusSchema>;
+
 export const ShopIntegrationProviderValues = [
   'twilio',
   'stripe',
@@ -519,6 +529,7 @@ export const ShopIntegrationProviderValues = [
   'autodata',
   'haynespro',
   'quickbooks',
+  'plate_to_vin',
 ] as const;
 export const ShopIntegrationProviderSchema = z.enum(ShopIntegrationProviderValues);
 export type ShopIntegrationProvider = z.infer<typeof ShopIntegrationProviderSchema>;

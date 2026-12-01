@@ -1089,6 +1089,8 @@ export const inspectionDtcs = pgTable('inspection_dtcs', {
   freezeFrameNote: text('freeze_frame_note'),
   scanToolSource: text('scan_tool_source'),
   linkedJobId: uuid('linked_job_id').references(() => jobs.id),
+  lastScanSessionId: uuid('last_scan_session_id'),
+  freezeFrameJsonb: jsonb('freeze_frame_jsonb').notNull().default({}),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
@@ -1971,6 +1973,71 @@ export const payrollPeriodLines = pgTable('payroll_period_lines', {
   adjustedAt: timestamp('adjusted_at', { withTimezone: true }),
   grossPayCents: bigint('gross_pay_cents', { mode: 'bigint' }).notNull().default(0n),
   jobBreakdownJsonb: jsonb('job_breakdown_jsonb').notNull().default([]),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+// ============================================================================
+// 26. V1.19 Live OBD-II Scan Sessions & Tenant Plate-to-VIN Cache
+// ============================================================================
+
+export const obdScanSessions = pgTable('obd_scan_sessions', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id, { onDelete: 'cascade' }),
+  roId: uuid('ro_id')
+    .notNull()
+    .references(() => repairOrders.id, { onDelete: 'cascade' }),
+  inspectionId: uuid('inspection_id')
+    .notNull()
+    .references(() => inspections.id, { onDelete: 'cascade' }),
+  vehicleId: uuid('vehicle_id')
+    .notNull()
+    .references(() => vehicles.id, { onDelete: 'cascade' }),
+  scannedByUserId: uuid('scanned_by_user_id').references(() => users.id, {
+    onDelete: 'set null',
+  }),
+  scanPhase: text('scan_phase').notNull(),
+  transportType: text('transport_type').notNull(),
+  adapterName: text('adapter_name'),
+  protocolName: text('protocol_name'),
+  ecuVin: varchar('ecu_vin', { length: 17 }),
+  vinMatchStatus: text('vin_match_status').notNull().default('NOT_AVAILABLE'),
+  batteryVoltageMv: integer('battery_voltage_mv'),
+  odometerKm: integer('odometer_km'),
+  milOn: boolean('mil_on').notNull().default(false),
+  confirmedDtcCount: integer('confirmed_dtc_count').notNull().default(0),
+  readinessJsonb: jsonb('readiness_jsonb').notNull().default({}),
+  freezeFrameJsonb: jsonb('freeze_frame_jsonb').notNull().default({}),
+  dtcsJsonb: jsonb('dtcs_jsonb').notNull().default([]),
+  rawSummaryText: text('raw_summary_text'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const plateLookupCache = pgTable('plate_lookup_cache', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id, { onDelete: 'cascade' }),
+  stateCode: text('state_code').notNull(),
+  plateNormalized: text('plate_normalized').notNull(),
+  provider: text('provider').notNull(),
+  vin: varchar('vin', { length: 17 }).notNull(),
+  vinCheckDigitValid: boolean('vin_check_digit_valid').notNull().default(false),
+  year: integer('year'),
+  make: text('make'),
+  model: text('model'),
+  trim: text('trim'),
+  engine: text('engine'),
+  transmission: text('transmission'),
+  drivetrain: text('drivetrain'),
+  commercialPayloadJsonb: jsonb('commercial_payload_jsonb').notNull().default({}),
+  nhtsaDecodeJsonb: jsonb('nhtsa_decode_jsonb'),
+  safetyAlertsJsonb: jsonb('safety_alerts_jsonb'),
+  hitCount: integer('hit_count').notNull().default(1),
+  fetchedAt: timestamp('fetched_at', { withTimezone: true }).notNull().defaultNow(),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });

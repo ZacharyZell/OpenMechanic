@@ -49,14 +49,23 @@ import {
   ApiError,
   buildApiUrl,
   dviApi,
+  obdApi,
   roApi,
+  type ListObdScansResponse,
   type RepairOrderDetailResponse,
 } from '@/lib/api-client';
+import {
+  DTC_STATUS_BADGE_MAP,
+  VIN_MATCH_LABELS,
+  formatBatteryMv,
+  resolveEffectiveVinMatchStatus,
+} from '@/lib/obd-client';
 import {
   getOrCreateDeviceId,
   validateVideoFile,
 } from '@/lib/offline/outbox';
 import { useOfflineOutbox } from './OfflineOutboxContext';
+import { ObdLiveScannerModal } from './ObdLiveScannerModal';
 import { PhotoAnnotatorModal } from './PhotoAnnotatorModal';
 import { JobIntelPanel } from '@/components/counter/JobIntelPanel';
 import { VehicleQuickSpecsCard } from '@/components/counter/VehicleQuickSpecsCard';
@@ -207,6 +216,16 @@ export function DviBuilder({ roId }: { roId: string }) {
   const [dtcBusy, setDtcBusy] = useState(false);
   const [dtcStatusMsg, setDtcStatusMsg] = useState<string | null>(null);
   const [expandedIntelDtc, setExpandedIntelDtc] = useState<string | null>(null);
+  const [obdModalOpen, setObdModalOpen] = useState(false);
+  const [obdScansData, setObdScansData] = useState<ListObdScansResponse | null>(null);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('openObd') === '1') {
+      setObdModalOpen(true);
+    }
+  }, []);
 
   const loadInspection = useCallback(async () => {
     setErrorMsg(null);
@@ -229,6 +248,12 @@ export function DviBuilder({ roId }: { roId: string }) {
       setServerMedia(extracted.media);
       setMeasurements(extracted.measurements);
       setDtcs(extracted.dtcs);
+      if (extracted.inspection) {
+        obdApi
+          .listScans(extracted.inspection.id)
+          .then((obdRes) => setObdScansData(obdRes))
+          .catch(() => undefined);
+      }
       setActiveItemId((prev) => {
         if (prev && extracted.items.some((i) => i.id === prev)) return prev;
         return extracted.items[0]?.id ?? null;
@@ -736,15 +761,28 @@ export function DviBuilder({ roId }: { roId: string }) {
             </div>
           </div>
 
-          <Button
-            variant="primary"
-            size="touch-lg"
-            onClick={() => setSubmitModalOpen(true)}
-            data-testid="submit-dvi-btn"
-            leftIcon={<Send className="h-5 w-5" aria-hidden="true" />}
-          >
-            Submit DVI to Advisor
-          </Button>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <Button
+              type="button"
+              variant="secondary"
+              size="touch-lg"
+              className="min-h-[48px]"
+              onClick={() => setObdModalOpen(true)}
+              data-testid="dvi-live-obd-btn"
+              leftIcon={<Cpu className="h-5 w-5 text-[var(--accent-primary)]" aria-hidden="true" />}
+            >
+              Live OBD-II Scan
+            </Button>
+            <Button
+              variant="primary"
+              size="touch-lg"
+              onClick={() => setSubmitModalOpen(true)}
+              data-testid="submit-dvi-btn"
+              leftIcon={<Send className="h-5 w-5" aria-hidden="true" />}
+            >
+              Submit DVI to Advisor
+            </Button>
+          </div>
         </div>
 
         {/* Progress Bar */}
@@ -1381,12 +1419,80 @@ export function DviBuilder({ roId }: { roId: string }) {
                 OBD-II Trouble Codes ({dtcs.length})
               </h2>
             </div>
-            {dtcStatusMsg && (
-              <Badge variant="pass" size="sm">
-                {dtcStatusMsg}
-              </Badge>
-            )}
+            <div className="flex flex-wrap items-center gap-2">
+              {dtcStatusMsg && (
+                <Badge variant="pass" size="sm">
+                  {dtcStatusMsg}
+                </Badge>
+              )}
+              <Button
+                type="button"
+                variant="secondary"
+                size="touch"
+                className="min-h-[48px]"
+                onClick={() => setObdModalOpen(true)}
+                leftIcon={<Cpu className="h-4 w-4 text-[var(--accent-primary)]" aria-hidden="true" />}
+              >
+                Open Live OBD-II Scanner
+              </Button>
+            </div>
           </div>
+
+          {obdScansData && obdScansData.scans.length > 0 && (() => {
+            const latestObd = obdScansData.scans[0]!;
+            const resolvedVehVin = obdScansData.vehicle_vin ?? roDetail?.vehicle.vin ?? null;
+            const effectiveVinStatus = resolveEffectiveVinMatchStatus(
+              latestObd.ecu_vin,
+              latestObd.vin_match_status,
+              resolvedVehVin,
+            );
+            return (
+              <div
+                data-testid="dvi-obd-summary-strip"
+                className="rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] p-3 flex flex-col gap-2 text-xs sm:text-sm"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Badge variant="accent" size="sm">
+                      Latest: {latestObd.scan_phase.replace('_', '-')}
+                    </Badge>
+                    <Badge
+                      variant={latestObd.mil_on ? 'urgent' : 'pass'}
+                      size="sm"
+                    >
+                      {latestObd.mil_on ? 'MIL ON' : 'MIL OFF'}
+                    </Badge>
+                    <span className="tabular-nums font-semibold text-[var(--text-primary)]">
+                      {formatBatteryMv(latestObd.battery_voltage_mv)}
+                    </span>
+                    <Badge
+                      variant={VIN_MATCH_LABELS[effectiveVinStatus].variant}
+                      size="sm"
+                    >
+                      {VIN_MATCH_LABELS[effectiveVinStatus].label}
+                    </Badge>
+                  </div>
+                  {obdScansData.pre_vs_post_diff && (
+                    <div className="flex flex-wrap items-center gap-1.5 tabular-nums">
+                      <Badge variant="pass" size="sm">
+                        Resolved: {obdScansData.pre_vs_post_diff.resolved_codes.length}
+                      </Badge>
+                      <Badge variant="neutral" size="sm">
+                        Remaining: {obdScansData.pre_vs_post_diff.remaining_codes.length}
+                      </Badge>
+                    </div>
+                  )}
+                </div>
+                {effectiveVinStatus === 'MISMATCH' && (
+                  <div className="rounded-lg border border-[var(--urgent-solid)] bg-[var(--urgent-bg)] text-[var(--urgent-fg)] px-2.5 py-1.5 text-xs font-semibold flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                      ECU VIN ({latestObd.ecu_vin}) differs from RO Vehicle VIN ({resolvedVehVin}). Open Live OBD-II Scanner to verify or apply ECU VIN.
+                    </span>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             {/* Manual Single DTC Add */}
@@ -1525,7 +1631,11 @@ export function DviBuilder({ roId }: { roId: string }) {
                           {dtc.code}
                         </Badge>
                         <Badge variant="outline">{dtc.system}</Badge>
-                        <Badge variant="neutral">{dtc.status}</Badge>
+                        <Badge
+                          variant={DTC_STATUS_BADGE_MAP[dtc.status]?.variant ?? 'neutral'}
+                        >
+                          {DTC_STATUS_BADGE_MAP[dtc.status]?.label ?? dtc.status}
+                        </Badge>
                         {dtc.linked_job_id && (
                           <Badge variant="pass">Diag Job Linked</Badge>
                         )}
@@ -1773,6 +1883,45 @@ export function DviBuilder({ roId }: { roId: string }) {
           </div>
         </div>
       </ModalSheet>
+
+      {inspection && (
+        <ObdLiveScannerModal
+          open={obdModalOpen}
+          onClose={() => setObdModalOpen(false)}
+          roId={roId}
+          inspectionId={inspection.id}
+          vehicleVin={roDetail?.vehicle.vin}
+          vehicleYear={roDetail?.vehicle.year}
+          vehicleMake={roDetail?.vehicle.make}
+          vehicleModel={roDetail?.vehicle.model}
+          onScanUpdated={(res) => {
+            setObdScansData(res);
+            void loadInspection();
+          }}
+          onVinApplied={async () => {
+            await loadInspection();
+          }}
+          onCreateDiagJob={async (code, desc) => {
+            const match = dtcs.find((d) => d.code === code);
+            if (match) {
+              await handleCreateJobFromDtc(match.id);
+              return;
+            }
+            const added = await dviApi.addDtcs(inspection.id, {
+              code,
+              system: 'POWERTRAIN',
+              severity: 'WARNING',
+              status: 'ACTIVE',
+              description: desc,
+            });
+            setDtcs(added.dtcs);
+            const created = added.dtcs.find((d) => d.code === code);
+            if (created) {
+              await handleCreateJobFromDtc(created.id);
+            }
+          }}
+        />
+      )}
     </div>
   );
 }

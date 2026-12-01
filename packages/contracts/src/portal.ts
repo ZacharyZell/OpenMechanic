@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { DtcStatusSchema } from './enums.js';
 
 export const TireMeasurementSchema = z
   .object({
@@ -50,9 +51,6 @@ export type DtcSystem = z.infer<typeof DtcSystemSchema>;
 
 export const DtcSeveritySchema = z.enum(['CRITICAL', 'WARNING', 'INFO']);
 export type DtcSeverity = z.infer<typeof DtcSeveritySchema>;
-
-export const DtcStatusSchema = z.enum(['ACTIVE', 'PENDING', 'HISTORY', 'CLEARED']);
-export type DtcStatus = z.infer<typeof DtcStatusSchema>;
 
 export const DiagnosticTroubleCodeSchema = z
   .object({

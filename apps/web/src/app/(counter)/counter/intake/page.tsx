@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
   AlertTriangle,
@@ -31,8 +32,11 @@ import {
 import {
   ApiError,
   intakeApi,
+  plateLookupApi,
+  type PlateToVinResponse,
   type VinDecodeApiResponse,
 } from '@/lib/api-client';
+import { PLATE_SOURCE_LABELS, US_STATE_CODES } from '@/lib/obd-client';
 import {
   normalizeVinClient,
   validateVinCheckDigitClient,
@@ -55,6 +59,10 @@ export default function VehicleIntakePage() {
   const [plateInput, setPlateInput] = useState('');
   const [plateState, setPlateState] = useState('CA');
   const [decodingVin, setDecodingVin] = useState(false);
+  const [lookingUpPlate, setLookingUpPlate] = useState(false);
+  const [plateLookupResult, setPlateLookupResult] = useState<PlateToVinResponse | null>(null);
+  const [plateLookupError, setPlateLookupError] = useState<string | null>(null);
+  const [plateMissingConfig, setPlateMissingConfig] = useState(false);
   const [scannerOpen, setScannerOpen] = useState(false);
   const [decodeResponse, setDecodeResponse] = useState<VinDecodeApiResponse | null>(null);
   const [decodeNotice, setDecodeNotice] = useState<string | null>(null);
@@ -154,6 +162,92 @@ export default function VehicleIntakePage() {
     setVinInput(clean);
     if (clean.length === 17 && validateVinCheckDigitClient(clean)) {
       void handleDecodeVin(clean);
+    }
+  }
+
+  async function handleLookupPlate(mode: 'LIVE' | 'SANDBOX') {
+    const cleanPlate = plateInput.trim().toUpperCase();
+    const cleanState = plateState.trim().toUpperCase();
+    if (cleanPlate.length < 2) {
+      setPlateLookupError('Enter at least 2 characters for the license plate.');
+      return;
+    }
+    if (!/^[A-Z]{2}$/.test(cleanState)) {
+      setPlateLookupError('Select a valid 2-letter US state code.');
+      return;
+    }
+
+    setLookingUpPlate(true);
+    setPlateLookupError(null);
+    setPlateMissingConfig(false);
+    setDecodeNotice(null);
+    try {
+      const res = await plateLookupApi.lookupPlate({
+        plate: cleanPlate,
+        state_code: cleanState,
+        mode,
+        force_refresh: false,
+        include_safety_alerts: true,
+      });
+      setPlateLookupResult(res);
+      if (res.vin) {
+        setVinInput(res.vin);
+      }
+      if (res.decode) {
+        setDecodeResponse({
+          vin: res.vin ?? '',
+          vin_check_digit_valid: res.vin_check_digit_valid,
+          decode: {
+            providerId: 'nhtsa_vpic',
+            vin: res.vin ?? '',
+            vinCheckDigitValid: res.vin_check_digit_valid,
+            decoded: res.decode.decoded,
+            year: res.decode.year,
+            make: res.decode.make,
+            model: res.decode.model,
+            trim: res.decode.trim,
+            engine: res.decode.engine,
+            transmission: res.decode.transmission,
+            drivetrain: res.decode.drivetrain,
+            gvwr: null,
+            rawPayload: null,
+            fallbackReason: res.decode.fallbackReason,
+          },
+          safety_alerts: (res.safety_alerts as VehicleSafetyAlertsResult | null) ?? null,
+        });
+        if (res.decode.year) setYear(String(res.decode.year));
+        if (res.decode.make) setMake(res.decode.make);
+        if (res.decode.model) setModel(res.decode.model);
+        if (res.decode.trim) setTrim(res.decode.trim);
+        if (res.decode.engine) setEngine(res.decode.engine);
+        if (res.decode.transmission) setTransmission(res.decode.transmission);
+        if (res.decode.drivetrain) setDrivetrain(res.decode.drivetrain);
+      } else if (res.local_vehicle) {
+        if (res.local_vehicle.year) setYear(String(res.local_vehicle.year));
+        if (res.local_vehicle.make) setMake(res.local_vehicle.make);
+        if (res.local_vehicle.model) setModel(res.local_vehicle.model);
+      }
+      if (res.safety_alerts && typeof res.safety_alerts === 'object') {
+        setSafetyAlerts(res.safety_alerts as VehicleSafetyAlertsResult);
+      }
+      if (res.local_vehicle?.customer_id) {
+        const custId = res.local_vehicle.customer_id;
+        if (customers.some((c) => c.id === custId)) {
+          setCreatingCustomer(false);
+          setSelectedCustomerId(custId);
+        }
+      }
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 428) {
+        setPlateMissingConfig(true);
+        setPlateLookupError(null);
+      } else {
+        setPlateLookupError(
+          err instanceof ApiError ? err.message : 'Plate-to-VIN lookup failed.',
+        );
+      }
+    } finally {
+      setLookingUpPlate(false);
     }
   }
 
@@ -265,10 +359,139 @@ export default function VehicleIntakePage() {
         </Button>
       </div>
 
-      {/* VIN Bar */}
-      <Card density="compact" padding="md">
+      {/* Plate-to-VIN + VIN Bar */}
+      <Card density="compact" padding="md" className="flex flex-col gap-3">
+        {/* Plate-to-VIN Lookup Bar (Z64) */}
+        <div
+          data-testid="z64-plate-lookup-bar"
+          className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3 flex flex-col gap-2.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs font-bold uppercase tracking-wide text-[var(--text-secondary)]">
+              Fast Plate-to-VIN Lookup
+            </div>
+            {plateLookupResult && (
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge
+                  variant={PLATE_SOURCE_LABELS[plateLookupResult.source]?.variant ?? 'accent'}
+                  size="sm"
+                  data-testid="plate-lookup-source-badge"
+                >
+                  {PLATE_SOURCE_LABELS[plateLookupResult.source]?.label ?? plateLookupResult.source}
+                </Badge>
+                {plateLookupResult.local_vehicle && (
+                  <Button
+                    type="button"
+                    size="compact"
+                    variant="secondary"
+                    onClick={() => {
+                      setCreatingCustomer(false);
+                      setSelectedCustomerId(plateLookupResult.local_vehicle!.customer_id);
+                    }}
+                    data-testid="plate-select-local-customer-btn"
+                  >
+                    Select Customer: {plateLookupResult.local_vehicle.customer_name}
+                  </Button>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+            <div className="sm:col-span-3">
+              <Select
+                label="State"
+                value={plateState}
+                onChange={(e) => setPlateState(e.target.value)}
+                data-testid="intake-plate-state"
+              >
+                {US_STATE_CODES.map((st) => (
+                  <option key={st} value={st}>
+                    {st}
+                  </option>
+                ))}
+              </Select>
+            </div>
+            <div className="sm:col-span-4">
+              <Input
+                label="License Plate"
+                mono
+                value={plateInput}
+                onChange={(e) => setPlateInput(e.target.value.toUpperCase())}
+                placeholder="7ABC123"
+                data-testid="z64-plate-input"
+              />
+            </div>
+            <div className="sm:col-span-3">
+              <Button
+                type="button"
+                variant="primary"
+                size="md"
+                fullWidth
+                loading={lookingUpPlate}
+                onClick={() => void handleLookupPlate('LIVE')}
+                leftIcon={<Search className="h-4 w-4" aria-hidden="true" />}
+                data-testid="z64-plate-lookup-btn"
+              >
+                Lookup Plate
+              </Button>
+            </div>
+            <div className="sm:col-span-2">
+              <Button
+                type="button"
+                variant="secondary"
+                size="md"
+                fullWidth
+                loading={lookingUpPlate}
+                onClick={() => void handleLookupPlate('SANDBOX')}
+                data-testid="plate-sandbox-btn"
+              >
+                Sandbox
+              </Button>
+            </div>
+          </div>
+
+          {plateMissingConfig && (
+            <div
+              data-testid="plate-missing-integration-banner"
+              className="rounded-lg border border-[var(--monitor-solid)] bg-[var(--monitor-bg)] text-[var(--monitor-fg)] p-2.5 text-xs flex flex-wrap items-center justify-between gap-2"
+            >
+              <span>
+                No live Plate-to-VIN provider connected yet (HTTP 428). Configure a BYO vendor key in Settings or preview with deterministic Sandbox data.
+              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <Link
+                  href="/counter/settings?tab=byo_integrations"
+                  className="underline font-bold"
+                  data-testid="plate-settings-link"
+                >
+                  Open Settings
+                </Link>
+                <Button
+                  type="button"
+                  size="compact"
+                  variant="secondary"
+                  onClick={() => void handleLookupPlate('SANDBOX')}
+                >
+                  Try Sandbox Preview
+                </Button>
+              </div>
+            </div>
+          )}
+
+          {plateLookupError && (
+            <div
+              role="alert"
+              className="text-xs font-semibold text-[var(--urgent-fg)]"
+            >
+              {plateLookupError}
+            </div>
+          )}
+        </div>
+
+        {/* VIN Input & Decode */}
         <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
-          <div className="md:col-span-4">
+          <div className="md:col-span-6">
             <Input
               label="17-Character VIN"
               mono
@@ -285,7 +508,7 @@ export default function VehicleIntakePage() {
             />
           </div>
 
-          <div className="md:col-span-2">
+          <div className="md:col-span-3">
             <Button
               type="button"
               variant="secondary"
@@ -299,7 +522,7 @@ export default function VehicleIntakePage() {
             </Button>
           </div>
 
-          <div className="md:col-span-2">
+          <div className="md:col-span-3">
             <Button
               type="button"
               variant="secondary"
@@ -313,27 +536,6 @@ export default function VehicleIntakePage() {
             >
               Decode VIN
             </Button>
-          </div>
-
-          <div className="md:col-span-2">
-            <Input
-              label="License Plate"
-              mono
-              value={plateInput}
-              onChange={(e) => setPlateInput(e.target.value.toUpperCase())}
-              placeholder="7ABC123"
-            />
-          </div>
-
-          <div className="md:col-span-2">
-            <Input
-              label="Plate State"
-              mono
-              maxLength={2}
-              value={plateState}
-              onChange={(e) => setPlateState(e.target.value.toUpperCase())}
-              placeholder="CA"
-            />
           </div>
         </div>
 

@@ -6,6 +6,8 @@ import type {
   AddConfirmedFixToRoBody,
   AdjustInventoryBody,
   AdjustPayrollPeriodLineBody,
+  ApplyEcuVinBody,
+  ApplyEcuVinResponse,
   ApplyRoPromoBody,
   AseCertificationCode,
   CommercialComponentLocationEntry,
@@ -20,6 +22,8 @@ import type {
   CommissionTier,
   ConfirmedFixDto,
   CreateConfirmedFixBody,
+  CreateObdScanBody,
+  CreateObdScanResponse,
   CreatePayrollPeriodBody,
   CreateRepairProcedureBody,
   CreateWiringDiagramBody,
@@ -28,9 +32,17 @@ import type {
   DtcTestType,
   EfficiencyBonusMode,
   EfficiencyTier,
+  Elm327RawFramesBody,
+  Elm327SimulatorPreset,
   EmployeePayPlan,
   FlagAttributionMode,
   ImportFsmProcedureBody,
+  ListObdScansResponse,
+  ObdScanDiff,
+  ObdScanMatchedDtc,
+  ObdScanPhase,
+  ObdScanSessionDto,
+  ObdTransportType,
   PayPlanType,
   PayrollCadence,
   PayrollExportFormat,
@@ -43,6 +55,10 @@ import type {
   PayrollPeriodPreset,
   PayrollPeriodReadiness,
   PayrollPeriodStatus,
+  PlateLookupSource,
+  PlateToVinBody,
+  PlateToVinResponse,
+  PlateVendorDriver,
   ProcedureCaution,
   ProcedureStep,
   ProcedureSystemCategory,
@@ -66,6 +82,7 @@ import type {
   UpdateShopPayrollSettingsBody,
   UpsertEmployeePayPlanItem,
   UpsertEmployeePayPlansBody,
+  VinMatchStatus,
   VoidPayrollPeriodBody,
   ApplyStarterPacksRequest,
   ApplyStarterPacksResponse,
@@ -277,15 +294,28 @@ export type {
   AccountingSyncStatus,
   AdjustInventoryBody,
   AdjustPayrollPeriodLineBody,
+  ApplyEcuVinBody,
+  ApplyEcuVinResponse,
   ApplyRoPromoBody,
   CommissionBasis,
   CommissionScope,
   CommissionTier,
+  CreateObdScanBody,
+  CreateObdScanResponse,
   CreatePayrollPeriodBody,
+  DtcStatus,
   EfficiencyBonusMode,
   EfficiencyTier,
+  Elm327RawFramesBody,
+  Elm327SimulatorPreset,
   EmployeePayPlan,
   FlagAttributionMode,
+  ListObdScansResponse,
+  ObdScanDiff,
+  ObdScanMatchedDtc,
+  ObdScanPhase,
+  ObdScanSessionDto,
+  ObdTransportType,
   PayPlanType,
   PayrollCadence,
   PayrollExportFormat,
@@ -298,6 +328,10 @@ export type {
   PayrollPeriodPreset,
   PayrollPeriodReadiness,
   PayrollPeriodStatus,
+  PlateLookupSource,
+  PlateToVinBody,
+  PlateToVinResponse,
+  PlateVendorDriver,
   SelfServiceMyStubsResponse,
   SelfServicePayStubDetail,
   SelfServicePayStubSummary,
@@ -307,6 +341,7 @@ export type {
   UpdateShopPayrollSettingsBody,
   UpsertEmployeePayPlanItem,
   UpsertEmployeePayPlansBody,
+  VinMatchStatus,
   VoidPayrollPeriodBody,
   CollectTerminalPaymentBody,
   CommitCycleCountBody,
@@ -4446,6 +4481,35 @@ export const payrollApi = {
     ),
 };
 
+export const obdApi = {
+  listScans: (inspectionId: string) =>
+    apiFetch<ListObdScansResponse>(
+      `/v1/inspections/${encodeURIComponent(inspectionId)}/obd-scans`,
+    ),
+  createScan: (inspectionId: string, body: CreateObdScanBody) =>
+    apiFetch<CreateObdScanResponse>(
+      `/v1/inspections/${encodeURIComponent(inspectionId)}/obd-scans`,
+      { method: 'POST', body },
+    ),
+  applyEcuVin: (
+    inspectionId: string,
+    scanId: string,
+    body?: ApplyEcuVinBody,
+  ) =>
+    apiFetch<ApplyEcuVinResponse>(
+      `/v1/inspections/${encodeURIComponent(inspectionId)}/obd-scans/${encodeURIComponent(scanId)}/apply-ecu-vin`,
+      { method: 'POST', body: body ?? { force_overwrite: false } },
+    ),
+};
+
+export const plateLookupApi = {
+  lookupPlate: (body: PlateToVinBody) =>
+    apiFetch<PlateToVinResponse>('/v1/vehicles/plate-to-vin', {
+      method: 'POST',
+      body,
+    }),
+};
+
 export const bootstrapStatus = setupApi.bootstrapStatus;
 export const bootstrapShop = setupApi.bootstrapShop;
 export const createShop = setupApi.createShop;
@@ -4504,4 +4568,6 @@ export const apiClient = {
   onboarding: onboardingApi,
   roleOnboarding: roleOnboardingApi,
   payroll: payrollApi,
+  obd: obdApi,
+  plateLookup: plateLookupApi,
 };

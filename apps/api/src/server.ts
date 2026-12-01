@@ -29,6 +29,8 @@ import { registerDviMediaRoutes } from './routes/dvi-media.js';
 import { registerImportRoutes } from './routes/import.js';
 import { registerIntakeRoutes } from './routes/intake.js';
 import { registerIntegrationRoutes } from './routes/integrations.js';
+import { registerObdScanRoutes } from './routes/obd-scans.js';
+import type { PlateDnsLookupFn } from './plate-service.js';
 import { registerInvoicesExportsRoutes } from './routes/invoices-exports.js';
 import { registerJobIntelRoutes, type NhtsaComplaintsFetcher } from './routes/job-intel.js';
 import { registerManualsRoutes } from './routes/manuals.js';
@@ -64,6 +66,8 @@ export interface BuildAppOptions {
   tsbFeedFetcher?: typeof fetch;
   hydrateFetchFn?: typeof fetch;
   qboFetchFn?: typeof fetch;
+  plateFetchFn?: typeof fetch;
+  plateDnsLookupFn?: PlateDnsLookupFn;
   logger?: boolean;
 }
 
@@ -268,7 +272,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<{
   registerReportsRoutes(app, ctx);
   registerCrmRoutes(app, ctx);
   registerScheduleCommsRoutes(app, ctx);
-  registerIntegrationRoutes(app, ctx);
+  registerIntegrationRoutes(app, ctx, { plateDnsLookupFn: options.plateDnsLookupFn });
   registerWebhookRoutes(app, ctx);
   registerCatalogRoutes(app, ctx);
   registerRetentionRoutes(app, ctx);
@@ -291,6 +295,11 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<{
   registerAccountingSyncRoutes(app, ctx);
   registerStripeTerminalRoutes(app, ctx);
   registerRepairInfoRoutes(app, ctx, { hydrateFetchFn: options.hydrateFetchFn });
+  registerObdScanRoutes(app, ctx, {
+    nhtsaProvider: options.nhtsaProvider,
+    plateFetchFn: options.plateFetchFn,
+    plateDnsLookupFn: options.plateDnsLookupFn,
+  });
 
   app.addHook('onClose', async () => {
     await events.close();

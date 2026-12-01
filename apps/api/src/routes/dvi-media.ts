@@ -62,7 +62,7 @@ function inferDtcSystem(code: string): z.infer<typeof DtcSystemSchema> {
   return 'POWERTRAIN';
 }
 
-function describeGenericDtc(code: string): {
+export function describeGenericDtc(code: string): {
   description: string;
   severity: z.infer<typeof DtcSeveritySchema>;
   system: z.infer<typeof DtcSystemSchema>;

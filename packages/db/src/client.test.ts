@@ -45,6 +45,8 @@ import {
   employeePayPlans,
   payrollPeriods,
   payrollPeriodLines,
+  obdScanSessions,
+  plateLookupCache,
   US_VEHICLE_SERVICE_SPECS,
   US_MAINTENANCE_SCHEDULES,
   NHTSA_ODI_TSB_SAMPLES,
@@ -184,7 +186,9 @@ describe('Drizzle schema exports', () => {
     expect(getTableName(employeePayPlans)).toBe('employee_pay_plans');
     expect(getTableName(payrollPeriods)).toBe('payroll_periods');
     expect(getTableName(payrollPeriodLines)).toBe('payroll_period_lines');
-    expect(Object.keys(schema).length).toBeGreaterThanOrEqual(58);
+    expect(getTableName(obdScanSessions)).toBe('obd_scan_sessions');
+    expect(getTableName(plateLookupCache)).toBe('plate_lookup_cache');
+    expect(Object.keys(schema).length).toBeGreaterThanOrEqual(60);
   });
 
   it('exposes V1.14 built-in 5 safe SVGs, 12 generic SOPs, and 12 DTC trees (DEBRAND_CLEAN)', () => {

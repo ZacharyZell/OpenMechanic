@@ -7,6 +7,7 @@ import {
 } from '@openmechanic/contracts';
 import { appendAuditLog, ApiError, requireAuth, requireRoles } from '../auth.js';
 import { runTenantTx, type AppContext } from '../db.js';
+import { resolveValidatedPlateEndpoint, type PlateDnsLookupFn } from '../plate-service.js';
 
 export const INTEGRATION_PROVIDERS = [
   'twilio',
@@ -20,6 +21,7 @@ export const INTEGRATION_PROVIDERS = [
   'autodata',
   'haynespro',
   'quickbooks',
+  'plate_to_vin',
 ] as const;
 
 export type IntegrationProvider = (typeof INTEGRATION_PROVIDERS)[number];
@@ -59,6 +61,9 @@ const PutIntegrationBodySchema = z.object({
   access_token: z.string().trim().optional(),
   environment: z.string().trim().optional(),
   terminal_location_id: z.string().trim().optional(),
+  vendor_driver: z.string().trim().optional(),
+  base_url: z.string().trim().optional(),
+  api_secret: z.string().trim().optional(),
 });
 
 export function maskSecretValue(value: string | undefined | null): string {
@@ -108,6 +113,9 @@ function extractNormalizedCredentials(
     'access_token',
     'environment',
     'terminal_location_id',
+    'vendor_driver',
+    'base_url',
+    'api_secret',
   ] as const;
   for (const k of flatKeys) {
     const val = body[k];
@@ -155,6 +163,12 @@ function buildMaskedPreview(
     const parts = [key ? maskSecretValue(key) : null, partner ? maskSecretValue(partner) : null].filter(Boolean);
     return parts.join(' • ') || 'Configured';
   }
+  if (provider === 'plate_to_vin') {
+    const driver = creds['vendor_driver'] || 'carfax';
+    const key = creds['api_key'] || creds['api_token'] || creds['partner_key'];
+    const parts = [driver, key ? maskSecretValue(key) : 'Configured'];
+    return parts.join(' • ');
+  }
   return maskSecretValue(
     creds['api_key'] || creds['api_token'] || creds['account_number'] || creds['username'],
   );
@@ -187,7 +201,15 @@ export async function loadDecryptedIntegrationCredentials(
   return JSON.parse(plaintext) as Record<string, string>;
 }
 
-export function registerIntegrationRoutes(app: FastifyInstance, ctx: AppContext): void {
+export interface IntegrationRouteOptions {
+  plateDnsLookupFn?: PlateDnsLookupFn;
+}
+
+export function registerIntegrationRoutes(
+  app: FastifyInstance,
+  ctx: AppContext,
+  options: IntegrationRouteOptions = {},
+): void {
   app.get('/v1/shop/integrations', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
 
@@ -219,6 +241,14 @@ export function registerIntegrationRoutes(app: FastifyInstance, ctx: AppContext)
     const incomingCreds = extractNormalizedCredentials(body);
     if (Object.keys(incomingCreds).length === 0) {
       throw new ApiError(400, 'CREDENTIALS_REQUIRED', 'At least one credential field is required');
+    }
+
+    if (provider === 'plate_to_vin') {
+      await resolveValidatedPlateEndpoint(
+        incomingCreds['vendor_driver'],
+        incomingCreds['base_url'],
+        { dnsLookupFn: options.plateDnsLookupFn },
+      );
     }
 
     const saved = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {

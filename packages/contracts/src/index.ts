@@ -18,3 +18,5 @@ export * from './v115.js';
 export * from './v116.js';
 export * from './v117.js';
 export * from './v118.js';
+export * from './elm327.js';
+export * from './v119.js';

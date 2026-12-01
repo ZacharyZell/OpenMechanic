@@ -6,11 +6,13 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.net.http.SslError
+import android.os.Build
 import android.os.Bundle
 import android.os.Message
 import android.provider.MediaStore
@@ -114,6 +116,11 @@ class MainActivity : AppCompatActivity() {
     private var pendingFileChooserParams: WebChromeClient.FileChooserParams? = null
     private var pendingCameraUri: Uri? = null
 
+    @Volatile
+    private var lastCommittedWebUrl: String? = null
+    private var bluetoothPermissionRequestInFlight: Boolean = false
+    private lateinit var androidObdBridge: AndroidObdBridge
+
     private val backCallback = object : OnBackPressedCallback(true) {
         override fun handleOnBackPressed() {
             if (wizardVisible) {
@@ -175,6 +182,25 @@ class MainActivity : AppCompatActivity() {
         val params = pendingFileChooserParams
         pendingFileChooserParams = null
         launchChooserIntent(params, includeCamera = granted)
+    }
+
+    private val bluetoothPermissionsLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { results ->
+        bluetoothPermissionRequestInFlight = false
+        val connectGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            results[Manifest.permission.BLUETOOTH_CONNECT] == true || hasBluetoothConnectPermission()
+        } else {
+            true
+        }
+        val scanGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            results[Manifest.permission.BLUETOOTH_SCAN] == true || hasBluetoothScanPermission()
+        } else {
+            true
+        }
+        if (::androidObdBridge.isInitialized) {
+            androidObdBridge.onBluetoothPermissionResult(connectGranted, scanGranted)
+        }
     }
 
     private val fileChooserLauncher = registerForActivityResult(
@@ -281,7 +307,12 @@ class MainActivity : AppCompatActivity() {
         pendingWebPermissionRequest?.deny()
         pendingWebPermissionRequest = null
         probeExecutor.shutdownNow()
+        if (::androidObdBridge.isInitialized) {
+            androidObdBridge.shutdown()
+        }
         if (::webView.isInitialized) {
+            webView.removeJavascriptInterface("AndroidObdBridge")
+            webView.removeJavascriptInterface("OpenMechanicObdBridge")
             webView.stopLoading()
             webView.destroy()
         }
@@ -1238,13 +1269,35 @@ class MainActivity : AppCompatActivity() {
             loadWithOverviewMode = true
         }
 
+        androidObdBridge = AndroidObdBridge(
+            context = this,
+            webView = webView,
+            activeServerUrlProvider = { activeServerUrl },
+            activeDeviceModeProvider = { activeDeviceMode },
+            lastCommittedUrlProvider = { lastCommittedWebUrl },
+            onRequestBluetoothPermissions = { requestBluetoothPermissionsIfNeeded() },
+        )
+        webView.addJavascriptInterface(androidObdBridge, "AndroidObdBridge")
+        webView.addJavascriptInterface(androidObdBridge, "OpenMechanicObdBridge")
+
         webView.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 return handleNavigationUrl(request.url?.toString())
             }
 
+            override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+                super.onPageStarted(view, url, favicon)
+                lastCommittedWebUrl = url
+            }
+
+            override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
+                super.doUpdateVisitedHistory(view, url, isReload)
+                lastCommittedWebUrl = url
+            }
+
             override fun onPageFinished(view: WebView, url: String?) {
                 super.onPageFinished(view, url)
+                lastCommittedWebUrl = url
                 if (url != null && url != "about:blank") {
                     hideErrorOverlay()
                 }
@@ -1373,6 +1426,39 @@ class MainActivity : AppCompatActivity() {
     private fun hasCameraPermission(): Boolean {
         return ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
             PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun hasBluetoothConnectPermission(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) ==
+                PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+    }
+
+    private fun hasBluetoothScanPermission(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_SCAN) ==
+                PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+    }
+
+    private fun requestBluetoothPermissionsIfNeeded() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        if (bluetoothPermissionRequestInFlight) return
+        val needed = mutableListOf<String>()
+        if (!hasBluetoothConnectPermission()) {
+            needed.add(Manifest.permission.BLUETOOTH_CONNECT)
+        }
+        if (!hasBluetoothScanPermission()) {
+            needed.add(Manifest.permission.BLUETOOTH_SCAN)
+        }
+        if (needed.isEmpty()) return
+        bluetoothPermissionRequestInFlight = true
+        bluetoothPermissionsLauncher.launch(needed.toTypedArray())
     }
 
     private fun launchChooserIntent(

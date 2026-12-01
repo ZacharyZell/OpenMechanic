@@ -793,4 +793,148 @@ describe('Stage 2A EXPLAIN ANALYZE Composite Index & Latency Proofs (< 15 ms)', 
     }
     expect(failures).toEqual([]);
   });
+
+  it('executes V1.19 obd_scan_sessions, plate_lookup_cache, and normalized vehicles plate lookup in < 15 ms with 0 Seq Scan', async () => {
+    const { shopAId, advisorAId, techAId, vehicleAId, shopARoIds } = pg.seed;
+    const roId = shopARoIds[9]!;
+
+    const seeded = await withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+      const inspId = (
+        await client.query<{ id: string }>(
+          `INSERT INTO inspections (shop_id, ro_id, vehicle_id, template_name, tech_user_id)
+           VALUES ($1, $2, $3, 'V1.19 EXPLAIN Inspection', $4)
+           RETURNING id`,
+          [shopAId, roId, vehicleAId, techAId],
+        )
+      ).rows[0]!.id;
+
+      for (let i = 0; i < 12; i += 1) {
+        await client.query(
+          `INSERT INTO obd_scan_sessions (
+             shop_id, ro_id, inspection_id, vehicle_id, scanned_by_user_id,
+             scan_phase, transport_type, battery_voltage_mv, mil_on, confirmed_dtc_count
+           ) VALUES (
+             $1, $2, $3, $4, $5,
+             'DIAGNOSTIC', 'SIMULATOR', 12600, true, 1
+           )`,
+          [shopAId, roId, inspId, vehicleAId, techAId],
+        );
+      }
+
+      await client.query(
+        `UPDATE vehicles
+         SET license_plate = '7ABC-123', plate_state = 'CA'
+         WHERE id = $1`,
+        [vehicleAId],
+      );
+
+      for (let i = 0; i < 15; i += 1) {
+        await client.query(
+          `INSERT INTO plate_lookup_cache (
+             shop_id, state_code, plate_normalized, provider, vin, vin_check_digit_valid
+           ) VALUES (
+             $1, 'CA', $2, 'sandbox_plate', '1HGCV1F37JA000001', true
+           )
+           ON CONFLICT (shop_id, state_code, plate_normalized) DO NOTHING`,
+          [shopAId, i === 0 ? '7ABC123' : `PLT${String(i).padStart(4, '0')}`],
+        );
+      }
+
+      return { inspId };
+    });
+
+    await pg.adminPool.query('ANALYZE obd_scan_sessions, plate_lookup_cache, vehicles');
+
+    const plans = await withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+      await client.query('SET LOCAL enable_seqscan = off');
+
+      const obdByInsp = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, scan_phase, transport_type, battery_voltage_mv, created_at
+           FROM obd_scan_sessions
+           WHERE shop_id = $1 AND inspection_id = $2
+           ORDER BY created_at DESC
+           LIMIT 25`,
+          [shopAId, seeded.inspId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      const plateCacheLookup = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, vin, year, make, model, expires_at
+           FROM plate_lookup_cache
+           WHERE shop_id = $1
+             AND state_code = 'CA'
+             AND plate_normalized = '7ABC123'
+             AND expires_at > now()
+           ORDER BY expires_at DESC
+           LIMIT 1`,
+          [shopAId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      const vehiclePlateNorm = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, customer_id, vin
+           FROM vehicles
+           WHERE shop_id = $1
+             AND license_plate IS NOT NULL
+             AND plate_state IS NOT NULL
+             AND upper(plate_state) = 'CA'
+             AND upper(regexp_replace(license_plate, '[^A-Za-z0-9]', '', 'g')) = '7ABC123'
+           LIMIT 1`,
+          [shopAId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      return { obdByInsp, plateCacheLookup, vehiclePlateNorm };
+    });
+
+    const failures: string[] = [];
+    for (const [label, qPlan, expectedIdxs, rel] of [
+      [
+        'obd_scan_sessions shop+insp+created',
+        plans.obdByInsp,
+        ['idx_obd_scan_sessions_shop_insp_created'],
+        'obd_scan_sessions',
+      ],
+      [
+        'plate_lookup_cache shop+plate+exp',
+        plans.plateCacheLookup,
+        [
+          'idx_plate_lookup_cache_shop_plate_exp',
+          'plate_lookup_cache_shop_id_state_code_plate_normalized_key',
+        ],
+        'plate_lookup_cache',
+      ],
+      [
+        'vehicles normalized plate lookup',
+        plans.vehiclePlateNorm,
+        ['idx_vehicles_shop_plate_norm'],
+        'vehicles',
+      ],
+    ] as const) {
+      const nodes = collectPlanNodes(qPlan.Plan);
+      const seqScans = nodes.filter((n) => n['Node Type'] === 'Seq Scan' && n['Relation Name'] === rel);
+      const idxScans = nodes.filter(
+        (n) =>
+          (n['Node Type'] === 'Index Scan' ||
+            n['Node Type'] === 'Index Only Scan' ||
+            n['Node Type'] === 'Bitmap Index Scan') &&
+          typeof n['Index Name'] === 'string' &&
+          (expectedIdxs as readonly string[]).includes(n['Index Name']),
+      );
+      if (seqScans.length > 0 || idxScans.length === 0) {
+        failures.push(`${label} (expected ${expectedIdxs.join(' or ')}): ${JSON.stringify(qPlan.Plan)}`);
+      }
+      expect(qPlan['Execution Time']).toBeLessThan(15);
+      console.info(
+        `[EXPLAIN ANALYZE] ${label}: ${qPlan['Execution Time'].toFixed(3)} ms via ${idxScans[0]?.['Index Name'] ?? seqScans[0]?.['Node Type']}`,
+      );
+    }
+    expect(failures).toEqual([]);
+  });
 });

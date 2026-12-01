@@ -40,6 +40,7 @@ import {
   resolveApiAssetUrl,
 } from '@/lib/api-client';
 import { buildCrossPlatformSmsUri, detectPlatform } from '@/lib/platform';
+import { DTC_STATUS_BADGE_MAP } from '@/lib/obd-client';
 import { SignaturePad } from './SignaturePad';
 
 export interface CustomerPortalClientProps {
@@ -678,7 +679,12 @@ export function CustomerPortalClient({
                 </Badge>
               </div>
               <div className="flex flex-col gap-2">
-                {data.dtcs.map((dtc) => (
+                {data.dtcs.map((dtc) => {
+                  const statusMeta = DTC_STATUS_BADGE_MAP[dtc.status] ?? {
+                    label: dtc.status,
+                    variant: 'neutral' as const,
+                  };
+                  return (
                   <div
                     key={dtc.id}
                     className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5 flex flex-col gap-1"
@@ -701,8 +707,8 @@ export function CustomerPortalClient({
                       <Badge variant="outline" size="sm">
                         {dtc.system}
                       </Badge>
-                      <Badge variant="neutral" size="sm">
-                        {dtc.status}
+                      <Badge variant={statusMeta.variant} size="sm">
+                        {statusMeta.label}
                       </Badge>
                     </div>
                     <div className="text-sm font-bold text-[var(--text-primary)]">
@@ -714,7 +720,8 @@ export function CustomerPortalClient({
                       </div>
                     )}
                   </div>
-                ))}
+                  );
+                })}
               </div>
             </Card>
           )}

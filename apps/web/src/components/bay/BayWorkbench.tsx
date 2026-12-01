@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   ClipboardCheck,
   Clock,
+  Cpu,
   ExternalLink,
   OctagonAlert,
   Pause,
@@ -730,6 +731,15 @@ export function BayWorkbench() {
                   >
                     <ClipboardCheck className="h-5 w-5 shrink-0" aria-hidden="true" />
                     <span>Open DVI</span>
+                  </Link>
+
+                  <Link
+                    href={`/bay/dvi/${item.ro_id}?openObd=1`}
+                    data-testid={`bay-quick-obd-${item.ro_id}`}
+                    className="min-h-[56px] px-4 py-3 rounded-xl font-semibold text-base inline-flex items-center justify-center gap-2 bg-[var(--bg-canvas)] text-[var(--text-primary)] border-2 border-[var(--border-strong)] hover:bg-[var(--bg-surface-alt)] whitespace-nowrap"
+                  >
+                    <Cpu className="h-5 w-5 shrink-0 text-[var(--accent-primary)]" aria-hidden="true" />
+                    <span>OBD Scan</span>
                   </Link>
 
                   <Button

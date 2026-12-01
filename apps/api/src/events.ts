@@ -9,6 +9,7 @@ export type DomainEventType =
   | 'dvi.updated'
   | 'dvi.submitted'
   | 'dvi.media_synced'
+  | 'dvi.obd_scanned'
   | 'po.submitted'
   | 'po.parts_received'
   | 'po.delivery_updated'

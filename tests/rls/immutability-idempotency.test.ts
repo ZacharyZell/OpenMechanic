@@ -690,4 +690,102 @@ describe('Stage 2A Immutability Triggers, Partial Uniqueness & DB Idempotency', 
       expect(replacement.rows[0]!.id).not.toBe(setup.periodId);
     });
   });
+
+  it('enforces V1.19 REVOKE UPDATE, DELETE (42501) on obd_scan_sessions, PERMANENT DTC status constraint, and plate_lookup_cache uniqueness (shop_id, state_code, plate_normalized)', async () => {
+    const { shopAId, shopBId, advisorAId, advisorBId, techAId, vehicleAId, shopARoIds } = pg.seed;
+    const roId = shopARoIds[8]!;
+
+    // 1. Insert append-only obd_scan_sessions row and a PERMANENT inspection_dtcs row
+    const seeded = await withTenantTx(pg.appPool, shopAId, techAId, async (client) => {
+      const inspId = (
+        await client.query<{ id: string }>(
+          `INSERT INTO inspections (shop_id, ro_id, vehicle_id, template_name, tech_user_id)
+           VALUES ($1, $2, $3, 'V1.19 Immutability Inspection', $4)
+           RETURNING id`,
+          [shopAId, roId, vehicleAId, techAId],
+        )
+      ).rows[0]!.id;
+
+      const scanId = (
+        await client.query<{ id: string }>(
+          `INSERT INTO obd_scan_sessions (
+             shop_id, ro_id, inspection_id, vehicle_id, scanned_by_user_id,
+             scan_phase, transport_type, ecu_vin, vin_match_status,
+             battery_voltage_mv, mil_on, confirmed_dtc_count, dtcs_jsonb
+           ) VALUES (
+             $1, $2, $3, $4, $5,
+             'PRE_SCAN', 'MANUAL_PASTE', '1HGCV1F37JA000001', 'MATCH',
+             12600, true, 1, '[{"code":"P0420","status":"PERMANENT"}]'::jsonb
+           ) RETURNING id`,
+          [shopAId, roId, inspId, vehicleAId, techAId],
+        )
+      ).rows[0]!.id;
+
+      const dtcId = (
+        await client.query<{ id: string }>(
+          `INSERT INTO inspection_dtcs (
+             shop_id, ro_id, inspection_id, vehicle_id, code, system, severity, status, description, last_scan_session_id, freeze_frame_jsonb
+           ) VALUES (
+             $1, $2, $3, $4, 'P0420', 'POWERTRAIN', 'WARNING', 'PERMANENT', 'Catalyst System Efficiency Below Threshold', $5, '{"engine_rpm":2450}'::jsonb
+           ) RETURNING id`,
+          [shopAId, roId, inspId, vehicleAId, scanId],
+        )
+      ).rows[0]!.id;
+
+      return { inspId, scanId, dtcId };
+    });
+
+    expect(seeded.dtcId).toBeTruthy();
+
+    // 2. REVOKE UPDATE, DELETE on obd_scan_sessions blocks om_app mutations with 42501
+    await expect(
+      withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+        await client.query(
+          `UPDATE obd_scan_sessions SET mil_on = false WHERE id = $1`,
+          [seeded.scanId],
+        );
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    await expect(
+      withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+        await client.query(`DELETE FROM obd_scan_sessions WHERE id = $1`, [seeded.scanId]);
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    // 3. plate_lookup_cache enforces UNIQUE (shop_id, state_code, plate_normalized) per tenant
+    await withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+      await client.query(
+        `INSERT INTO plate_lookup_cache (
+           shop_id, state_code, plate_normalized, provider, vin, vin_check_digit_valid
+         ) VALUES ($1, 'CA', '8XYZ999', 'sandbox_plate', '1FTFW1E80MFA00001', true)`,
+        [shopAId],
+      );
+    });
+
+    // Duplicate (shop_id, state_code, plate_normalized) in Shop A fails with 23505
+    await expect(
+      withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+        await client.query(
+          `INSERT INTO plate_lookup_cache (
+             shop_id, state_code, plate_normalized, provider, vin, vin_check_digit_valid
+           ) VALUES ($1, 'CA', '8XYZ999', 'carfax', '1FTFW1E80MFA00001', true)`,
+          [shopAId],
+        );
+      }),
+    ).rejects.toMatchObject({ code: '23505' });
+
+    // Same (state_code, plate_normalized) in Shop B succeeds cleanly (strictly tenant-scoped uniqueness)
+    const shopBCacheId = await withTenantTx(pg.appPool, shopBId, advisorBId, async (client) => {
+      const res = await client.query<{ id: string }>(
+        `INSERT INTO plate_lookup_cache (
+           shop_id, state_code, plate_normalized, provider, vin, vin_check_digit_valid
+         ) VALUES ($1, 'CA', '8XYZ999', 'sandbox_plate', '1FTFW1E80MFA00001', true)
+         RETURNING id`,
+        [shopBId],
+      );
+      return res.rows[0]!.id;
+    });
+    expect(shopBCacheId).toBeTruthy();
+  });
 });

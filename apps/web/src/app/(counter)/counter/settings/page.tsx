@@ -92,6 +92,7 @@ interface ProviderFieldSpec {
   label: string;
   secret?: boolean;
   placeholder: string;
+  options?: readonly { value: string; label: string }[];
 }
 
 const BYO_PROVIDER_SPECS: Array<{
@@ -185,6 +186,39 @@ const BYO_PROVIDER_SPECS: Array<{
     fields: [
       { key: 'api_key', label: 'Shop Key / Token', secret: true, placeholder: 'Enter CARFAX token' },
       { key: 'location_id', label: 'Location ID', placeholder: 'CARFAX location ID' },
+    ],
+  },
+  {
+    provider: 'plate_to_vin',
+    title: 'Plate-to-VIN Commercial Lookup',
+    category: 'Vehicle History',
+    description:
+      'US License Plate-to-VIN decode via CARFAX QuickVIN, VinAudit, VehicleDatabases, AutoCheck, or SSRF-hardened custom HTTPS.',
+    fields: [
+      {
+        key: 'vendor_driver',
+        label: 'Provider Driver',
+        placeholder: 'carfax',
+        options: [
+          { value: 'carfax', label: 'CARFAX QuickVIN' },
+          { value: 'vinaudit', label: 'VinAudit Plate API' },
+          { value: 'vehicledatabases', label: 'VehicleDatabases Plate API' },
+          { value: 'autocheck', label: 'AutoCheck Plate Lookup' },
+          { value: 'custom_https', label: 'Custom HTTPS Endpoint (Pinned Host)' },
+        ],
+      },
+      { key: 'api_key', label: 'API Key', secret: true, placeholder: 'Enter Plate-to-VIN API Key' },
+      {
+        key: 'api_secret',
+        label: 'API Secret (optional)',
+        secret: true,
+        placeholder: 'Optional vendor secret',
+      },
+      {
+        key: 'base_url',
+        label: 'Base URL (HTTPS optional / required for custom_https)',
+        placeholder: 'https://api.vinaudit.com/v2/plate',
+      },
     ],
   },
   {
@@ -1964,31 +1998,56 @@ export default function ShopSettingsPage() {
                       placeholder={`Primary ${spec.title}`}
                     />
 
-                    {spec.fields.map((field) => (
-                      <Input
-                        key={field.key}
-                        label={field.label}
-                        type={field.secret ? 'password' : 'text'}
-                        autoComplete="off"
-                        mono
-                        value={formValues[field.key] ?? ''}
-                        onChange={(e) =>
-                          setIntegrationForms((prev) => ({
-                            ...prev,
-                            [spec.provider]: {
-                              ...(prev[spec.provider] ?? {}),
-                              [field.key]: e.target.value,
-                            },
-                          }))
-                        }
-                        placeholder={
-                          isConfigured && field.secret
-                            ? 'Enter new value to rotate secret'
-                            : field.placeholder
-                        }
-                        data-testid={`integration-input-${spec.provider}-${field.key}`}
-                      />
-                    ))}
+                    {spec.fields.map((field) =>
+                      field.options ? (
+                        <Select
+                          key={field.key}
+                          label={field.label}
+                          value={formValues[field.key] ?? ''}
+                          onChange={(e) =>
+                            setIntegrationForms((prev) => ({
+                              ...prev,
+                              [spec.provider]: {
+                                ...(prev[spec.provider] ?? {}),
+                                [field.key]: e.target.value,
+                              },
+                            }))
+                          }
+                          data-testid={`integration-input-${spec.provider}-${field.key}`}
+                        >
+                          <option value="">Select provider driver...</option>
+                          {field.options.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </Select>
+                      ) : (
+                        <Input
+                          key={field.key}
+                          label={field.label}
+                          type={field.secret ? 'password' : 'text'}
+                          autoComplete="off"
+                          mono
+                          value={formValues[field.key] ?? ''}
+                          onChange={(e) =>
+                            setIntegrationForms((prev) => ({
+                              ...prev,
+                              [spec.provider]: {
+                                ...(prev[spec.provider] ?? {}),
+                                [field.key]: e.target.value,
+                              },
+                            }))
+                          }
+                          placeholder={
+                            isConfigured && field.secret
+                              ? 'Enter new value to rotate secret'
+                              : field.placeholder
+                          }
+                          data-testid={`integration-input-${spec.provider}-${field.key}`}
+                        />
+                      ),
+                    )}
 
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--border-subtle)]">
                       {summary ? (

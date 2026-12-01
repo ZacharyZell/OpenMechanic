@@ -78,6 +78,9 @@ import {
   SelfServicePayStubSummarySchema,
   SelfServicePayStubDetailSchema,
   SelfServiceMyStubsResponseSchema,
+  DtcStatusSchema,
+  CreateObdScanBodySchema,
+  PlateToVinBodySchema,
   buildApprovalCopyPayload,
   buildSmsShareUri,
   buildVirtualDiagnosisDisclaimer,
@@ -1199,6 +1202,7 @@ describe('@openmechanic/contracts', () => {
         'autodata',
         'haynespro',
         'quickbooks',
+        'plate_to_vin',
       ]);
     });
 
@@ -1902,6 +1906,79 @@ describe('@openmechanic/contracts', () => {
           payrollDisclaimer: PAYROLL_STATUTORY_DISCLAIMER,
         }).stubs,
       ).toHaveLength(1);
+    });
+  });
+
+  describe('V1.19 Live OBD-II Contracts, PERMANENT DTC & Plate-to-VIN Schemas', () => {
+    it('supports PERMANENT status in DtcStatusSchema and PortalApprovalDTOSchema', () => {
+      expect(DtcStatusSchema.parse('PERMANENT')).toBe('PERMANENT');
+      const dto = toPortalApprovalDTO({
+        shop: {
+          name: 'Genuine Motors',
+          phone: '415-555-0100',
+          address: '100 Main St',
+          compliance_profile: 'CA_BAR',
+          state_reg_label: 'BAR ARD #',
+        },
+        customer: { first_name: 'Maya', last_name: 'Lin' },
+        vehicle: { year: 2021, make: 'Honda', model: 'Accord' },
+        ro: { id: RO_ID, ro_number: 1001, is_teardown: false, old_parts_return_pref: 'NOT_REQUESTED' },
+        revision: {
+          id: REV_ID,
+          revision_number: 1,
+          revision_type: 'INITIAL_ESTIMATE',
+          status: 'SENT',
+          parts_subtotal_cents: 0,
+          labor_subtotal_cents: 0,
+          sublet_subtotal_cents: 0,
+          fees_subtotal_cents: 0,
+          cores_subtotal_cents: 0,
+          discount_cents: 0,
+          tax_cents: 0,
+          grand_total_cents: 0,
+          created_at: '2026-12-01T10:00:00.000Z',
+        },
+        dvi_items: [],
+        jobs: [],
+        dtcs: [
+          {
+            id: DVI_ITEM_ID,
+            code: 'P0420',
+            system: 'POWERTRAIN',
+            severity: 'CRITICAL',
+            status: 'PERMANENT',
+            description: 'Catalyst System Efficiency Below Threshold',
+          },
+        ],
+        expires_at: '2026-12-10T10:00:00.000Z',
+      });
+      expect(dto.dtcs?.[0]?.status).toBe('PERMANENT');
+      expect(PortalApprovalDTOSchema.parse(dto).dtcs?.[0]?.status).toBe('PERMANENT');
+    });
+
+    it('enforces bounded ELM327 frames, Mode 04 clear rejection, and strict PlateToVinBodySchema', () => {
+      expect(() =>
+        CreateObdScanBodySchema.parse({
+          scan_phase: 'PRE_SCAN',
+          transport_type: 'MANUAL_PASTE',
+          commands_executed: ['ATRV', '04'],
+        }),
+      ).toThrow();
+
+      expect(() =>
+        CreateObdScanBodySchema.parse({
+          scan_phase: 'PRE_SCAN',
+          transport_type: 'MANUAL_PASTE',
+          raw_frames: { mode03: 'x'.repeat(4097) },
+        }),
+      ).toThrow();
+
+      const plateBody = PlateToVinBodySchema.parse({
+        plate: '7abc123',
+        state_code: 'ca',
+      });
+      expect(plateBody.state_code).toBe('CA');
+      expect(plateBody.mode).toBe('LIVE');
     });
   });
 });

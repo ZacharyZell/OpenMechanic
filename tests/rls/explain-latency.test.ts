@@ -6,6 +6,7 @@ import {
   seedV121WarrantyCoreDemo,
   seedV122KioskLoanerDemo,
   seedV123MultiShopDemo,
+  seedV124GoLiveDemo,
   withTenantTx,
 } from '@openmechanic/db';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -2223,6 +2224,191 @@ describe('Stage 2A EXPLAIN ANALYZE Composite Index & Latency Proofs (< 15 ms)', 
         appPlans.linesByDest,
         'idx_inter_shop_transfer_lines_dest',
         'inter_shop_transfer_lines',
+      ],
+    ] as const) {
+      const nodes = collectPlanNodes(qPlan.Plan);
+      const seqScans = nodes.filter((n) => n['Node Type'] === 'Seq Scan' && n['Relation Name'] === rel);
+      const idxScans = nodes.filter(
+        (n) =>
+          (n['Node Type'] === 'Index Scan' ||
+            n['Node Type'] === 'Index Only Scan' ||
+            n['Node Type'] === 'Bitmap Index Scan') &&
+          n['Index Name'] === expectedIdx,
+      );
+      if (seqScans.length > 0 || idxScans.length === 0) {
+        failures.push(`${label} (expected ${expectedIdx}): ${JSON.stringify(qPlan.Plan)}`);
+      }
+      expect(qPlan['Execution Time']).toBeLessThan(15);
+      console.info(
+        `[EXPLAIN ANALYZE] ${label}: ${qPlan['Execution Time'].toFixed(3)} ms via ${idxScans[0]?.['Index Name'] ?? seqScans[0]?.['Node Type']}`,
+      );
+    }
+    expect(failures).toEqual([]);
+  });
+
+  it('executes V1.24 0024_golive_backup_and_diagnostics.sql all 5 composite & partial index queries in < 15 ms with 0 Seq Scan', async () => {
+    const { shopAId, shopBId, advisorAId, advisorBId } = pg.seed;
+    const v124 = await seedV124GoLiveDemo(pg.adminPool, pg.seed);
+    expect(v124.backupDrillId).toBeTruthy();
+    expect(v124.readinessSnapshotId).toBeTruthy();
+
+    const validSha = 'b'.repeat(64);
+    const targetSnapshotId = (
+      await pg.adminPool.query<{ id: string }>(
+        `INSERT INTO public.shop_backup_snapshots (
+           shop_id, created_by_user_id, label, schema_version, record_counts_jsonb,
+           sha256_checksum, byte_size, storage_path
+         ) VALUES ($1, $2, 'V1.24 Explain Target', '0024', '{}'::jsonb, $3, 1024, 'backups/explain-target.json')
+         RETURNING id`,
+        [shopAId, advisorAId, validSha],
+      )
+    ).rows[0]!.id;
+
+    // Seed varied Shop A & Shop B history so PostgreSQL selects each specific 0024 index cleanly
+    for (let i = 0; i < 60; i += 1) {
+      const drillStatus = i < 3 ? 'FAILED' : 'PASSED';
+      const checkStatus = i < 3 ? 'BLOCKED' : i < 20 ? 'READY' : 'WARNINGS';
+      await pg.adminPool.query(
+        `INSERT INTO public.backup_verification_drills (
+           shop_id, backup_job_id, encryption_algo, sha256_checksum,
+           restore_duration_ms, status, error_summary, run_by_user_id, verified_at
+         ) VALUES ($1, $2, 'AES-256-GCM', $3, 12, $4, $5, $6, now() - ($7::int * interval '1 hour'))`,
+        [
+          shopAId,
+          i === 5 ? targetSnapshotId : null,
+          validSha,
+          drillStatus,
+          drillStatus === 'FAILED' ? 'Simulated explain failure' : null,
+          advisorAId,
+          i + 1,
+        ],
+      );
+      await pg.adminPool.query(
+        `INSERT INTO public.golive_readiness_checks (
+           shop_id, overall_status, score_pct, checks_jsonb, run_by_user_id, created_at
+         ) VALUES ($1, $2, $3, '[]'::jsonb, $4, now() - ($5::int * interval '1 hour'))`,
+        [shopAId, checkStatus, checkStatus === 'READY' ? 100 : 75, advisorAId, i + 1],
+      );
+    }
+
+    for (let i = 0; i < 40; i += 1) {
+      await pg.adminPool.query(
+        `INSERT INTO public.backup_verification_drills (
+           shop_id, encryption_algo, sha256_checksum, restore_duration_ms, status, run_by_user_id, verified_at
+         ) VALUES ($1, 'AES-256-GCM', $2, 10, 'PASSED', $3, now() - ($4::int * interval '1 hour'))`,
+        [shopBId, validSha, advisorBId, i + 1],
+      );
+      await pg.adminPool.query(
+        `INSERT INTO public.golive_readiness_checks (
+           shop_id, overall_status, score_pct, checks_jsonb, run_by_user_id, created_at
+         ) VALUES ($1, 'WARNINGS', 80, '[]'::jsonb, $2, now() - ($3::int * interval '1 hour'))`,
+        [shopBId, advisorBId, i + 1],
+      );
+    }
+
+    await pg.adminPool.query('ANALYZE backup_verification_drills, golive_readiness_checks');
+
+    const plans = await withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+      await client.query('SET LOCAL enable_seqscan = off');
+
+      const drillsShopVerified = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, status, verified_at
+           FROM backup_verification_drills
+           WHERE shop_id = $1
+           ORDER BY verified_at DESC
+           LIMIT 10`,
+          [shopAId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      const drillsShopStatus = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, status, verified_at
+           FROM backup_verification_drills
+           WHERE shop_id = $1 AND status = 'FAILED'
+           ORDER BY verified_at DESC
+           LIMIT 10`,
+          [shopAId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      const drillsByJob = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, backup_job_id, status
+           FROM backup_verification_drills
+           WHERE shop_id = $1 AND backup_job_id = $2 AND backup_job_id IS NOT NULL`,
+          [shopAId, targetSnapshotId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      const checksShopCreated = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, overall_status, score_pct, created_at
+           FROM golive_readiness_checks
+           WHERE shop_id = $1
+           ORDER BY created_at DESC
+           LIMIT 10`,
+          [shopAId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      const checksShopStatus = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, overall_status, score_pct, created_at
+           FROM golive_readiness_checks
+           WHERE shop_id = $1 AND overall_status = 'BLOCKED'
+           ORDER BY created_at DESC
+           LIMIT 10`,
+          [shopAId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      return {
+        drillsShopVerified,
+        drillsShopStatus,
+        drillsByJob,
+        checksShopCreated,
+        checksShopStatus,
+      };
+    });
+
+    const failures: string[] = [];
+    for (const [label, qPlan, expectedIdx, rel] of [
+      [
+        'backup_verification_drills shop+verified_at',
+        plans.drillsShopVerified,
+        'idx_backup_verification_drills_shop_verified',
+        'backup_verification_drills',
+      ],
+      [
+        'backup_verification_drills shop+status+verified_at',
+        plans.drillsShopStatus,
+        'idx_backup_verification_drills_shop_status',
+        'backup_verification_drills',
+      ],
+      [
+        'backup_verification_drills partial shop+backup_job_id',
+        plans.drillsByJob,
+        'idx_backup_verification_drills_job',
+        'backup_verification_drills',
+      ],
+      [
+        'golive_readiness_checks shop+created_at',
+        plans.checksShopCreated,
+        'idx_golive_readiness_checks_shop_created',
+        'golive_readiness_checks',
+      ],
+      [
+        'golive_readiness_checks shop+overall_status+created_at',
+        plans.checksShopStatus,
+        'idx_golive_readiness_checks_shop_status',
+        'golive_readiness_checks',
       ],
     ] as const) {
       const nodes = collectPlanNodes(qPlan.Plan);

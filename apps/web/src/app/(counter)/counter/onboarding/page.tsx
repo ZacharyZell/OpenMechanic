@@ -1864,12 +1864,21 @@ function OwnerManagerOnboardingWizard() {
                         <span className="mono-code truncate">
                           Customer Booking: {publicBookingUrl}
                         </span>
-                        <Link
-                          href="/counter/intake"
-                          className="font-semibold text-[var(--accent-primary)] hover:underline"
-                        >
-                          Or Start First 30-Sec Intake →
-                        </Link>
+                        <div className="flex flex-wrap items-center gap-3">
+                          <Link
+                            href="/counter/go-live"
+                            data-testid="onboarding-golive-link"
+                            className="font-semibold text-[var(--accent-primary)] hover:underline"
+                          >
+                            Run Go-Live Readiness &amp; Backup Drill →
+                          </Link>
+                          <Link
+                            href="/counter/intake"
+                            className="font-semibold text-[var(--accent-primary)] hover:underline"
+                          >
+                            Or Start First 30-Sec Intake →
+                          </Link>
+                        </div>
                       </div>
                     </div>
 

@@ -39,7 +39,8 @@ export type DomainEventType =
   | 'kiosk.updated'
   | 'loaner.updated'
   | 'shuttle.updated'
-  | 'enterprise.transfer_updated';
+  | 'enterprise.transfer_updated'
+  | 'golive.updated';
 
 export interface DomainEvent {
   id: string;

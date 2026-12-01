@@ -3118,6 +3118,9 @@ export async function seedGenuineMotorsDemoExtras(pool: Pool, seed: SeedResult):
 
   // V1.23 Multi-Location Owner Rollup & Inter-Shop Parts Transfers
   await seedV123MultiShopDemo(pool, seed);
+
+  // V1.24 Real-Shop Go-Live Hardening & Production Readiness
+  await seedV124GoLiveDemo(pool, seed);
 }
 
 export interface SeedV113DemoExtrasResult {
@@ -5571,6 +5574,233 @@ export async function seedV123MultiShopDemo(
       shopA2Id,
       partsUserId,
       transferId,
+    };
+  } catch (err) {
+    if (isPool) {
+      try {
+        await client.query('ROLLBACK');
+      } catch {
+        // ignore rollback error
+      }
+    }
+    throw err;
+  } finally {
+    if (isPool) {
+      client.release();
+    }
+  }
+}
+
+
+export interface SeedV124GoLiveDemoResult {
+  shopAId: string;
+  backupDrillId: string;
+  readinessSnapshotId: string;
+}
+
+/**
+ * Idempotently populates V1.24 Shop A baseline Go-Live diagnostics:
+ * 1 PASSED AES-256-GCM backup verification drill + 1 baseline readiness snapshot.
+ * Leaves seedTwoShops() completely untouched.
+ */
+export async function seedV124GoLiveDemo(
+  poolOrClient: Pool | PoolClient,
+  seed?: Partial<SeedResult>,
+): Promise<SeedV124GoLiveDemoResult> {
+  const isPool = !(
+    'release' in poolOrClient && typeof (poolOrClient as PoolClient).release === 'function'
+  );
+  const client: PoolClient = isPool
+    ? await (poolOrClient as Pool).connect()
+    : (poolOrClient as PoolClient);
+
+  try {
+    if (isPool) {
+      await client.query('BEGIN');
+    }
+
+    const shopAId =
+      seed?.shopAId ??
+      (
+        await client.query<{ id: string }>(
+          `SELECT id FROM public.shops ORDER BY created_at ASC LIMIT 1`,
+        )
+      ).rows[0]!.id;
+
+    const runByUserId =
+      seed?.multiShopOwnerId ??
+      (
+        await client.query<{ id: string }>(
+          `SELECT id FROM public.users WHERE lower(btrim(email)) = 'owner@multishop.local' LIMIT 1`,
+        )
+      ).rows[0]?.id ??
+      seed?.advisorAId ??
+      (
+        await client.query<{ id: string }>(
+          `SELECT id FROM public.users WHERE shop_id = $1 ORDER BY created_at ASC LIMIT 1`,
+          [shopAId],
+        )
+      ).rows[0]?.id ??
+      null;
+
+    const tableCounts = (
+      await client.query<{
+        customers: number;
+        vehicles: number;
+        repair_orders: number;
+        invoices: number;
+        inventory_items: number;
+        canned_jobs: number;
+        vendors: number;
+      }>(
+        `SELECT
+           (SELECT COUNT(*)::int FROM public.customers WHERE shop_id = $1) AS customers,
+           (SELECT COUNT(*)::int FROM public.vehicles WHERE shop_id = $1) AS vehicles,
+           (SELECT COUNT(*)::int FROM public.repair_orders WHERE shop_id = $1) AS repair_orders,
+           (SELECT COUNT(*)::int FROM public.invoices WHERE shop_id = $1) AS invoices,
+           (SELECT COUNT(*)::int FROM public.inventory_items WHERE shop_id = $1) AS inventory_items,
+           (SELECT COUNT(*)::int FROM public.canned_jobs WHERE shop_id = $1) AS canned_jobs,
+           (SELECT COUNT(*)::int FROM public.vendors WHERE shop_id = $1) AS vendors`,
+        [shopAId],
+      )
+    ).rows[0]!;
+
+    const drillSha = createHash('sha256')
+      .update(`v124-seed-drill:${shopAId}:${JSON.stringify(tableCounts)}`)
+      .digest('hex');
+
+    await client.query(
+      `INSERT INTO public.backup_verification_drills (
+         shop_id, encryption_algo, sha256_checksum, verified_table_counts_jsonb,
+         restore_duration_ms, status, error_summary, run_by_user_id
+       )
+       SELECT $1, 'AES-256-GCM', $2, $3::jsonb, 14, 'PASSED', NULL, $4
+       WHERE NOT EXISTS (
+         SELECT 1 FROM public.backup_verification_drills WHERE shop_id = $1
+       )`,
+      [shopAId, drillSha, JSON.stringify(tableCounts), runByUserId],
+    );
+
+    const backupDrillId = (
+      await client.query<{ id: string }>(
+        `SELECT id FROM public.backup_verification_drills
+         WHERE shop_id = $1
+         ORDER BY verified_at DESC LIMIT 1`,
+        [shopAId],
+      )
+    ).rows[0]!.id;
+
+    const baselineChecks = [
+      {
+        key: 'database_migration_head',
+        category: 'DATABASE',
+        label: 'PostgreSQL Migration Head (0024)',
+        status: 'PASS',
+        blocking: true,
+        detail: 'Migration 0024_golive_backup_and_diagnostics.sql applied and verified.',
+        fix_href: '#z69-readiness-scorecard',
+        fix_label: 'Re-check',
+      },
+      {
+        key: 'rls_tenant_isolation',
+        category: 'SECURITY',
+        label: 'FORCE ROW LEVEL SECURITY Isolation',
+        status: 'PASS',
+        blocking: true,
+        detail: 'Core & Go-Live tenant tables enforce FORCE RLS for om_app.',
+        fix_href: '#z69-readiness-scorecard',
+        fix_label: 'Verified',
+      },
+      {
+        key: 'storage_writability',
+        category: 'DATABASE',
+        label: 'Media & Backup Storage Writability',
+        status: 'PASS',
+        blocking: true,
+        detail: 'Tenant storage path verified writable for backup & media assets.',
+        fix_href: '#z69-backup-drill',
+        fix_label: 'Verified',
+      },
+      {
+        key: 'shop_profile_compliance',
+        category: 'SHOP_CONFIG',
+        label: 'Shop Profile & State Regulatory Disclosure',
+        status: 'PASS',
+        blocking: true,
+        detail: 'Business address, phone, state code, and registration number configured.',
+        fix_href: '/counter/settings',
+        fix_label: 'Shop Settings',
+      },
+      {
+        key: 'pricing_tax_matrices',
+        category: 'FINANCE_TAX',
+        label: 'Tax Jurisdiction, Labor & Parts Matrices',
+        status: 'PASS',
+        blocking: true,
+        detail: 'Default tax profile, labor matrix, parts matrix, and canned jobs ready.',
+        fix_href: '/counter/onboarding?step=rates_and_jobs',
+        fix_label: 'Review Rates',
+      },
+      {
+        key: 'backup_verification_drill',
+        category: 'BACKUP',
+        label: 'AES-256-GCM Backup Verification Drill',
+        status: 'PASS',
+        blocking: false,
+        detail: 'Latest AES-256-GCM in-memory restore drill PASSED within 7 days.',
+        fix_href: '#z69-backup-drill',
+        fix_label: 'Run Drill',
+      },
+      {
+        key: 'print_hardware_headers',
+        category: 'PRINTING',
+        label: 'Thermal 80mm, Oil Sticker & Key Tag Headers',
+        status: 'PASS',
+        blocking: false,
+        detail: 'Shop contact header complete for thermal & sticker calibration.',
+        fix_href: '#z69-print-calibration',
+        fix_label: 'Calibrate',
+      },
+      {
+        key: 'integrations_preflight',
+        category: 'INTEGRATIONS',
+        label: 'Live Integration Connectors (Twilio / Stripe / QBO)',
+        status: 'WARN',
+        blocking: false,
+        detail: 'No external messaging/payment/accounting integration enabled yet.',
+        fix_href: '/counter/settings?tab=byo_integrations',
+        fix_label: 'Configure',
+      },
+    ];
+
+    await client.query(
+      `INSERT INTO public.golive_readiness_checks (
+         shop_id, overall_status, score_pct, checks_jsonb, run_by_user_id
+       )
+       SELECT $1, 'WARNINGS', 98, $2::jsonb, $3
+       WHERE NOT EXISTS (
+         SELECT 1 FROM public.golive_readiness_checks WHERE shop_id = $1
+       )`,
+      [shopAId, JSON.stringify(baselineChecks), runByUserId],
+    );
+
+    const readinessSnapshotId = (
+      await client.query<{ id: string }>(
+        `SELECT id FROM public.golive_readiness_checks
+         WHERE shop_id = $1
+         ORDER BY created_at DESC LIMIT 1`,
+        [shopAId],
+      )
+    ).rows[0]!.id;
+
+    if (isPool) {
+      await client.query('COMMIT');
+    }
+
+    return {
+      shopAId,
+      backupDrillId,
+      readinessSnapshotId,
     };
   } catch (err) {
     if (isPool) {

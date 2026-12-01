@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useState } from 'react';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
   Archive,
@@ -1057,6 +1058,14 @@ export default function ShopSettingsPage() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <Link
+            href="/counter/go-live"
+            data-testid="settings-golive-link"
+            className="min-h-[32px] px-2.5 py-1 rounded-md border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-alt)] text-xs font-semibold text-[var(--text-primary)] inline-flex items-center gap-1.5"
+          >
+            <ShieldCheck className="h-3.5 w-3.5 text-[var(--accent-primary)]" aria-hidden="true" />
+            <span>Go-Live Readiness</span>
+          </Link>
           <Button
             type="button"
             variant="secondary"
@@ -2118,9 +2127,19 @@ export default function ShopSettingsPage() {
                       Creates portable JSON snapshots excluding user password hashes and BYO integration secrets.
                     </p>
                   </div>
-                  <Badge variant="pass" size="sm">
-                    Zero Vendor Lock-In
-                  </Badge>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Link
+                      href="/counter/go-live#backup-drill"
+                      data-testid="settings-backups-golive-link"
+                      className="min-h-[30px] px-2.5 py-1 rounded-md border border-[var(--border-strong)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-surface-alt)] text-xs font-semibold text-[var(--text-primary)] inline-flex items-center gap-1"
+                    >
+                      <ShieldCheck className="h-3.5 w-3.5 text-[var(--accent-primary)]" aria-hidden="true" />
+                      <span>Go-Live AES-256-GCM Drill</span>
+                    </Link>
+                    <Badge variant="pass" size="sm">
+                      Zero Vendor Lock-In
+                    </Badge>
+                  </div>
                 </CardHeader>
 
                 <form

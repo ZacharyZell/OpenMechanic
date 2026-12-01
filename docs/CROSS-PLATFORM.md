@@ -354,3 +354,20 @@ OpenMechanic V1.23 (`v0.23.0`) adds **`/counter/enterprise`** (`Shop Office -> M
 - **REST API Endpoints (`apps/api/src/routes/enterprise.ts`):**
   - Multi-location rollup & stock lookup: `GET /v1/enterprise/rollup`, `GET /v1/enterprise/source-stock`
   - Inter-shop transfers: `GET /v1/enterprise/transfers`, `POST /v1/enterprise/transfers`, `POST /v1/enterprise/transfers/:id/approve`, `POST /v1/enterprise/transfers/:id/ship`, `POST /v1/enterprise/transfers/:id/receive`, `POST /v1/enterprise/transfers/:id/cancel`
+
+---
+
+## 24. Real-Shop Go-Live Hardening & Production Readiness Suite (`v0.24.0`)
+
+OpenMechanic V1.24 (`v0.24.0`) adds **`/counter/go-live`** (`Shop Office -> Go-Live Readiness`, cross-linked from `/counter/settings` and `/counter/onboarding`) to validate real-shop cutover readiness across desktop, tablet, foldable mobile, and Android wrapper environments:
+
+- **Go-Live Scorecard, Backup Drill, CSV Dry-Run & Print Calibration (`1440px` / `720px` / `344px`):**
+  1. **Live Readiness Scorecard:** Checks PostgreSQL 17 migration head (`0024_golive_backup_and_diagnostics.sql`), `FORCE ROW LEVEL SECURITY` coverage (`6/6` core multi-tenant tables), atomic media/backup storage writability, shop registration/contact compliance, default tax/labor/parts matrices & canned jobs, backup drill recency, and thermal print headers, with deep-link Fix shortcuts (`Configure BYO Keys`).
+  2. **AES-256-GCM Backup & Restore Verification Drill:** Runs a strictly in-memory, read-only encryption/SHA-256/decryption round-trip across tenant operational rows (never modifying live tables and excluding password hashes/secrets) plus an interactive tamper-detection simulation.
+  3. **Zero-Write CSV Migration Dry-Run Validator:** Validates Tekmetric, Shopmonkey, Mitchell 1, Shop-Ware, AutoLeap, or generic CSV files for Customers, Vehicles (ISO 3779 VIN check digit), and Parts (`INTRA_CSV` vs `EXISTING_DB` duplicate detection) with zero database writes.
+  4. **Hardware Print Calibration Bench & Masked Integrations Pre-Flight:** Renders `80mm Thermal Receipt`, `2"x2" Oil Sticker`, and `Key Tag Label` alignment calibration sheets (`0mm` margin, `40mm` center axis, `72mm` printable width, `80mm` roll edge) alongside zero-secret integration cards for **Twilio SMS**, **Stripe Payments & Terminal**, **QuickBooks Online**, **Plate-to-VIN Lookup**, and **SMTP Email**.
+- **Daylight, Under-Lift & Foldable Mobile Parity (`Z69`):** Long schema migration badges (`Head: 0024_golive_backup_and_diagnostics.sql`), status chips, and readiness cards wrap cleanly down to `344px` foldable screens (`0px` horizontal overflow) and pass `@axe-core/playwright` contrast checks (`0` violations) across both **Daylight (`Light`)** and **Under-Lift (`Dark`)** palettes.
+- **Database Isolation, Migration Grants & Zero-Secret / Zero-Write Contracts (`0024_golive_backup_and_diagnostics.sql`):** Enforces `ENABLE + FORCE ROW LEVEL SECURITY`, `om_portal` (`42501`) isolation, and explicit least-privilege `SELECT` grant on `public._schema_migrations` (`om_app` read-only head check without exposing mutation privileges). Backup verification drills exclude `password_hash`, encrypted secret blobs, and OAuth/webhook tokens; integration pre-flight cards serialize masked prefixes only (never raw keys or tokens); and CSV dry-runs execute strictly read-only against tenant-scoped lookups.
+- **REST API Endpoints (`apps/api/src/routes/golive.ts`) & Native Android `1.24.0`:**
+  - Endpoints: `GET /v1/golive/readiness`, `POST /v1/golive/backup-drill`, `POST /v1/golive/import-dry-run`, `GET /v1/golive/print-calibration/:format`
+  - Android parity: Bumps `apps/android/app/build.gradle.kts` to `versionName = "1.24.0"` (`versionCode = 12400`) alongside the `/tmp/openmechanic-v0.24.0` Android APK build output.

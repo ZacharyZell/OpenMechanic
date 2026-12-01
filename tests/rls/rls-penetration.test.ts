@@ -6,6 +6,7 @@ import {
   seedV121WarrantyCoreDemo,
   seedV122KioskLoanerDemo,
   seedV123MultiShopDemo,
+  seedV124GoLiveDemo,
   withTenantTx,
 } from '@openmechanic/db';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -2206,6 +2207,215 @@ describe('Stage 2A Cross-Tenant RLS Penetration & Least-Privilege Role Enforceme
             [orgAId, shopAId, v123.shopA2Id],
           ),
         ).rejects.toMatchObject({ code: '42501' });
+
+        await client.query('ROLLBACK');
+      } finally {
+        client.release();
+      }
+    }
+  });
+
+  it('enforces V1.24 ENABLE + FORCE RLS on backup_verification_drills & golive_readiness_checks, om_portal 42501 denials (including _schema_migrations), Shop B isolation, and 22P02-safe fail-closed handling', async () => {
+    const { shopAId, shopBId, advisorAId, advisorBId, multiShopOwnerId } = pg.seed;
+    const v124 = await seedV124GoLiveDemo(pg.adminPool, pg.seed);
+
+    const v124Tables = ['backup_verification_drills', 'golive_readiness_checks'] as const;
+
+    // 1. Verify ENABLE + FORCE ROW LEVEL SECURITY & UUID-regex CASE tenant_isolation policy
+    const rlsRes = await pg.adminPool.query<{
+      relname: string;
+      relrowsecurity: boolean;
+      relforcerowsecurity: boolean;
+    }>(
+      `SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity
+       FROM pg_class c
+       JOIN pg_namespace n ON n.oid = c.relnamespace
+       WHERE n.nspname = 'public' AND c.relname = ANY($1::text[])
+       ORDER BY c.relname`,
+      [v124Tables],
+    );
+    expect(rlsRes.rows).toHaveLength(2);
+    for (const row of rlsRes.rows) {
+      expect(row.relrowsecurity, `${row.relname} must ENABLE RLS`).toBe(true);
+      expect(row.relforcerowsecurity, `${row.relname} must FORCE RLS`).toBe(true);
+    }
+
+    const policyRes = await pg.adminPool.query<{
+      tablename: string;
+      policyname: string;
+      qual: string;
+      with_check: string;
+    }>(
+      `SELECT tablename, policyname, qual, with_check
+       FROM pg_policies
+       WHERE schemaname = 'public' AND tablename = ANY($1::text[])
+       ORDER BY tablename`,
+      [v124Tables],
+    );
+    expect(policyRes.rows).toHaveLength(2);
+    for (const pol of policyRes.rows) {
+      expect(pol.policyname).toBe('tenant_isolation');
+      expect(pol.qual).toContain('~*');
+      expect(pol.with_check).toContain('~*');
+    }
+
+    // 2. om_app can SELECT public._schema_migrations (0024_*), while om_portal is denied with 42501
+    const appMigRes = await withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+      return client.query<{ filename: string }>(
+        `SELECT filename FROM public._schema_migrations WHERE filename LIKE '0024_%'`,
+      );
+    });
+    expect(appMigRes.rows.length).toBeGreaterThanOrEqual(1);
+    expect(appMigRes.rows[0]!.filename).toMatch(/^0024_/);
+
+    await expect(
+      pg.portalPool.query(`SELECT filename FROM public._schema_migrations LIMIT 1`),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    // 3. om_portal gets 42501 across SELECT / INSERT / UPDATE / DELETE on both V1.24 tables
+    const validSha = 'a'.repeat(64);
+    const portalStmts = [
+      `SELECT id FROM public.backup_verification_drills LIMIT 1`,
+      `SELECT id FROM public.golive_readiness_checks LIMIT 1`,
+      `INSERT INTO public.backup_verification_drills (shop_id, encryption_algo, sha256_checksum, status) VALUES ('${shopAId}'::uuid, 'AES-256-GCM', '${validSha}', 'PASSED')`,
+      `INSERT INTO public.golive_readiness_checks (shop_id, overall_status, score_pct) VALUES ('${shopAId}'::uuid, 'READY', 100)`,
+      `UPDATE public.backup_verification_drills SET status = 'FAILED' WHERE id = '${v124.backupDrillId}'::uuid`,
+      `UPDATE public.golive_readiness_checks SET score_pct = 0 WHERE id = '${v124.readinessSnapshotId}'::uuid`,
+      `DELETE FROM public.backup_verification_drills WHERE id = '${v124.backupDrillId}'::uuid`,
+      `DELETE FROM public.golive_readiness_checks WHERE id = '${v124.readinessSnapshotId}'::uuid`,
+    ];
+    for (const sql of portalStmts) {
+      await expect(pg.portalPool.query(sql)).rejects.toMatchObject({ code: '42501' });
+    }
+
+    // 4. Shop A reads its seeded V1.24 rows; Shop B sees 0 Shop A rows & cannot mutate/write Shop A rows
+    const shopARead = await withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+      const drills = await client.query<{ id: string }>(
+        `SELECT id FROM backup_verification_drills WHERE shop_id = $1`,
+        [shopAId],
+      );
+      const checks = await client.query<{ id: string }>(
+        `SELECT id FROM golive_readiness_checks WHERE shop_id = $1`,
+        [shopAId],
+      );
+      return { drills: drills.rows, checks: checks.rows };
+    });
+    expect(shopARead.drills.length).toBeGreaterThanOrEqual(1);
+    expect(shopARead.checks.length).toBeGreaterThanOrEqual(1);
+
+    for (const actorId of [advisorBId, multiShopOwnerId]) {
+      await withTenantTx(pg.appPool, shopBId, actorId, async (client) => {
+        const drills = await client.query(`SELECT id FROM backup_verification_drills WHERE shop_id = $1`, [shopAId]);
+        expect(drills.rows, `Shop B actor ${actorId} must see 0 Shop A drills`).toHaveLength(0);
+
+        const checks = await client.query(`SELECT id FROM golive_readiness_checks WHERE shop_id = $1`, [shopAId]);
+        expect(checks.rows, `Shop B actor ${actorId} must see 0 Shop A readiness checks`).toHaveLength(0);
+
+        const updDrill = await client.query(
+          `UPDATE backup_verification_drills SET status = 'FAILED' WHERE id = $1`,
+          [v124.backupDrillId],
+        );
+        expect(updDrill.rowCount).toBe(0);
+
+        const updCheck = await client.query(
+          `UPDATE golive_readiness_checks SET score_pct = 0 WHERE id = $1`,
+          [v124.readinessSnapshotId],
+        );
+        expect(updCheck.rowCount).toBe(0);
+
+        const delDrill = await client.query(
+          `DELETE FROM backup_verification_drills WHERE shop_id = $1`,
+          [shopAId],
+        );
+        expect(delDrill.rowCount).toBe(0);
+
+        const delCheck = await client.query(
+          `DELETE FROM golive_readiness_checks WHERE shop_id = $1`,
+          [shopAId],
+        );
+        expect(delCheck.rowCount).toBe(0);
+      });
+    }
+
+    // Cross-tenant INSERT & UPDATE with Shop A shop_id under Shop B session fail closed with 42501
+    await expect(
+      withTenantTx(pg.appPool, shopBId, advisorBId, async (client) => {
+        await client.query(
+          `INSERT INTO backup_verification_drills (shop_id, encryption_algo, sha256_checksum, status)
+           VALUES ($1, 'AES-256-GCM', $2, 'PASSED')`,
+          [shopAId, validSha],
+        );
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    await expect(
+      withTenantTx(pg.appPool, shopBId, advisorBId, async (client) => {
+        await client.query(
+          `INSERT INTO golive_readiness_checks (shop_id, overall_status, score_pct)
+           VALUES ($1, 'READY', 100)`,
+          [shopAId],
+        );
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    // Seed a Shop B row and verify Shop B cannot UPDATE its shop_id to Shop A (WITH CHECK -> 42501)
+    const shopBDrillId = (
+      await withTenantTx(pg.appPool, shopBId, advisorBId, async (client) => {
+        return client.query<{ id: string }>(
+          `INSERT INTO backup_verification_drills (shop_id, encryption_algo, sha256_checksum, status)
+           VALUES ($1, 'AES-256-GCM', $2, 'PASSED')
+           RETURNING id`,
+          [shopBId, validSha],
+        );
+      })
+    ).rows[0]!.id;
+
+    await expect(
+      withTenantTx(pg.appPool, shopBId, advisorBId, async (client) => {
+        await client.query(`UPDATE backup_verification_drills SET shop_id = $1 WHERE id = $2`, [
+          shopAId,
+          shopBDrillId,
+        ]);
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    // 5. 'portal_guest', 'not-a-uuid', '', and NULL app.current_shop_id never raise 22P02 and fail closed
+    for (const badShopSetting of ['portal_guest', 'not-a-uuid', '', null] as const) {
+      const client = await pg.appPool.connect();
+      try {
+        await client.query('BEGIN');
+        if (badShopSetting === null) {
+          await client.query(`SELECT set_config('app.current_shop_id', '', true)`);
+          await client.query(`RESET app.current_shop_id`);
+        } else {
+          await client.query(`SELECT set_config('app.current_shop_id', $1, true)`, [badShopSetting]);
+        }
+        await client.query(`SELECT set_config('app.current_user_id', 'portal_guest', true)`);
+
+        for (const tbl of v124Tables) {
+          const res = await client.query(`SELECT id FROM ${tbl}`);
+          expect(res.rows, `setting=${String(badShopSetting)} must return 0 rows on ${tbl}`).toHaveLength(0);
+        }
+
+        await client.query('SAVEPOINT v124_bad_insert_1');
+        await expect(
+          client.query(
+            `INSERT INTO backup_verification_drills (shop_id, encryption_algo, sha256_checksum, status)
+             VALUES ($1, 'AES-256-GCM', $2, 'PASSED')`,
+            [shopAId, validSha],
+          ),
+        ).rejects.toMatchObject({ code: '42501' });
+        await client.query('ROLLBACK TO SAVEPOINT v124_bad_insert_1');
+
+        await client.query('SAVEPOINT v124_bad_insert_2');
+        await expect(
+          client.query(
+            `INSERT INTO golive_readiness_checks (shop_id, overall_status, score_pct)
+             VALUES ($1, 'READY', 100)`,
+            [shopAId],
+          ),
+        ).rejects.toMatchObject({ code: '42501' });
+        await client.query('ROLLBACK TO SAVEPOINT v124_bad_insert_2');
 
         await client.query('ROLLBACK');
       } finally {

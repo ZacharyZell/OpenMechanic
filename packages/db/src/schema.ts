@@ -2557,3 +2557,37 @@ export const interShopTransferLines = pgTable('inter_shop_transfer_lines', {
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
+
+// ============================================================================
+// 31. V1.24 Real-Shop Go-Live Hardening & Production Readiness
+// ============================================================================
+
+export const backupVerificationDrills = pgTable('backup_verification_drills', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id, { onDelete: 'cascade' }),
+  backupJobId: uuid('backup_job_id').references(() => shopBackupSnapshots.id, {
+    onDelete: 'set null',
+  }),
+  encryptionAlgo: text('encryption_algo').notNull().default('AES-256-GCM'),
+  sha256Checksum: text('sha256_checksum').notNull(),
+  verifiedTableCountsJsonb: jsonb('verified_table_counts_jsonb').notNull().default({}),
+  restoreDurationMs: integer('restore_duration_ms').notNull().default(0),
+  status: text('status').notNull(),
+  errorSummary: text('error_summary'),
+  runByUserId: uuid('run_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+  verifiedAt: timestamp('verified_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const goliveReadinessChecks = pgTable('golive_readiness_checks', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id, { onDelete: 'cascade' }),
+  overallStatus: text('overall_status').notNull(),
+  scorePct: integer('score_pct').notNull(),
+  checksJsonb: jsonb('checks_jsonb').notNull().default([]),
+  runByUserId: uuid('run_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});

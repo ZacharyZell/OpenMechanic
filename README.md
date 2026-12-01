@@ -2,7 +2,7 @@
 
 An all-in-one, self-hostable and cloud-ready open-source **Shop Management System (SMS)**, **Bay Digital Vehicle Inspection (DVI) PWA**, **Customer Approval & Payment Portal**, and **Parts Procurement & Core-Return Ledger** for independent automotive repair shops.
 
-> **Release V1.23 (`v0.23.0`) — Multi-Location Owner Rollup Dashboard & Inter-Shop Parts Transfers (`Z68`)** — Adds **`/counter/enterprise`** (`nav-enterprise`, gated to `OWNER | MANAGER | BOOKKEEPER | PARTS_MANAGER`) ([Section 23](docs/CROSS-PLATFORM.md#23-multi-location-owner-rollup--inter-shop-parts-transfers-v0230)): **Executive KPI Ribbon** (Consolidated Revenue, ARO, Consolidated GP%, Parts GP%, Effective Labor Rate, Tech Efficiency %, Org Stockroom Value & Open WIP), **Side-by-Side Location Benchmarking** (*Shop A* + *Petaluma Branch*), `30D`/`90D`/`YTD` date presets, formula-safe RFC-4180 CSV export, and atomic **Inter-Shop Parts Transfers** (`REQUESTED -> APPROVED -> IN_TRANSIT -> RECEIVED` with weighted moving average cost, strict stock conservation, and immutable `TRANSFER_OUT` / `TRANSFER_IN` inventory movements) — backed by PG17 migration `0023_multi_location_and_transfers.sql` (`uq_shops_id_org` cross-org isolation, dual-shop `FORCE RLS`, and `SECURITY DEFINER` RPCs `get_user_org_authorized_shops` & `get_org_shop_rollup_metrics`), building on V1.22 After-Hours Key-Drop Kiosk, V1.21 Warranty Split Billing & Cores/RMAs/Sublets, V1.20 Commercial Fleet Portal, V1.19 Live OBD-II Scanner & Plate-to-VIN, and V1.18 Weekly-First Payroll.
+> **Release V1.24 (`v0.24.0`) — Real-Shop Go-Live Hardening & Production Readiness Suite (`Z69`)** — Adds **`/counter/go-live`** (`nav-golive`, with `/counter/settings` & `/counter/onboarding` cross-links) ([Section 24](docs/CROSS-PLATFORM.md#24-real-shop-go-live-hardening--production-readiness-suite-v0240)) featuring a live **Readiness Scorecard** (`0024_golive_backup_and_diagnostics.sql` head, `FORCE RLS`, storage writability probe, shop compliance & pricing/tax matrices, and deep-link Fix buttons), 1-click read-only **AES-256-GCM Backup & Restore Verification Drill** (SHA-256 checksum, tenant table row counts, and tamper detection), **Zero-Write CSV Migration Dry-Run Validator** (Shopmonkey, Tekmetric, Mitchell 1, Shop-Ware, AutoLeap & generic headers, ISO 3779 VIN check digits, `INTRA_CSV` vs `EXISTING_DB` duplicate detection), **Hardware Print Calibration Bench** (`80mm Thermal Receipt`, `2"x2" Oil Sticker`, `Key Tag Label`), zero-secret **Integrations Pre-Flight Cards** (Twilio SMS, Stripe Terminal, QuickBooks Online, Plate-to-VIN, SMTP Email), and **Native Android `1.24.0`** (`versionCode 12400`) — building on V1.23 Multi-Location Owner Rollup & Transfers, V1.22 After-Hours Key-Drop Kiosk, V1.21 Warranty Split Billing & Cores/RMAs/Sublets, V1.20 Commercial Fleet Portal, and V1.19 Live OBD-II Scanner & Plate-to-VIN.
 
 ---
 
@@ -240,6 +240,20 @@ An all-in-one, self-hostable and cloud-ready open-source **Shop Management Syste
 | --- | --- |
 | ![KPI Benchmark Dark](docs/screenshots/Z68-closeup-kpi-benchmark-dark.png) | ![Transfer Flow Light](docs/screenshots/Z68-closeup-transfer-flow-light.png) |
 
+### Real-Shop Go-Live Hardening & Production Readiness Suite (Z69)
+
+| Go-Live Scorecard `/counter/go-live` (`Daylight Light`, 1440px) | Go-Live Scorecard `/counter/go-live` (`Under-Lift Dark`, 1440px) |
+| --- | --- |
+| ![Go-Live Scorecard Light 1440](docs/screenshots/Z69-golive-scorecard-light-1440.png) | ![Go-Live Scorecard Dark 1440](docs/screenshots/Z69-golive-scorecard-dark-1440.png) |
+
+| AES-256-GCM Restore Drill & CSV Dry-Run (`Daylight Light`, 1440px) | Print Bench & Integrations Pre-Flight (`Under-Lift Dark`, 1440px) |
+| --- | --- |
+| ![Go-Live Backup CSV Light 1440](docs/screenshots/Z69-golive-backup-csv-light-1440.png) | ![Go-Live Print Integrations Dark 1440](docs/screenshots/Z69-golive-print-integrations-dark-1440.png) |
+
+| Go-Live Hub Mobile (`344px` Foldable) | Hardware Print Calibration Sheet (`Daylight Light`) |
+| --- | --- |
+| ![Go-Live Mobile 344](docs/screenshots/Z69-golive-mobile-344.png) | ![Print Calibration Light](docs/screenshots/Z69-closeup-print-calibration-light.png) |
+
 ---
 
 ## Quick Start
@@ -254,10 +268,11 @@ Prerequisites for native builds: **Node.js >= 22**, **pnpm >= 10** (`pnpm@12.23.
 | **Windows 10/11 (Local)** | `powershell -ExecutionPolicy Bypass -File scripts\install-windows-app.ps1` (add `-CleanInstall` to skip demo seed for `/setup`) | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#2-windows-1011-native-app--scheduled-task) · [`package-windows-bundle.sh`](scripts/package-windows-bundle.sh) · [`uninstall-windows-app.ps1`](scripts/uninstall-windows-app.ps1) |
 | **macOS (Local)** | `pnpm install:mac-app` after `pnpm setup:mac` (or `bash scripts/setup-mac.sh --clean` for `/setup`) | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#3-macos-native-app--launchagent) · [`build-mac-dmg.sh`](scripts/build-mac-dmg.sh) · [`uninstall-mac-app.sh`](scripts/uninstall-mac-app.sh) |
 | **iOS / Android + Mobile Bay QR** | Scan offline Bay / Booking QR in **Settings -> Mobile & Bay QR** over LAN Caddy HTTPS or `tailscale serve` | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#4-ios-ipados-android-pwa-mobile-bay-qr-public-booking--tailscale-setup) |
-| **Native Android APK (`API 35`)** | `bash scripts/build-android-apk.sh --out-dir /tmp/openmechanic-v0.20.0 --apk-name OpenMechanic-android.apk` | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#20-commercial-fleet-manager-portal-pm-schedules--consolidated-billing-v0200) · [`build-android-apk.sh`](scripts/build-android-apk.sh) |
+| **Native Android APK (`API 35`)** | `bash scripts/build-android-apk.sh --out-dir /tmp/openmechanic-v0.24.0 --apk-name OpenMechanic-android.apk` | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#24-real-shop-go-live-hardening--production-readiness-suite-v0240) · [`build-android-apk.sh`](scripts/build-android-apk.sh) |
 | **Warranty, Cores & Sublets (`v0.21.0`)** | Open `/counter/warranties` (`Daily Desk -> Warranty, Cores & Sublets`) or inline inside `/counter/ro/[id]` | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#21-warranty-split-billing-core-rma-returns--sublets-v0210) |
 | **Kiosk, Loaners & Shuttle (`v0.22.0`)** | Open `/kiosk/[slug]` for after-hours key drop or `/counter/loaners` for Loaner Fleet & Shuttle Dispatch | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#22-after-hours-key-drop-kiosk-loaner-agreements--shuttle-dispatch-v0220) |
 | **Multi-Location Enterprise (`v0.23.0`)** | Open `/counter/enterprise` (`Shop Office -> Multi-Location`) for multi-shop KPIs & inter-shop parts transfers | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#23-multi-location-owner-rollup--inter-shop-parts-transfers-v0230) |
+| **Go-Live Readiness (`v0.24.0`)** | Open `/counter/go-live` (`Shop Office -> Go-Live Readiness`) or cross-links on `/counter/settings` & `/counter/onboarding` | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#24-real-shop-go-live-hardening--production-readiness-suite-v0240) |
 
 ### Manual Local Development
 

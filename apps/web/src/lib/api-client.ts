@@ -11,6 +11,9 @@ import type {
   ApplyRoPromoBody,
   ApproveInterShopTransferBody,
   AseCertificationCode,
+  BackupDrillStatus,
+  BackupEncryptedEnvelopeMeta,
+  BackupVerificationDrillDto,
   CancelInterShopTransferBody,
   ConvertKioskDropoffToRoBody,
   CreateInterShopTransferBody,
@@ -18,6 +21,12 @@ import type {
   CreateLoanerAgreementBody,
   CreateLoanerVehicleBody,
   CreateShuttleRequestBody,
+  CsvDryRunBody,
+  CsvDryRunDataset,
+  CsvDryRunDuplicate,
+  CsvDryRunIssue,
+  CsvDryRunPreviewRow,
+  CsvDryRunResponse,
   CommercialComponentLocationEntry,
   CommercialHydrateBody,
   CommercialHydrateKind,
@@ -79,7 +88,15 @@ import type {
   FleetPortalStatementDTO,
   FleetPortalTokenMeta,
   FleetPortalVehicleDTO,
+  GoLiveCheckCategory,
+  GoLiveCheckStatus,
+  GoLiveOverallStatus,
+  GoLiveReadinessCheckItem,
+  GoLiveReadinessResponse,
   ImportFsmProcedureBody,
+  IntegrationPreflightItem,
+  IntegrationPreflightProvider,
+  IntegrationPreflightStatus,
   ListObdScansResponse,
   MarkFleetPmServicedBody,
   ObdScanDiff,
@@ -103,6 +120,9 @@ import type {
   PlateToVinBody,
   PlateToVinResponse,
   PlateVendorDriver,
+  PrintCalibrationFormat,
+  PrintCalibrationPayload,
+  PrintCalibrationShopHeader,
   ProcedureCaution,
   ProcedureStep,
   ProcedureSystemCategory,
@@ -358,6 +378,8 @@ import type {
   ReceiveInterShopTransferBody,
   ReceiveInterShopTransferLineInput,
   ReturnLoanerAgreementBody,
+  RunBackupDrillBody,
+  RunBackupDrillResponse,
   ShipInterShopTransferBody,
   ShipInterShopTransferLineInput,
   ShuttleDirection,
@@ -672,6 +694,8 @@ export type {
   ReceiveInterShopTransferBody,
   ReceiveInterShopTransferLineInput,
   ReturnLoanerAgreementBody,
+  RunBackupDrillBody,
+  RunBackupDrillResponse,
   ShipInterShopTransferBody,
   ShipInterShopTransferLineInput,
   ShuttleDirection,
@@ -688,6 +712,26 @@ export type {
   WholesalerCommissionLedgerSummary,
   WholesalerProvider,
   WholesalerPunchoutSessionDto,
+  BackupDrillStatus,
+  BackupEncryptedEnvelopeMeta,
+  BackupVerificationDrillDto,
+  CsvDryRunBody,
+  CsvDryRunDataset,
+  CsvDryRunDuplicate,
+  CsvDryRunIssue,
+  CsvDryRunPreviewRow,
+  CsvDryRunResponse,
+  GoLiveCheckCategory,
+  GoLiveCheckStatus,
+  GoLiveOverallStatus,
+  GoLiveReadinessCheckItem,
+  GoLiveReadinessResponse,
+  IntegrationPreflightItem,
+  IntegrationPreflightProvider,
+  IntegrationPreflightStatus,
+  PrintCalibrationFormat,
+  PrintCalibrationPayload,
+  PrintCalibrationShopHeader,
   RoleCode,
 };
 
@@ -5206,6 +5250,27 @@ export const enterpriseApi = {
     ),
 };
 
+export const goliveApi = {
+  getReadiness: (persist = false) =>
+    apiFetch<GoLiveReadinessResponse>(
+      `/v1/golive/readiness${persist ? '?persist=true' : ''}`,
+    ),
+  runBackupDrill: (body?: Partial<RunBackupDrillBody>) =>
+    apiFetch<RunBackupDrillResponse>('/v1/golive/backup-drill', {
+      method: 'POST',
+      body: { simulate_tamper: false, ...(body ?? {}) },
+    }),
+  runImportDryRun: (body: CsvDryRunBody) =>
+    apiFetch<CsvDryRunResponse>('/v1/golive/import-dry-run', {
+      method: 'POST',
+      body,
+    }),
+  getPrintCalibration: (format: PrintCalibrationFormat) =>
+    apiFetch<PrintCalibrationPayload>(
+      `/v1/golive/print-calibration/${encodeURIComponent(format)}`,
+    ),
+};
+
 export const bootstrapStatus = setupApi.bootstrapStatus;
 export const bootstrapShop = setupApi.bootstrapShop;
 export const createShop = setupApi.createShop;
@@ -5272,4 +5337,5 @@ export const apiClient = {
   kioskPublic: kioskPublicApi,
   kioskLoanersShuttle: kioskLoanersShuttleApi,
   enterprise: enterpriseApi,
+  golive: goliveApi,
 };

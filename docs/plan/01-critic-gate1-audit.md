@@ -1401,6 +1401,82 @@ All Part XLI Gate 1 guardrails and V1.22 Gate 2 public kiosk security, SVG XSS f
 ### 3. Final Release Clearance
 All Part XLIII Gate 1 guardrails and V1.23 Gate 2 multi-org `SECURITY DEFINER`, dual-shop `FORCE RLS`, `BigInt` KPI/WMA math, atomic stockroom conservation, RBAC, index latency, documentation, and visual checks are satisfied. **OpenMechanic V1.23 (`v0.23.0`) is cleared for release.**
 
+---
+
+## Part XLV: V1.24 (`v0.24.0`) Real-Shop Go-Live Hardening & Production Readiness Suite (`Z69`) — Gate 1 (Pre-Build) Audit
+
+**Target Plan & Research:**
+- [docs/research/21-golive-hardening-and-readiness.md](file:///Users/zacharyzell/OpenMechanic/docs/research/21-golive-hardening-and-readiness.md)
+- [docs/plan/18-v124-golive-hardening-plan.md](file:///Users/zacharyzell/OpenMechanic/docs/plan/18-v124-golive-hardening-plan.md)
+
+**Verdict:** **`[V1.24 GATE 1: APPROVED]`** *(Cleared for Stage 2 implementation subject to the Non-Negotiable Stage 2 Engineering Guardrails below; critical catches resolved from codebase inspection before any code is written.)*
+
+### 1. Cross-Codebase Audit Findings & Discrepancy Resolutions
+1. **`_schema_migrations` Privilege Gap Found in `packages/db/src/migrate.ts`:**
+   - Inspected [migrate.ts](file:///Users/zacharyzell/OpenMechanic/packages/db/src/migrate.ts) and all `packages/db/migrations/0001..0023`: `_schema_migrations` is created by the superuser migration pool with zero `GRANT SELECT ... TO om_app`. Without an explicit grant in `0024_golive_backup_and_diagnostics.sql`, `GET /v1/golive/readiness` querying `_schema_migrations` inside `runTenantTx` (`om_app`) would immediately fail with Postgres `42501` (`permission denied`). Guardrail #1 mandates adding a safe `DO $$` block in `0024` revoking `PUBLIC, om_portal` and granting `SELECT` on `public._schema_migrations` to `om_app`.
+2. **AES-256-GCM Crypto Location & Backup Drill Credential Redaction (`packages/contracts/src/crypto.ts` & `backups.ts`):**
+   - Verified AES-256-GCM encryption (`encryptTenantSecret`, `decryptTenantSecret`, `TenantSecretCryptoError`, `EncryptedSecretEnvelopeSchema`) resides in [crypto.ts](file:///Users/zacharyzell/OpenMechanic/packages/contracts/src/crypto.ts) (`apps/api/src/crypto.ts` does not exist).
+   - Verified [backups.ts](file:///Users/zacharyzell/OpenMechanic/apps/api/src/routes/backups.ts:102-104) explicitly projects safe columns on `vendors` (`id, shop_id, name, account_number, adapter_type, payment_terms, is_active, created_at`) to omit `vendors.encrypted_credentials_jsonb` (alongside omitting `users.password_hash` and `shop_integrations.encrypted_config_jsonb`). Plan §4.1 omitted mentioning `vendors.encrypted_credentials_jsonb`; Guardrail #2 locks down explicit safe projection so no encrypted vendor credentials enter any drill bundle.
+   - Reconciled Research (`entityId: 'backup_drill'`) vs. Plan (`entityId: 'backup-drill'`) and `tamper_detected`: builders MUST use a single canonical `entityId` across encrypt/decrypt and include `tamper_detected: z.boolean()` cleanly if returned under `.strict()` Zod schemas in `packages/contracts/src/v124.ts`.
+3. **RBAC Reconciliation (`POST /v1/golive/backup-drill`) & Zero-Secret Metadata Pre-Flight:**
+   - Research §1.2/§2.2 included `BOOKKEEPER` on `backup-drill`, whereas Plan §4.1 restricts `POST /v1/golive/backup-drill` to `['OWNER', 'MANAGER']` (matching `apps/api/src/routes/backups.ts:59, 80`). Plan §4.1 (`['OWNER', 'MANAGER']` for `backup-drill`; `['OWNER', 'MANAGER', 'SERVICE_ADVISOR', 'PARTS_MANAGER', 'BOOKKEEPER']` and `TECH -> 403` for `readiness`, `import-dry-run`, and `print-calibration`) is locked as canonical.
+   - Verified [integrations.ts](file:///Users/zacharyzell/OpenMechanic/apps/api/src/routes/integrations.ts) and [0015_qbo_oauth_and_coa_mapping.sql](file:///Users/zacharyzell/OpenMechanic/packages/db/migrations/0015_qbo_oauth_and_coa_mapping.sql:27-42): Plan §4.2's metadata-only query (`provider, masked_preview, account_label, is_active, last_verified_at` without `encrypted_config_jsonb`, plus `qbo_sync_settings.coa_mapping_jsonb` key count and boolean env presence) structurally prevents secret leakage.
+4. **CSV Dry-Run, Print Calibration CSS Profiles & Non-Regression:**
+   - Verified `normalizeVin` / `validateVinCheckDigit` ([nhtsa.ts](file:///Users/zacharyzell/OpenMechanic/packages/contracts/src/nhtsa.ts:48-76)), `parseCsvText` / `normalizePhoneE164` ([import.ts](file:///Users/zacharyzell/OpenMechanic/apps/api/src/routes/import.ts:189-271)), `@page om-sticker-2x2` / `@page om-receipt-80mm` ([globals.css](file:///Users/zacharyzell/OpenMechanic/apps/web/src/app/globals.css:174-216)), and `apps/android/app/build.gradle.kts:45-46` (currently `versionCode = 12000`, `versionName = "1.20.0"`).
+   - Verified `DEBRAND_CLEAN` across V1.24 research/plan docs and `0` modifications inside `seedTwoShops()`.
+
+### 2. Non-Negotiable Stage 2 Engineering Guardrails
+1. **`0024_golive_backup_and_diagnostics.sql` RLS & `_schema_migrations` Grant:**
+   - Both `backup_verification_drills` and `golive_readiness_checks` MUST have `ENABLE + FORCE ROW LEVEL SECURITY` (`om_app`) with the UUID-regex `CASE` guard (`~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'`) on `USING` & `WITH CHECK`, `REVOKE ALL FROM PUBLIC, om_portal;`, `GRANT SELECT, INSERT, UPDATE, DELETE ... TO om_app;`, and the 5 `< 15 ms` composite/partial indexes (`0` `Seq Scan`).
+   - Add `DO $$ BEGIN IF to_regclass('public._schema_migrations') IS NOT NULL THEN REVOKE ALL ON public._schema_migrations FROM PUBLIC, om_portal; GRANT SELECT ON public._schema_migrations TO om_app; END IF; END $$;` so `GET /v1/golive/readiness` checks `0024` inside `runTenantTx` cleanly without `42501` while `om_portal` stays blocked.
+2. **Zero-Mutation & Zero-Secret AES-256-GCM Drill + Safe Integration Pre-Flight (`apps/api/src/routes/golive.ts`):**
+   - `POST /v1/golive/backup-drill` MUST enforce `requireRoles(session, ['OWNER', 'MANAGER'])` (`TECH`, `SERVICE_ADVISOR`, `PARTS_MANAGER`, `BOOKKEEPER` -> `403`), explicitly project safe columns on `shops` and `vendors` (omitting `vendors.encrypted_credentials_jsonb`, `users.password_hash`, `shop_integrations.encrypted_config_jsonb`), encrypt in memory with `@openmechanic/contracts` `encryptTenantSecret` (`shopId: session.shopId`, canonical `entityId`), compute 64-char hex `SHA-256` over decoded ciphertext bytes + `timingSafeEqual` check, handle `simulate_tamper` without leaking IV/tag/ciphertext/plaintext or raw error stacks, validate all included table schemas & exact per-table row counts on decrypt, and ONLY `INSERT` into `backup_verification_drills` + `audit_logs` (zero writes to operational tables). Align `RunBackupDrillResponseSchema` `.strict()` with all returned fields (`tamper_detected`, etc.).
+   - `GET /v1/golive/readiness` MUST NOT `SELECT` `shop_integrations.encrypted_config_jsonb`, `vendors.encrypted_credentials_jsonb`, or `users.password_hash`, and MUST use boolean presence only for env fallbacks. Also verify `ctx.mediaStore` / `mediaStorageDir` writability cleanly without path traversal and clean up temporary probe files immediately.
+3. **Zero-Write CSV Dry-Run & Deterministic Print Calibration:**
+   - `POST /v1/golive/import-dry-run` MUST run read-only inside `runTenantTx` (`SET TRANSACTION READ ONLY` or `SELECT`-only queries, zero writes anywhere), support `CUSTOMERS | VEHICLES | PARTS`, separate `INTRA_CSV` vs `EXISTING_DB` duplicates, parse `PARTS` money strings into `BigInt` integer cents (zero IEEE-754 float math), and check both 17-char ISO 3779 format (`I`/`O`/`Q` excluded) and `validateVinCheckDigit`.
+   - `GET /v1/golive/print-calibration/:format` MUST enforce `TECH` `403`, reject unknown formats (`400`), return deterministic payloads across `thermal_80mm`, `oil_sticker`, and `key_tag`, and pair with `@page om-key-tag` CSS in `apps/web/src/app/globals.css`.
+4. **Non-Regression, Android Bump & Release Verification:**
+   - Keep **`0` diff lines** inside `seedTwoShops()` (`packages/db/src/seed.ts`); isolate all V1.24 seed rows inside idempotent `seedV124GoLiveDemo` invoked after `seedV123MultiShopDemo`.
+   - Keep `RoleCodeValues` (`6`), `IdempotencyScopeValues` (`11`), and `InventoryMovementTypeValues` (`9`) completely untouched in `packages/contracts/src/enums.ts`.
+   - Bump `apps/android/app/build.gradle.kts` to `versionCode = 12400` / `versionName = "1.24.0"`, run Android unit tests, update `docs/CROSS-PLATFORM.md` Section 24 & `README.md` (`MISSING=0`), keep `DEBRAND_CLEAN` & `NO_SECRET_LITERALS`, and verify `0` `@axe-core/playwright` violations & `0px` horizontal overflow across `1440px`/`720px`/`344px` in `daylight` and `underlift` themes (`Z69`).
+
+### 3. Gate 1 Decision
+**`[V1.24 GATE 1: APPROVED]`** — Stage 2 builders are cleared to implement V1.24 under Plan `18-v124-golive-hardening-plan.md` and these Stage 2 Engineering Guardrails.
+
+---
+
+## Part XLVI: V1.24 (`v0.24.0`) Real-Shop Go-Live Hardening & Production Readiness Suite (`Z69`) — Gate 2 (Pre-Ship) Adversarial Critic Audit
+
+**Verdict:** **`[V1.24 SHIP: APPROVED]`**
+
+### 1. Part XLV Gate 1 Guardrail Compliance Audit
+1. **Guardrail #1 (`0024_golive_backup_and_diagnostics.sql` RLS, `_schema_migrations` Grant & `< 15 ms` Indexes):**
+   - Verified directly in [0024_golive_backup_and_diagnostics.sql](file:///Users/zacharyzell/OpenMechanic/packages/db/migrations/0024_golive_backup_and_diagnostics.sql): `backup_verification_drills` and `golive_readiness_checks` enforce `ENABLE + FORCE ROW LEVEL SECURITY` with UUID-regex `CASE` guards on both `USING` and `WITH CHECK`, `REVOKE ALL FROM PUBLIC, om_portal; GRANT SELECT, INSERT, UPDATE, DELETE ... TO om_app;`, and `DO $$` `REVOKE ALL ON TABLE public._schema_migrations FROM PUBLIC, om_portal; GRANT SELECT ON TABLE public._schema_migrations TO om_app;`.
+   - Fresh uncached `@openmechanic/rls-tests` execution (`4/4` files, `44/44` passed) proved all 5 V1.24 `EXPLAIN ANALYZE` queries execute with `0` `Seq Scan` (`0.008–0.014 ms`: `idx_backup_verification_drills_shop_verified` `0.014 ms`, `idx_backup_verification_drills_shop_status` `0.014 ms`, `idx_backup_verification_drills_job` `0.008 ms`, `idx_golive_readiness_checks_shop_created` `0.013 ms`, `idx_golive_readiness_checks_shop_status` `0.011 ms`), alongside `om_portal` `42501` denials and `22P02`-safe non-UUID/empty/NULL `app.current_shop_id` handling.
+2. **Guardrail #2 (Zero-Mutation AES-256-GCM Drill, Safe Projections & Zero-Secret Pre-Flight):**
+   - Verified directly in [golive.ts](file:///Users/zacharyzell/OpenMechanic/apps/api/src/routes/golive.ts):
+     - `POST /v1/golive/backup-drill` enforces `requireRoles(session, ['OWNER', 'MANAGER'])`, projects safe explicit columns on `shops` and `vendors` (strictly omitting `vendors.encrypted_credentials_jsonb`, `users.password_hash`, `shop_integrations.encrypted_config_jsonb`), uses `encryptTenantSecret` / `decryptTenantSecret` (`entityId: 'backup_drill'`), hashes decoded ciphertext bytes via `SHA-256` + `timingSafeEqual`, rejects simulated ciphertext tampering (`simulate_tamper`), validates all 8 table counts on decrypt, persists only `backup_verification_drills` + `audit_logs`, and parses strictly via `RunBackupDrillResponseSchema` (incl. `tamper_detected`, `in_memory_only: true`, zero raw IV/tag/ciphertext/plaintext).
+     - `GET /v1/golive/readiness` enforces `GOLIVE_READ_ROLES` (`TECH -> 403`), probes storage writability cleanly via containment-checked temp file write/unlink, queries ONLY metadata columns (`provider, masked_preview, account_label, is_active, last_verified_at`) on `shop_integrations` plus `qbo_sync_settings.coa_mapping_jsonb` key count and boolean env presence (zero secrets read or echoed).
+3. **Guardrail #3 (Zero-Write CSV Dry-Run & Deterministic Print Calibration):**
+   - Verified `POST /v1/golive/import-dry-run` executes `SET TRANSACTION READ ONLY` inside `runTenantTx`, uses `analyzeCsvDryRunRows` ([packages/finance/src/golive.ts](file:///Users/zacharyzell/OpenMechanic/packages/finance/src/golive.ts)) with `parseMoneyCentsFromCsv` (`parseDecimalScaled` `BigInt` integer cents, zero float math), separates `INTRA_CSV` vs. `EXISTING_DB` duplicates, and validates ISO 3779 VIN format + `validateVinCheckDigit`.
+   - Verified `GET /v1/golive/print-calibration/:format` enforces `TECH -> 403`, rejects invalid formats (`400`), and serves deterministic payloads across `thermal_80mm`, `oil_sticker`, and `key_tag` paired with [GoLiveHubClient.tsx](file:///Users/zacharyzell/OpenMechanic/apps/web/src/components/counter/golive/GoLiveHubClient.tsx) calibration preview cards (`print:col-span-12`).
+4. **Guardrail #4 (Non-Regression, Android Bump, Docs & Hygiene):**
+   - Verified `0` diff lines inside `seedTwoShops()` in [seed.ts](file:///Users/zacharyzell/OpenMechanic/packages/db/src/seed.ts), `0`-diff [enums.ts](file:///Users/zacharyzell/OpenMechanic/packages/contracts/src/enums.ts) (`RoleCodeValues` `6`, `IdempotencyScopeValues` `11`, `InventoryMovementTypeValues` `9`), [apps/android/app/build.gradle.kts](file:///Users/zacharyzell/OpenMechanic/apps/android/app/build.gradle.kts) bumped to `versionCode = 12400` / `versionName = "1.24.0"`, `./gradlew :app:testDebugUnitTest` `BUILD SUCCESSFUL` (cross-verified `#526`: `21/21` JUnit passing), `96/96` README PNGs present (`MISSING=0`), Section 24 in [docs/CROSS-PLATFORM.md](file:///Users/zacharyzell/OpenMechanic/docs/CROSS-PLATFORM.md), `DEBRAND_CLEAN`, and `NO_SECRET_LITERALS_OK`.
+
+### 2. Independent Build, Test & Visual Verification Evidence
+- **Direct Typecheck, Build & Full Workspace Suite (`task-1988` / `pnpm test`):**
+  - `pnpm typecheck`: `9/9` packages (`0` errors).
+  - `pnpm build`: `9/9` packages (`34/34` Next.js static pages).
+  - `pnpm test` (`50/50` files, `281/281` tests across workspaces: `@openmechanic/contracts` `7/7` `57/57`, `@openmechanic/db` `1/1` `7/7`, `@openmechanic/finance` `11/11` `49/49` incl. `Property 16` `10,000` runs, `@openmechanic/adapters` `2/2` `20/20`, `@openmechanic/worker` `1/1` `14/14`, `@openmechanic/rls-tests` `4/4` `44/44`, `@openmechanic/api` `24/24` `90/90`).
+  - Fresh uncached targeted Vitest runs: `contracts/tests/v124.test.ts` (`3/3`), `finance/tests/golive.test.ts` + `golive.property.test.ts` (`5/5`, `Property 16` `436ms`), `@openmechanic/rls-tests` (`44/44`), `api/tests/golive.test.ts` (`3/3`), and `tests/e2e/stage26-v124.spec.ts` (`1/1` passed in `14.86s`, `0` full-ruleset Axe violations & `0px` horizontal overflow across `1440px`/`720px`/`344px` in Daylight & Under-Lift). Cross-verified full `pnpm --filter @openmechanic/e2e test:e2e` report (`#524`: `25/25` specs, `64/64` tests).
+- **1:1 Visual Screenshot Inspection (all 6 V1.24 PNGs in `docs/screenshots/`):**
+  - Directly inspected `Z69-golive-scorecard-light-1440.png`, `Z69-golive-scorecard-dark-1440.png`, `Z69-golive-backup-csv-light-1440.png`, `Z69-golive-print-integrations-dark-1440.png`, `Z69-golive-mobile-344.png`, and `Z69-closeup-print-calibration-light.png` 1:1 — crisp Daylight & Under-Lift contrast, `97%` Readiness Scorecard (`7 Pass`, `1 Warn`, `0 Blocking`), `Head: 0024_golive_backup_and_diagnostics.sql` wrapping cleanly at `344px` with `0` clipping and `0px` overflow, AES-256-GCM drill (`39,272 bytes`, `4 ms`, `PASSED` + tampered `FAILED` history & exact 8-table counts), CSV Dry-Run Validator (`3` rows, `2` warnings, `1` error, `2 (2/0)` duplicates), sharp 80mm thermal receipt calibration sheet (`ro_number: 1099`, `$264.60`), and masked-only Integration Pre-Flight cards (`Twilio AC_V****_SID`, `Zero Raw Secrets`).
+
+### 3. Final Release Clearance
+All Part XLV Gate 1 guardrails and V1.24 Gate 2 migration/RLS, AES-256-GCM backup-drill, zero-write CSV dry-run, print calibration, zero-secret pre-flight, Android `1.24.0` (`12400`), test, documentation, and visual checks are satisfied. **OpenMechanic V1.24 (`v0.24.0`) is cleared for release.**
+
+
+
 
 
 

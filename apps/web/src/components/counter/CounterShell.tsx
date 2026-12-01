@@ -35,6 +35,7 @@ import {
   Menu,
   MessageSquare,
   Package,
+  Rocket,
   Search,
   Settings,
   ShieldCheck,
@@ -406,6 +407,8 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
                 ? 'Money & Reports'
                 : pathname.startsWith('/counter/enterprise')
                   ? 'Multi-Location Rollup & Transfers'
+                : pathname.startsWith('/counter/go-live')
+                  ? 'Go-Live Readiness'
                 : pathname.startsWith('/counter/import')
                   ? 'Import Old Data'
                   : pathname.startsWith('/counter/onboarding')
@@ -533,6 +536,10 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
         session.activeShop.role_code === 'PARTS_MANAGER'),
   );
 
+  const canSeeGoLiveNav = Boolean(
+    session?.activeShop.role_code && session.activeShop.role_code !== 'TECH',
+  );
+
   const shopOfficeLinks: Array<{
     href: string;
     label: string;
@@ -550,6 +557,18 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
             active: pathname.startsWith('/counter/enterprise'),
             Icon: Building2,
             testId: 'nav-enterprise',
+          },
+        ]
+      : []),
+    ...(canSeeGoLiveNav
+      ? [
+          {
+            href: '/counter/go-live',
+            label: 'Go-Live Readiness',
+            shortcut: null,
+            active: pathname.startsWith('/counter/go-live'),
+            Icon: Rocket,
+            testId: 'nav-golive',
           },
         ]
       : []),

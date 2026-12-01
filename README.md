@@ -2,7 +2,7 @@
 
 An all-in-one, self-hostable and cloud-ready open-source **Shop Management System (SMS)**, **Bay Digital Vehicle Inspection (DVI) PWA**, **Customer Approval & Payment Portal**, and **Parts Procurement & Core-Return Ledger** for independent automotive repair shops.
 
-> **Release V1.22 (`v0.22.0`) — After-Hours Key-Drop Kiosk, Courtesy Loaner Agreements & Shuttle Dispatch (`Z67`)** — Adds the unauthenticated public **`/kiosk/[slug]`** after-hours drop-box flow (QR/tablet check-in, `<SignaturePad />` with SVG XSS firewall & raster-only walkaround photos, 64 KB payload cap & sliding-window rate limits, and `KD-*` Key-Tag Receipt) and the staff **`/counter/loaners`** 3-tab hub ([Section 22](docs/CROSS-PLATFORM.md#22-after-hours-key-drop-kiosk-loaner-agreements--shuttle-dispatch-v0220)): **After-Hours Kiosk** with atomic **Convert to RO**, **Loaner Fleet & Agreements** with compliance tracking, mutex vehicle checkout (`uq_loaner_agreements_active_vehicle`), printable `/counter/loaners/agreements/[id]/print`, and `BigInt` odometer/fuel/late fee return calculator, and **Shuttle Dispatch** with driver assignment & ride lifecycle controls — backed by PG17 migration `0022_kiosk_loaners_and_shuttle.sql` (`resolve_shop_kiosk_slug`, `uq_loaner_agreements_active_vehicle`, `ENABLE + FORCE RLS`), building on V1.21 Warranty Split Billing & Cores/RMAs/Sublets, V1.20 Commercial Fleet Portal, V1.19 Live OBD-II Scanner & Plate-to-VIN, V1.18 Weekly-First Payroll, and V1.17 Role-Based Onboarding.
+> **Release V1.23 (`v0.23.0`) — Multi-Location Owner Rollup Dashboard & Inter-Shop Parts Transfers (`Z68`)** — Adds **`/counter/enterprise`** (`nav-enterprise`, gated to `OWNER | MANAGER | BOOKKEEPER | PARTS_MANAGER`) ([Section 23](docs/CROSS-PLATFORM.md#23-multi-location-owner-rollup--inter-shop-parts-transfers-v0230)): **Executive KPI Ribbon** (Consolidated Revenue, ARO, Consolidated GP%, Parts GP%, Effective Labor Rate, Tech Efficiency %, Org Stockroom Value & Open WIP), **Side-by-Side Location Benchmarking** (*Shop A* + *Petaluma Branch*), `30D`/`90D`/`YTD` date presets, formula-safe RFC-4180 CSV export, and atomic **Inter-Shop Parts Transfers** (`REQUESTED -> APPROVED -> IN_TRANSIT -> RECEIVED` with weighted moving average cost, strict stock conservation, and immutable `TRANSFER_OUT` / `TRANSFER_IN` inventory movements) — backed by PG17 migration `0023_multi_location_and_transfers.sql` (`uq_shops_id_org` cross-org isolation, dual-shop `FORCE RLS`, and `SECURITY DEFINER` RPCs `get_user_org_authorized_shops` & `get_org_shop_rollup_metrics`), building on V1.22 After-Hours Key-Drop Kiosk, V1.21 Warranty Split Billing & Cores/RMAs/Sublets, V1.20 Commercial Fleet Portal, V1.19 Live OBD-II Scanner & Plate-to-VIN, and V1.18 Weekly-First Payroll.
 
 ---
 
@@ -226,6 +226,20 @@ An all-in-one, self-hostable and cloud-ready open-source **Shop Management Syste
 | --- | --- |
 | ![Shuttle Dispatch Light 1440](docs/screenshots/Z67-shuttle-dispatch-light-1440.png) | ![Loaner Return Math Dark](docs/screenshots/Z67-closeup-loaner-return-math-dark.png) |
 
+### Multi-Location Owner Rollup & Inter-Shop Parts Transfers (Z68)
+
+| Multi-Location Rollup `/counter/enterprise` (`Daylight Light`, 1440px) | Multi-Location Rollup `/counter/enterprise` (`Under-Lift Dark`, 1440px) |
+| --- | --- |
+| ![Enterprise Rollup Light 1440](docs/screenshots/Z68-enterprise-rollup-light-1440.png) | ![Enterprise Rollup Dark 1440](docs/screenshots/Z68-enterprise-rollup-dark-1440.png) |
+
+| Inter-Shop Parts Transfers (`Daylight Light`, 1440px) | Multi-Location Mobile (`344px` Foldable) |
+| --- | --- |
+| ![Enterprise Transfers Light 1440](docs/screenshots/Z68-enterprise-transfers-light-1440.png) | ![Enterprise Mobile 344](docs/screenshots/Z68-enterprise-mobile-344.png) |
+
+| Executive KPI & Branch Benchmark (`Under-Lift Dark`) | Atomic Transfer Flow (`Daylight Light`) |
+| --- | --- |
+| ![KPI Benchmark Dark](docs/screenshots/Z68-closeup-kpi-benchmark-dark.png) | ![Transfer Flow Light](docs/screenshots/Z68-closeup-transfer-flow-light.png) |
+
 ---
 
 ## Quick Start
@@ -243,6 +257,7 @@ Prerequisites for native builds: **Node.js >= 22**, **pnpm >= 10** (`pnpm@12.23.
 | **Native Android APK (`API 35`)** | `bash scripts/build-android-apk.sh --out-dir /tmp/openmechanic-v0.20.0 --apk-name OpenMechanic-android.apk` | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#20-commercial-fleet-manager-portal-pm-schedules--consolidated-billing-v0200) · [`build-android-apk.sh`](scripts/build-android-apk.sh) |
 | **Warranty, Cores & Sublets (`v0.21.0`)** | Open `/counter/warranties` (`Daily Desk -> Warranty, Cores & Sublets`) or inline inside `/counter/ro/[id]` | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#21-warranty-split-billing-core-rma-returns--sublets-v0210) |
 | **Kiosk, Loaners & Shuttle (`v0.22.0`)** | Open `/kiosk/[slug]` for after-hours key drop or `/counter/loaners` for Loaner Fleet & Shuttle Dispatch | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#22-after-hours-key-drop-kiosk-loaner-agreements--shuttle-dispatch-v0220) |
+| **Multi-Location Enterprise (`v0.23.0`)** | Open `/counter/enterprise` (`Shop Office -> Multi-Location`) for multi-shop KPIs & inter-shop parts transfers | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#23-multi-location-owner-rollup--inter-shop-parts-transfers-v0230) |
 
 ### Manual Local Development
 

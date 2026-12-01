@@ -602,6 +602,8 @@ export const InventoryMovementTypeValues = [
   'RO_CONSUME',
   'CYCLE_COUNT',
   'ADJUSTMENT',
+  'TRANSFER_OUT',
+  'TRANSFER_IN',
 ] as const;
 export const InventoryMovementTypeSchema = z.enum(InventoryMovementTypeValues);
 export type InventoryMovementType = z.infer<typeof InventoryMovementTypeSchema>;

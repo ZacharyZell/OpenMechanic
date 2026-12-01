@@ -2488,3 +2488,72 @@ export const shuttleRequests = pgTable('shuttle_requests', {
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
+
+// ============================================================================
+// 30. V1.23 Multi-Location Rollup & Inter-Shop Parts Transfers
+// ============================================================================
+
+export const interShopTransfers = pgTable('inter_shop_transfers', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  organizationId: uuid('organization_id')
+    .notNull()
+    .references(() => organizations.id, { onDelete: 'restrict' }),
+  transferNumber: text('transfer_number').notNull(),
+  fromShopId: uuid('from_shop_id')
+    .notNull()
+    .references(() => shops.id, { onDelete: 'restrict' }),
+  toShopId: uuid('to_shop_id')
+    .notNull()
+    .references(() => shops.id, { onDelete: 'restrict' }),
+  status: text('status').notNull().default('REQUESTED'),
+  totalCostCents: bigint('total_cost_cents', { mode: 'bigint' }).notNull().default(0n),
+  notes: text('notes'),
+  requestedByUserId: uuid('requested_by_user_id').references(() => users.id, {
+    onDelete: 'set null',
+  }),
+  approvedByUserId: uuid('approved_by_user_id').references(() => users.id, {
+    onDelete: 'set null',
+  }),
+  shippedByUserId: uuid('shipped_by_user_id').references(() => users.id, {
+    onDelete: 'set null',
+  }),
+  receivedByUserId: uuid('received_by_user_id').references(() => users.id, {
+    onDelete: 'set null',
+  }),
+  cancelledByUserId: uuid('cancelled_by_user_id').references(() => users.id, {
+    onDelete: 'set null',
+  }),
+  requestedAt: timestamp('requested_at', { withTimezone: true }).notNull().defaultNow(),
+  approvedAt: timestamp('approved_at', { withTimezone: true }),
+  shippedAt: timestamp('shipped_at', { withTimezone: true }),
+  receivedAt: timestamp('received_at', { withTimezone: true }),
+  cancelledAt: timestamp('cancelled_at', { withTimezone: true }),
+  cancelReason: text('cancel_reason'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const interShopTransferLines = pgTable('inter_shop_transfer_lines', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  transferId: uuid('transfer_id')
+    .notNull()
+    .references(() => interShopTransfers.id, { onDelete: 'cascade' }),
+  sourceStockItemId: uuid('source_stock_item_id')
+    .notNull()
+    .references(() => inventoryItems.id, { onDelete: 'restrict' }),
+  destinationStockItemId: uuid('destination_stock_item_id').references(
+    () => inventoryItems.id,
+    { onDelete: 'set null' },
+  ),
+  sku: text('sku').notNull(),
+  brand: text('brand'),
+  description: text('description').notNull(),
+  qtyRequestedMicro: bigint('qty_requested_micro', { mode: 'bigint' }).notNull(),
+  qtyShippedMicro: bigint('qty_shipped_micro', { mode: 'bigint' }).notNull().default(0n),
+  qtyReceivedMicro: bigint('qty_received_micro', { mode: 'bigint' }).notNull().default(0n),
+  unitCostCents: bigint('unit_cost_cents', { mode: 'bigint' }).notNull().default(0n),
+  lineCostCents: bigint('line_cost_cents', { mode: 'bigint' }).notNull().default(0n),
+  sortOrder: integer('sort_order').notNull().default(0),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});

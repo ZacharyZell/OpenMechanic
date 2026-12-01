@@ -5,6 +5,7 @@ import {
   seedV120FleetDemo,
   seedV121WarrantyCoreDemo,
   seedV122KioskLoanerDemo,
+  seedV123MultiShopDemo,
   withTenantTx,
 } from '@openmechanic/db';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -2010,6 +2011,206 @@ describe('Stage 2A Cross-Tenant RLS Penetration & Least-Privilege Role Enforceme
       await nullShopClient.query('ROLLBACK');
     } finally {
       nullShopClient.release();
+    }
+  });
+
+  it('enforces V1.23 dual-shop FORCE RLS on inter_shop_transfers & inter_shop_transfer_lines (from_shop_id OR to_shop_id), Shop B isolation, om_portal 42501 denials, same-org FK guard, and 22P02-safe portal_guest/empty/NULL fail-closed handling', async () => {
+    const { orgAId, shopAId, shopBId, advisorAId, advisorBId, multiShopOwnerId } = pg.seed;
+    const v123 = await seedV123MultiShopDemo(pg.adminPool, pg.seed);
+
+    // 1. Verify ENABLE + FORCE ROW LEVEL SECURITY and UUID-regex CASE policy on both V1.23 tables
+    const v123Tables = ['inter_shop_transfers', 'inter_shop_transfer_lines'] as const;
+    const rlsRes = await pg.adminPool.query<{
+      relname: string;
+      relrowsecurity: boolean;
+      relforcerowsecurity: boolean;
+    }>(
+      `SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity
+       FROM pg_class c
+       JOIN pg_namespace n ON n.oid = c.relnamespace
+       WHERE n.nspname = 'public' AND c.relname = ANY($1::text[])
+       ORDER BY c.relname`,
+      [v123Tables],
+    );
+    expect(rlsRes.rows).toHaveLength(2);
+    for (const row of rlsRes.rows) {
+      expect(row.relrowsecurity, `${row.relname} must enable RLS`).toBe(true);
+      expect(row.relforcerowsecurity, `${row.relname} must FORCE RLS`).toBe(true);
+    }
+
+    const policyRes = await pg.adminPool.query<{
+      tablename: string;
+      policyname: string;
+      qual: string;
+      with_check: string;
+    }>(
+      `SELECT tablename, policyname, qual, with_check
+       FROM pg_policies
+       WHERE schemaname = 'public' AND tablename = ANY($1::text[])
+       ORDER BY tablename`,
+      [v123Tables],
+    );
+    expect(policyRes.rows).toHaveLength(2);
+    for (const pol of policyRes.rows) {
+      expect(pol.policyname).toBe('tenant_isolation');
+      expect(pol.qual).toContain('~*');
+      expect(pol.qual).toContain('from_shop_id');
+      expect(pol.qual).toContain('to_shop_id');
+      expect(pol.with_check).toContain('~*');
+    }
+
+    // 2. Both Shop A (from_shop_id) and Petaluma Branch (to_shop_id) see TRF-2026-001 & its lines via om_app
+    const shopATransferRows = await withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+      const trf = await client.query<{ id: string; transfer_number: string }>(
+        `SELECT id, transfer_number FROM inter_shop_transfers WHERE id = $1`,
+        [v123.transferId],
+      );
+      const lines = await client.query<{ id: string; sku: string }>(
+        `SELECT id, sku FROM inter_shop_transfer_lines WHERE transfer_id = $1`,
+        [v123.transferId],
+      );
+      return { trf: trf.rows, lines: lines.rows };
+    });
+    expect(shopATransferRows.trf).toHaveLength(1);
+    expect(shopATransferRows.trf[0]!.transfer_number).toBe('TRF-2026-001');
+    expect(shopATransferRows.lines).toHaveLength(1);
+    expect(shopATransferRows.lines[0]!.sku).toBe('ACD-18A2802');
+
+    const shopA2TransferRows = await withTenantTx(
+      pg.appPool,
+      v123.shopA2Id,
+      v123.partsUserId,
+      async (client) => {
+        const trf = await client.query<{ id: string; transfer_number: string }>(
+          `SELECT id, transfer_number FROM inter_shop_transfers WHERE id = $1`,
+          [v123.transferId],
+        );
+        const lines = await client.query<{ id: string; sku: string }>(
+          `SELECT id, sku FROM inter_shop_transfer_lines WHERE transfer_id = $1`,
+          [v123.transferId],
+        );
+        return { trf: trf.rows, lines: lines.rows };
+      },
+    );
+    expect(shopA2TransferRows.trf).toHaveLength(1);
+    expect(shopA2TransferRows.lines).toHaveLength(1);
+
+    const shopASourceItemId = (
+      await pg.adminPool.query<{ id: string }>(
+        `SELECT id FROM inventory_items WHERE shop_id = $1 AND sku = 'ACD-18A2802' LIMIT 1`,
+        [shopAId],
+      )
+    ).rows[0]!.id;
+
+    // 3. Shop B (both advisorB and multiShopOwner switched into Shop B) sees 0 Shop A/A2 transfers & lines
+    for (const actorId of [advisorBId, multiShopOwnerId]) {
+      await withTenantTx(pg.appPool, shopBId, actorId, async (client) => {
+        const trfRes = await client.query(`SELECT id FROM inter_shop_transfers`);
+        expect(trfRes.rows, `Shop B actor ${actorId} must see 0 Org A transfers`).toHaveLength(0);
+
+        const lineRes = await client.query(`SELECT id FROM inter_shop_transfer_lines`);
+        expect(lineRes.rows, `Shop B actor ${actorId} must see 0 Org A transfer lines`).toHaveLength(0);
+
+        const updTrf = await client.query(
+          `UPDATE inter_shop_transfers SET notes = 'hijacked' WHERE id = $1`,
+          [v123.transferId],
+        );
+        expect(updTrf.rowCount).toBe(0);
+
+        const delTrf = await client.query(
+          `DELETE FROM inter_shop_transfers WHERE id = $1`,
+          [v123.transferId],
+        );
+        expect(delTrf.rowCount).toBe(0);
+
+        const delLines = await client.query(
+          `DELETE FROM inter_shop_transfer_lines WHERE transfer_id = $1`,
+          [v123.transferId],
+        );
+        expect(delLines.rowCount).toBe(0);
+      });
+    }
+
+    // Cross-org INSERT from Shop B targeting Shop A <-> Shop A2 fails closed with 42501
+    await expect(
+      withTenantTx(pg.appPool, shopBId, advisorBId, async (client) => {
+        await client.query(
+          `INSERT INTO inter_shop_transfers (
+             organization_id, transfer_number, from_shop_id, to_shop_id, status
+           ) VALUES ($1, 'TRF-CROSS-ORG', $2, $3, 'REQUESTED')`,
+          [orgAId, shopAId, v123.shopA2Id],
+        );
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    await expect(
+      withTenantTx(pg.appPool, shopBId, advisorBId, async (client) => {
+        await client.query(
+          `INSERT INTO inter_shop_transfer_lines (
+             transfer_id, source_stock_item_id, sku, description, qty_requested_micro
+           ) VALUES ($1, $2, 'CROSS-SKU', 'Cross-org line', 10000)`,
+          [v123.transferId, shopASourceItemId],
+        );
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    // Same-org composite FK rejects cross-org Shop A -> Shop B transfer even as admin
+    await expect(
+      pg.adminPool.query(
+        `INSERT INTO inter_shop_transfers (
+           organization_id, transfer_number, from_shop_id, to_shop_id, status
+         ) VALUES ($1, 'TRF-CROSS-FK', $2, $3, 'REQUESTED')`,
+        [orgAId, shopAId, shopBId],
+      ),
+    ).rejects.toMatchObject({ code: '23503' });
+
+    // 4. om_portal is denied 42501 on SELECT, INSERT, UPDATE, DELETE on both V1.23 tables
+    const portalStmts = [
+      `SELECT id FROM inter_shop_transfers LIMIT 1`,
+      `SELECT id FROM inter_shop_transfer_lines LIMIT 1`,
+      `INSERT INTO inter_shop_transfers (organization_id, transfer_number, from_shop_id, to_shop_id) VALUES ('${orgAId}'::uuid, 'TRF-PORTAL', '${shopAId}'::uuid, '${v123.shopA2Id}'::uuid)`,
+      `INSERT INTO inter_shop_transfer_lines (transfer_id, source_stock_item_id, sku, description, qty_requested_micro) VALUES ('${v123.transferId}'::uuid, '${shopASourceItemId}'::uuid, 'PORTAL', 'Portal', 10000)`,
+      `UPDATE inter_shop_transfers SET status = 'CANCELLED' WHERE id = '${v123.transferId}'::uuid`,
+      `UPDATE inter_shop_transfer_lines SET qty_received_micro = 10000 WHERE transfer_id = '${v123.transferId}'::uuid`,
+      `DELETE FROM inter_shop_transfers WHERE id = '${v123.transferId}'::uuid`,
+      `DELETE FROM inter_shop_transfer_lines WHERE transfer_id = '${v123.transferId}'::uuid`,
+    ];
+    for (const sql of portalStmts) {
+      await expect(pg.portalPool.query(sql)).rejects.toMatchObject({ code: '42501' });
+    }
+
+    // 5. 'portal_guest', non-UUID strings, empty string '', and NULL app.current_shop_id never raise 22P02 and fail closed
+    for (const badShopSetting of ['portal_guest', 'not-a-uuid', '', null] as const) {
+      const client = await pg.appPool.connect();
+      try {
+        await client.query('BEGIN');
+        if (badShopSetting === null) {
+          await client.query(`SELECT set_config('app.current_shop_id', '', true)`);
+          await client.query(`RESET app.current_shop_id`);
+        } else {
+          await client.query(`SELECT set_config('app.current_shop_id', $1, true)`, [badShopSetting]);
+        }
+        await client.query(`SELECT set_config('app.current_user_id', 'portal_guest', true)`);
+
+        const trfRes = await client.query(`SELECT id FROM inter_shop_transfers`);
+        expect(trfRes.rows, `setting=${String(badShopSetting)} must return 0 transfers`).toHaveLength(0);
+
+        const lineRes = await client.query(`SELECT id FROM inter_shop_transfer_lines`);
+        expect(lineRes.rows, `setting=${String(badShopSetting)} must return 0 lines`).toHaveLength(0);
+
+        await expect(
+          client.query(
+            `INSERT INTO inter_shop_transfers (
+               organization_id, transfer_number, from_shop_id, to_shop_id, status
+             ) VALUES ($1, 'TRF-FAIL-CLOSED', $2, $3, 'REQUESTED')`,
+            [orgAId, shopAId, v123.shopA2Id],
+          ),
+        ).rejects.toMatchObject({ code: '42501' });
+
+        await client.query('ROLLBACK');
+      } finally {
+        client.release();
+      }
     }
   });
 });

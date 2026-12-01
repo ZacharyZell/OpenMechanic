@@ -7,7 +7,7 @@ import {
   TenantSecretCryptoError,
   type EncryptedSecretEnvelope,
 } from '@openmechanic/contracts';
-import { seedV120FleetDemo, withTenantTx } from '@openmechanic/db';
+import { seedV120FleetDemo, seedV123MultiShopDemo, withTenantTx } from '@openmechanic/db';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startEphemeralPg17, type EphemeralPgCluster } from './pg-harness.js';
 
@@ -419,5 +419,119 @@ describe('Stage 2A SECURITY DEFINER Hardening & Tenant Secret Encryption AAD/Rot
       retailHash,
     ]);
     expect(retailRes.rows).toHaveLength(0);
+  });
+
+  it('verifies V1.23 get_user_org_authorized_shops & get_org_shop_rollup_metrics SECURITY DEFINER hardening, org isolation, and RBAC enforcement', async () => {
+    const { orgAId, orgBId, shopAId, shopBId, advisorAId, techAId, multiShopOwnerId } = pg.seed;
+    const v123 = await seedV123MultiShopDemo(pg.adminPool, pg.seed);
+
+    // 1. Metadata & privilege hardening check on both V1.23 SECURITY DEFINER functions
+    const fnRes = await pg.adminPool.query<{
+      proname: string;
+      prosecdef: boolean;
+      proconfig: string[] | null;
+      public_exec: boolean;
+      app_exec: boolean;
+      portal_exec: boolean;
+    }>(
+      `SELECT
+         p.proname,
+         p.prosecdef,
+         p.proconfig,
+         has_function_privilege('public', p.oid, 'EXECUTE') AS public_exec,
+         has_function_privilege('om_app', p.oid, 'EXECUTE') AS app_exec,
+         has_function_privilege('om_portal', p.oid, 'EXECUTE') AS portal_exec
+       FROM pg_proc p
+       JOIN pg_namespace n ON n.oid = p.pronamespace
+       WHERE n.nspname = 'public'
+         AND p.proname IN ('get_user_org_authorized_shops', 'get_org_shop_rollup_metrics')
+       ORDER BY p.proname`,
+    );
+
+    expect(fnRes.rows).toHaveLength(2);
+    for (const fn of fnRes.rows) {
+      expect(fn.prosecdef, `${fn.proname} must be SECURITY DEFINER`).toBe(true);
+      expect(fn.proconfig ?? [], `${fn.proname} must pin search_path`).toContain(
+        'search_path=pg_catalog, public',
+      );
+      expect(fn.public_exec, `PUBLIC must not execute ${fn.proname}`).toBe(false);
+      expect(fn.portal_exec, `om_portal must not execute ${fn.proname}`).toBe(false);
+      expect(fn.app_exec, `om_app must be able to execute ${fn.proname}`).toBe(true);
+    }
+
+    // 2. om_portal fails with 42501 when calling either V1.23 function
+    await expect(
+      pg.portalPool.query('SELECT * FROM public.get_user_org_authorized_shops($1, $2)', [
+        multiShopOwnerId,
+        orgAId,
+      ]),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    await expect(
+      pg.portalPool.query(
+        `SELECT * FROM public.get_org_shop_rollup_metrics($1, $2, now() - interval '30 days', now() + interval '1 day')`,
+        [multiShopOwnerId, orgAId],
+      ),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    // 3. multiShopOwner on orgAId sees ONLY Shop A & Petaluma Branch (zero Org B / Shop B leak)
+    const ownerShopsRes = await pg.appPool.query<{
+      shop_id: string;
+      organization_id: string;
+      shop_name: string;
+      role_code: string;
+    }>('SELECT * FROM public.get_user_org_authorized_shops($1, $2)', [multiShopOwnerId, orgAId]);
+
+    expect(ownerShopsRes.rows.map((r) => r.shop_id).sort()).toEqual(
+      [shopAId, v123.shopA2Id].sort(),
+    );
+    expect(ownerShopsRes.rows.every((r) => r.organization_id === orgAId)).toBe(true);
+    expect(ownerShopsRes.rows.some((r) => r.shop_id === shopBId)).toBe(false);
+    expect(ownerShopsRes.rows.map((r) => r.shop_name)).toContain('Petaluma Branch');
+
+    const ownerRollupRes = await pg.appPool.query<{
+      shop_id: string;
+      shop_name: string;
+      invoiced_total_cents: string;
+      closed_invoice_count: string;
+    }>(
+      `SELECT shop_id, shop_name, invoiced_total_cents::text, closed_invoice_count::text
+       FROM public.get_org_shop_rollup_metrics($1, $2, now() - interval '30 days', now() + interval '1 day')`,
+      [multiShopOwnerId, orgAId],
+    );
+
+    expect(ownerRollupRes.rows.map((r) => r.shop_id).sort()).toEqual(
+      [shopAId, v123.shopA2Id].sort(),
+    );
+    expect(ownerRollupRes.rows.some((r) => r.shop_id === shopBId)).toBe(false);
+    const petalumaRollup = ownerRollupRes.rows.find((r) => r.shop_id === v123.shopA2Id)!;
+    expect(Number(petalumaRollup.closed_invoice_count)).toBeGreaterThanOrEqual(1);
+    expect(Number(petalumaRollup.invoiced_total_cents)).toBeGreaterThanOrEqual(48950);
+
+    // 4. techA gets 0 rows from get_org_shop_rollup_metrics
+    const techRollupRes = await pg.appPool.query(
+      `SELECT * FROM public.get_org_shop_rollup_metrics($1, $2, now() - interval '30 days', now() + interval '1 day')`,
+      [techAId, orgAId],
+    );
+    expect(techRollupRes.rows).toHaveLength(0);
+
+    // 5. advisorA on orgBId gets 0 rows from both RPCs (and advisorA on orgAId gets 0 rollup rows)
+    const advisorOrgBShops = await pg.appPool.query(
+      'SELECT * FROM public.get_user_org_authorized_shops($1, $2)',
+      [advisorAId, orgBId],
+    );
+    expect(advisorOrgBShops.rows).toHaveLength(0);
+
+    const advisorOrgBRollup = await pg.appPool.query(
+      `SELECT * FROM public.get_org_shop_rollup_metrics($1, $2, now() - interval '30 days', now() + interval '1 day')`,
+      [advisorAId, orgBId],
+    );
+    expect(advisorOrgBRollup.rows).toHaveLength(0);
+
+    const advisorOrgARollup = await pg.appPool.query(
+      `SELECT * FROM public.get_org_shop_rollup_metrics($1, $2, now() - interval '30 days', now() + interval '1 day')`,
+      [advisorAId, orgAId],
+    );
+    expect(advisorOrgARollup.rows).toHaveLength(0);
   });
 });

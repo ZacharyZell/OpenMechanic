@@ -3115,6 +3115,9 @@ export async function seedGenuineMotorsDemoExtras(pool: Pool, seed: SeedResult):
 
   // V1.22 After-Hours Key-Drop Kiosk, Loaner Car Agreements & Shuttle Dispatch
   await seedV122KioskLoanerDemo(pool, seed);
+
+  // V1.23 Multi-Location Owner Rollup & Inter-Shop Parts Transfers
+  await seedV123MultiShopDemo(pool, seed);
 }
 
 export interface SeedV113DemoExtrasResult {
@@ -5061,6 +5064,513 @@ export async function seedV122KioskLoanerDemo(
       loanerVehicleIds: loanerRows.rows.map((r) => r.id),
       loanerAgreementId,
       shuttleRequestIds,
+    };
+  } catch (err) {
+    if (isPool) {
+      try {
+        await client.query('ROLLBACK');
+      } catch {
+        // ignore rollback error
+      }
+    }
+    throw err;
+  } finally {
+    if (isPool) {
+      client.release();
+    }
+  }
+}
+
+export interface SeedV123MultiShopDemoResult {
+  orgAId: string;
+  shopAId: string;
+  shopA2Id: string;
+  partsUserId: string;
+  transferId: string;
+}
+
+/**
+ * Idempotently populates V1.23 Multi-Location Enterprise Rollup & Inter-Shop Parts Transfer demo data:
+ * creates Shop A2 ("Petaluma Branch") inside Org A (never touching Org B), grants OWNER / SERVICE_ADVISOR
+ * / PARTS_MANAGER roles across Shop A & Shop A2, seeds Shop A2 stockroom items + closed invoice & WIP RO,
+ * and creates seeded transfer TRF-2026-001. Leaves seedTwoShops() completely untouched.
+ */
+export async function seedV123MultiShopDemo(
+  poolOrClient: Pool | PoolClient,
+  seed?: Partial<SeedResult>,
+): Promise<SeedV123MultiShopDemoResult> {
+  const isPool = !(
+    'release' in poolOrClient && typeof (poolOrClient as PoolClient).release === 'function'
+  );
+  const client: PoolClient = isPool
+    ? await (poolOrClient as Pool).connect()
+    : (poolOrClient as PoolClient);
+
+  try {
+    if (isPool) {
+      await client.query('BEGIN');
+    }
+
+    const shopARow = seed?.shopAId
+      ? (
+          await client.query<{
+            id: string;
+            organization_id: string;
+            public_slug: string | null;
+          }>(
+            `SELECT id, organization_id, public_slug FROM public.shops WHERE id = $1 LIMIT 1`,
+            [seed.shopAId],
+          )
+        ).rows[0]!
+      : (
+          await client.query<{
+            id: string;
+            organization_id: string;
+            public_slug: string | null;
+          }>(
+            `SELECT id, organization_id, public_slug FROM public.shops ORDER BY created_at ASC LIMIT 1`,
+          )
+        ).rows[0]!;
+
+    const shopAId = shopARow.id;
+    const orgAId = seed?.orgAId ?? shopARow.organization_id;
+    const branchSlug = shopARow.public_slug
+      ? `${shopARow.public_slug}-petaluma`
+      : 'branch-petaluma';
+
+    const multiShopOwnerId =
+      seed?.multiShopOwnerId ??
+      (
+        await client.query<{ id: string }>(
+          `SELECT id FROM public.users WHERE lower(btrim(email)) = 'owner@multishop.local' LIMIT 1`,
+        )
+      ).rows[0]?.id ??
+      null;
+
+    const advisorAId =
+      seed?.advisorAId ??
+      (
+        await client.query<{ id: string }>(
+          `SELECT id FROM public.users WHERE lower(btrim(email)) = 'advisor@shopa.local' LIMIT 1`,
+        )
+      ).rows[0]?.id ??
+      (
+        await client.query<{ user_id: string }>(
+          `SELECT usr.user_id FROM public.user_shop_roles usr
+           JOIN public.roles r ON r.id = usr.role_id
+           WHERE usr.shop_id = $1 AND r.code IN ('SERVICE_ADVISOR', 'MANAGER', 'OWNER')
+           ORDER BY usr.created_at ASC LIMIT 1`,
+          [shopAId],
+        )
+      ).rows[0]!.user_id;
+
+    // 1. Idempotently find or insert Shop A2 (Petaluma Branch) inside orgAId
+    let shopA2Id = (
+      await client.query<{ id: string }>(
+        `SELECT id FROM public.shops
+         WHERE organization_id = $1 AND (public_slug = $2 OR name = 'Petaluma Branch')
+         ORDER BY created_at ASC LIMIT 1`,
+        [orgAId, branchSlug],
+      )
+    ).rows[0]?.id;
+
+    if (!shopA2Id) {
+      shopA2Id = (
+        await client.query<{ id: string }>(
+          `INSERT INTO public.shops (
+             organization_id, name, public_slug, phone, address, state_code, compliance_profile,
+             state_reg_label, state_reg_number, timezone, next_ro_number, next_invoice_number
+           ) VALUES (
+             $1, 'Petaluma Branch', $2, '+17075550144', '1200 Petaluma Blvd N, Petaluma, CA 94952',
+             'CA', 'CA_BAR', 'BAR ARD #', 'ARD-00319405', 'America/Los_Angeles', 2001, 2001
+           ) RETURNING id`,
+          [orgAId, branchSlug],
+        )
+      ).rows[0]!.id;
+    }
+
+    // Default tax profile, labor matrix, and parts matrix on Shop A2 if missing
+    await client.query(
+      `INSERT INTO public.tax_jurisdiction_profiles (
+         shop_id, name, parts_taxable, repair_labor_taxable, diag_labor_taxable,
+         sublet_taxable, shop_supply_taxable, hazmat_taxable, core_taxable,
+         refund_tax_on_core_return, tax_calculation_mode, combined_rate_ppm, components_jsonb, is_default
+       )
+       SELECT
+         $1, 'Petaluma CA (Sonoma County) 9.00%', true, false, false,
+         false, false, false, true,
+         true, 'BUCKET_HALF_UP', 90000,
+         '[{"name":"CA State","ratePpm":60000},{"name":"Sonoma County / Petaluma","ratePpm":30000}]'::jsonb,
+         true
+       WHERE NOT EXISTS (
+         SELECT 1 FROM public.tax_jurisdiction_profiles WHERE shop_id = $1 AND is_default = true
+       )`,
+      [shopA2Id],
+    );
+
+    const existingLaborMatrix = await client.query<{ id: string }>(
+      `SELECT id FROM public.labor_matrices WHERE shop_id = $1 AND is_default = true LIMIT 1`,
+      [shopA2Id],
+    );
+    const laborMatrixA2Id = existingLaborMatrix.rows[0]
+      ? existingLaborMatrix.rows[0].id
+      : (
+          await client.query<{ id: string }>(
+            `INSERT INTO public.labor_matrices (shop_id, name, base_rate_cents, mode, tiers_jsonb, is_default)
+             VALUES ($1, 'Standard Petaluma Retail', 17900, 'FLAT', '[]'::jsonb, true)
+             RETURNING id`,
+            [shopA2Id],
+          )
+        ).rows[0]!.id;
+
+    const existingPartsMatrix = await client.query<{ id: string }>(
+      `SELECT id FROM public.parts_matrices WHERE shop_id = $1 AND is_default = true LIMIT 1`,
+      [shopA2Id],
+    );
+    const partsMatrixA2Id = existingPartsMatrix.rows[0]
+      ? existingPartsMatrix.rows[0].id
+      : (
+          await client.query<{ id: string }>(
+            `INSERT INTO public.parts_matrices (shop_id, name, mode, min_gp_floor_bps, tiers_jsonb, is_default)
+             VALUES (
+               $1, 'Standard Graduated Parts', 'COMPOUND_GRADUATED', 4000,
+               '[{"minCostCents":0,"maxCostCents":5000,"multiplierBps":22000},{"minCostCents":5000,"maxCostCents":50000,"multiplierBps":16500}]'::jsonb,
+               true
+             )
+             RETURNING id`,
+            [shopA2Id],
+          )
+        ).rows[0]!.id;
+
+    // 2. Role grants inside Org A (never touching Org B) + Parts Manager account
+    const roleRows = await client.query<{ id: string; code: string }>(
+      `SELECT id, code FROM public.roles WHERE shop_id IS NULL AND code IN ('OWNER', 'SERVICE_ADVISOR', 'PARTS_MANAGER')`,
+    );
+    const roleMap = new Map(roleRows.rows.map((r) => [r.code, r.id]));
+
+    if (multiShopOwnerId && roleMap.has('OWNER')) {
+      await client.query(
+        `INSERT INTO public.user_shop_roles (shop_id, user_id, role_id)
+         VALUES ($1, $2, $3)
+         ON CONFLICT (shop_id, user_id, role_id) DO NOTHING`,
+        [shopA2Id, multiShopOwnerId, roleMap.get('OWNER')!],
+      );
+    }
+
+    if (roleMap.has('SERVICE_ADVISOR')) {
+      await client.query(
+        `INSERT INTO public.user_shop_roles (shop_id, user_id, role_id)
+         VALUES ($1, $2, $3)
+         ON CONFLICT (shop_id, user_id, role_id) DO NOTHING`,
+        [shopA2Id, advisorAId, roleMap.get('SERVICE_ADVISOR')!],
+      );
+    }
+
+    await client.query(
+      `INSERT INTO public.users (organization_id, shop_id, email, password_hash, full_name, is_active)
+       VALUES ($1, $2, 'parts@shopa.local', '$argon2id$v=19$m=65536,t=3,p=4$dummyhashPartsA', 'Sam Brooks', true)
+       ON CONFLICT (email) DO NOTHING`,
+      [orgAId, shopAId],
+    );
+    const partsUserId = (
+      await client.query<{ id: string }>(
+        `SELECT id FROM public.users WHERE lower(btrim(email)) = 'parts@shopa.local' LIMIT 1`,
+      )
+    ).rows[0]!.id;
+
+    if (roleMap.has('PARTS_MANAGER')) {
+      const partsRoleId = roleMap.get('PARTS_MANAGER')!;
+      await client.query(
+        `INSERT INTO public.user_shop_roles (shop_id, user_id, role_id)
+         VALUES ($1, $2, $3), ($4, $2, $3)
+         ON CONFLICT (shop_id, user_id, role_id) DO NOTHING`,
+        [shopAId, partsUserId, partsRoleId, shopA2Id],
+      );
+    }
+
+    // 3. Shop A2 Stockroom Items + Opening Balances
+    await client.query(
+      `INSERT INTO public.inventory_items (
+         shop_id, sku, brand, description, bin_location, qty_on_hand, reorder_point,
+         avg_cost_cents, default_retail_cents, default_core_cents
+       ) VALUES
+       ($1, 'ACD-17D1363CH', 'ACDelco Gold', 'ACDelco Gold Ceramic Front Brake Pad Set', 'P-101', '2.0000', '2.0000', 4600, 9800, 0),
+       ($1, 'ACD-PF63', 'ACDelco', 'ACDelco GM Duraguard Spin-On Oil Filter', 'P-010', '4.0000', '6.0000', 650, 1595, 0),
+       ($1, 'MOB-5W30-DEX', 'Mobil 1', 'Mobil 1 5W-30 Full Synthetic dexos1 (qt)', 'P-OIL', '24.0000', '12.0000', 625, 1395, 0)
+       ON CONFLICT (shop_id, sku) DO NOTHING`,
+      [shopA2Id],
+    );
+
+    const a2MovCount = (
+      await client.query<{ cnt: number }>(
+        `SELECT COUNT(*)::int AS cnt FROM public.inventory_movements WHERE shop_id = $1`,
+        [shopA2Id],
+      )
+    ).rows[0]!.cnt;
+
+    if (a2MovCount === 0) {
+      await client.query(
+        `INSERT INTO public.inventory_movements (
+           shop_id, inventory_item_id, movement_type, qty_delta, qty_after, reserved_after,
+           unit_cost_cents, value_delta_cents, bin_location, reason, created_by_user_id
+         )
+         SELECT
+           ii.shop_id,
+           ii.id,
+           'OPENING_BALANCE',
+           ii.qty_on_hand,
+           ii.qty_on_hand,
+           0.0000,
+           ii.avg_cost_cents,
+           ((ROUND(ii.qty_on_hand * 10000)::bigint * ii.avg_cost_cents + 5000) / 10000),
+           ii.bin_location,
+           'Initial Petaluma branch opening stockroom balance',
+           $2
+         FROM public.inventory_items ii
+         WHERE ii.shop_id = $1
+         ORDER BY ii.sku ASC`,
+        [shopA2Id, partsUserId],
+      );
+    }
+
+    // 4. Shop A2 Benchmark Closed Invoice (RO #2001) & Open WIP (RO #2002)
+    const a2RoCount = (
+      await client.query<{ cnt: number }>(
+        `SELECT COUNT(*)::int AS cnt FROM public.repair_orders WHERE shop_id = $1`,
+        [shopA2Id],
+      )
+    ).rows[0]!.cnt;
+
+    if (a2RoCount === 0) {
+      const custA2Id = (
+        await client.query<{ id: string }>(
+          `INSERT INTO public.customers (
+             shop_id, customer_type, first_name, last_name, phone_e164, email,
+             sms_opt_in, default_labor_matrix_id, default_parts_matrix_id
+           ) VALUES (
+             $1, 'RETAIL', 'Claire', 'Bennett', '+17075550192', 'claire.bennett@demo.example',
+             true, $2, $3
+           ) RETURNING id`,
+          [shopA2Id, laborMatrixA2Id, partsMatrixA2Id],
+        )
+      ).rows[0]!.id;
+
+      const vehA2Id = (
+        await client.query<{ id: string }>(
+          `INSERT INTO public.vehicles (
+             shop_id, customer_id, vin, vin_check_digit_valid, license_plate, plate_state,
+             year, make, model, trim, engine, odometer_last, odometer_unit
+           ) VALUES (
+             $1, $2, 'JF2SKAJC0LH412345', false, '8PET204', 'CA',
+             2020, 'Subaru', 'Forester', 'Limited', '2.5L H4', 48120, 'MI'
+           ) RETURNING id`,
+          [shopA2Id, custA2Id],
+        )
+      ).rows[0]!.id;
+
+      const closedRoId = (
+        await client.query<{ id: string }>(
+          `INSERT INTO public.repair_orders (
+             shop_id, ro_number, customer_id, vehicle_id, advisor_user_id,
+             bay_label, lane_status, odometer_in, odometer_out, customer_concern, promised_ceiling_cents
+           ) VALUES (
+             $1, 2001, $2, $3, $4, 'Bay 1', 'CLOSED', 48120, 48124,
+             'Front brake service & 48k maintenance inspection', 50000
+           ) RETURNING id`,
+          [shopA2Id, custA2Id, vehA2Id, advisorAId],
+        )
+      ).rows[0]!.id;
+
+      const closedJobId = (
+        await client.query<{ id: string }>(
+          `INSERT INTO public.jobs (
+             shop_id, ro_id, title, customer_description, approval_status, work_status, sort_order
+           ) VALUES (
+             $1, $2, 'Front Brake Pad Service & Inspection',
+             'Replace front ceramic pads and inspect rotors', 'AUTHORIZED', 'COMPLETED', 1
+           ) RETURNING id`,
+          [shopA2Id, closedRoId],
+        )
+      ).rows[0]!.id;
+
+      await client.query(
+        `INSERT INTO public.line_items (
+           shop_id, ro_id, job_id, line_type, part_condition, description, sku,
+           qty, billed_hours, flagged_hours, unit_cost_cents, unit_price_cents,
+           line_subtotal_cents, is_taxable, tax_category, labor_rate_cents, sort_order
+         ) VALUES
+         ($1, $2, $3, 'PART', 'OEM', 'Ceramic Front Brake Pad Set', 'ACD-17D1363CH', '2.0000', '0.00', '0.00', 4600, 5100, 10200, true, 'PARTS', 0, 1),
+         ($1, $2, $3, 'REPAIR_LABOR', 'NONE', 'Front Brake Service Labor (2.00h)', null, '1.0000', '2.00', '2.00', 0, 17900, 35800, false, 'LABOR', 17900, 2)`,
+        [shopA2Id, closedRoId, closedJobId],
+      );
+
+      const snapshotObj = {
+        roNumber: 2001,
+        partsSubtotalCents: 10200,
+        laborSubtotalCents: 35800,
+        taxCents: 2950,
+        grandTotalCents: 48950,
+      };
+      const snapshotSha = createHash('sha256')
+        .update(JSON.stringify(snapshotObj))
+        .digest('hex');
+
+      const revId = (
+        await client.query<{ id: string }>(
+          `INSERT INTO public.ro_revisions (
+             shop_id, ro_id, revision_number, revision_type, status,
+             snapshot_jsonb, snapshot_sha256, authorized_ceiling_cents,
+             parts_subtotal_cents, labor_subtotal_cents, tax_cents, grand_total_cents,
+             created_by_user_id
+           ) VALUES (
+             $1, $2, 1, 'INITIAL_ESTIMATE', 'AUTHORIZED',
+             $3::jsonb, $4, 48950,
+             10200, 35800, 2950, 48950, $5
+           ) RETURNING id`,
+          [shopA2Id, closedRoId, JSON.stringify(snapshotObj), snapshotSha, advisorAId],
+        )
+      ).rows[0]!.id;
+
+      const invoiceId = (
+        await client.query<{ id: string }>(
+          `INSERT INTO public.invoices (
+             shop_id, ro_id, invoice_number, authorized_revision_id, snapshot_jsonb,
+             parts_subtotal_cents, labor_subtotal_cents, tax_cents, grand_total_cents,
+             amount_paid_cents, balance_due_cents, status, finalized_by_user_id
+           ) VALUES (
+             $1, $2, 2001, $3, $4::jsonb,
+             10200, 35800, 2950, 48950,
+             48950, 0, 'PAID', $5
+           ) RETURNING id`,
+          [shopA2Id, closedRoId, revId, JSON.stringify(snapshotObj), advisorAId],
+        )
+      ).rows[0]!.id;
+
+      await client.query(
+        `UPDATE public.repair_orders
+         SET active_authorized_revision_id = $2, finalized_invoice_id = $3
+         WHERE id = $1`,
+        [closedRoId, revId, invoiceId],
+      );
+
+      // Open WIP RO #2002
+      const wipRoId = (
+        await client.query<{ id: string }>(
+          `INSERT INTO public.repair_orders (
+             shop_id, ro_number, customer_id, vehicle_id, advisor_user_id,
+             bay_label, lane_status, odometer_in, customer_concern, promised_ceiling_cents
+           ) VALUES (
+             $1, 2002, $2, $3, $4, 'Bay 2', 'IN_BAY', 48310,
+             'Suspension squeak over speed bumps & tire rotation', 35000
+           ) RETURNING id`,
+          [shopA2Id, custA2Id, vehA2Id, advisorAId],
+        )
+      ).rows[0]!.id;
+
+      const wipJobId = (
+        await client.query<{ id: string }>(
+          `INSERT INTO public.jobs (
+             shop_id, ro_id, title, customer_description, approval_status, work_status, sort_order
+           ) VALUES (
+             $1, $2, 'Front Sway Bar Link & Rotation',
+             'Inspect sway bar links and rotate all 4 tires', 'AUTHORIZED', 'IN_PROGRESS', 1
+           ) RETURNING id`,
+          [shopA2Id, wipRoId],
+        )
+      ).rows[0]!.id;
+
+      await client.query(
+        `INSERT INTO public.line_items (
+           shop_id, ro_id, job_id, line_type, part_condition, description,
+           qty, billed_hours, flagged_hours, unit_cost_cents, unit_price_cents,
+           line_subtotal_cents, is_taxable, tax_category, labor_rate_cents, sort_order
+         ) VALUES (
+           $1, $2, $3, 'REPAIR_LABOR', 'NONE', 'Sway Bar Link Replacement & Rotation (1.50h)',
+           '1.0000', '1.50', '1.50', 0, 17900, 26850, false, 'LABOR', 17900, 1
+         )`,
+        [shopA2Id, wipRoId, wipJobId],
+      );
+
+      await client.query(
+        `UPDATE public.shops
+         SET next_ro_number = GREATEST(next_ro_number, 2003),
+             next_invoice_number = GREATEST(next_invoice_number, 2002)
+         WHERE id = $1`,
+        [shopA2Id],
+      );
+    }
+
+    // 5. Idempotently insert seeded inter_shop_transfer TRF-2026-001 (Shop A -> Shop A2)
+    await client.query(
+      `INSERT INTO public.inter_shop_transfers (
+         organization_id, transfer_number, from_shop_id, to_shop_id, status,
+         total_cost_cents, notes, requested_by_user_id
+       ) VALUES (
+         $1, 'TRF-2026-001', $2, $3, 'REQUESTED',
+         10800, 'Branch stock replenishment for front brake job', $4
+       )
+       ON CONFLICT (organization_id, transfer_number) DO NOTHING`,
+      [orgAId, shopAId, shopA2Id, advisorAId],
+    );
+
+    const transferId = (
+      await client.query<{ id: string }>(
+        `SELECT id FROM public.inter_shop_transfers
+         WHERE organization_id = $1 AND transfer_number = 'TRF-2026-001'
+         LIMIT 1`,
+        [orgAId],
+      )
+    ).rows[0]!.id;
+
+    const sourceRotor = await client.query<{
+      id: string;
+      sku: string;
+      brand: string | null;
+      description: string;
+      avg_cost_cents: string | number;
+    }>(
+      `SELECT id, sku, brand, description, avg_cost_cents
+       FROM public.inventory_items
+       WHERE shop_id = $1 AND sku = 'ACD-18A2802'
+       LIMIT 1`,
+      [shopAId],
+    );
+
+    if (sourceRotor.rows[0]) {
+      const item = sourceRotor.rows[0];
+      const unitCostCents = Number(item.avg_cost_cents);
+      const lineCostCents = unitCostCents * 2;
+      await client.query(
+        `INSERT INTO public.inter_shop_transfer_lines (
+           transfer_id, source_stock_item_id, sku, brand, description,
+           qty_requested_micro, unit_cost_cents, line_cost_cents, sort_order
+         ) VALUES (
+           $1, $2, $3, $4, $5,
+           20000, $6, $7, 0
+         )
+         ON CONFLICT (transfer_id, source_stock_item_id) DO NOTHING`,
+        [
+          transferId,
+          item.id,
+          item.sku,
+          item.brand,
+          item.description,
+          unitCostCents,
+          lineCostCents,
+        ],
+      );
+    }
+
+    if (isPool) {
+      await client.query('COMMIT');
+    }
+
+    return {
+      orgAId,
+      shopAId,
+      shopA2Id,
+      partsUserId,
+      transferId,
     };
   } catch (err) {
     if (isPool) {

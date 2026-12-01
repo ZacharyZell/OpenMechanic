@@ -9,8 +9,12 @@ import type {
   ApplyEcuVinBody,
   ApplyEcuVinResponse,
   ApplyRoPromoBody,
+  ApproveInterShopTransferBody,
   AseCertificationCode,
+  CancelInterShopTransferBody,
   ConvertKioskDropoffToRoBody,
+  CreateInterShopTransferBody,
+  CreateInterShopTransferLineInput,
   CreateLoanerAgreementBody,
   CreateLoanerVehicleBody,
   CreateShuttleRequestBody,
@@ -46,6 +50,13 @@ import type {
   Elm327RawFramesBody,
   Elm327SimulatorPreset,
   EmployeePayPlan,
+  EnterpriseAuthorizedShopDto,
+  EnterpriseConsolidatedRollup,
+  EnterpriseRollupPeriodPreset,
+  EnterpriseRollupQuery,
+  EnterpriseRollupResponse,
+  EnterpriseShopRollupMetrics,
+  EnterpriseSourceStockItemDto,
   ExtendedWarrantyClaimStatus,
   FlagAttributionMode,
   FleetAccountPolicy,
@@ -226,6 +237,9 @@ import type {
   InspectionItem,
   InspectionMedia,
   InterchangeSourceType,
+  InterShopTransferDto,
+  InterShopTransferLineDto,
+  InterShopTransferStatus,
   Invoice,
   Job,
   JobIntelSourceType,
@@ -341,7 +355,11 @@ import type {
   PublicKioskReceiptDto,
   PublicKioskShopInfoDto,
   PublicKioskSubmitBody,
+  ReceiveInterShopTransferBody,
+  ReceiveInterShopTransferLineInput,
   ReturnLoanerAgreementBody,
+  ShipInterShopTransferBody,
+  ShipInterShopTransferLineInput,
   ShuttleDirection,
   ShuttleRequestDto,
   ShuttleRequestStatus,
@@ -368,6 +386,8 @@ export type {
   ApplyEcuVinBody,
   ApplyEcuVinResponse,
   ApplyRoPromoBody,
+  ApproveInterShopTransferBody,
+  CancelInterShopTransferBody,
   CommissionBasis,
   CommissionScope,
   CommissionTier,
@@ -375,6 +395,8 @@ export type {
   CoreAgingBucket,
   CreateFleetPmRuleBody,
   CreateFleetPortalTokenBody,
+  CreateInterShopTransferBody,
+  CreateInterShopTransferLineInput,
   CreateLoanerAgreementBody,
   CreateLoanerVehicleBody,
   CreateObdScanBody,
@@ -391,6 +413,13 @@ export type {
   Elm327RawFramesBody,
   Elm327SimulatorPreset,
   EmployeePayPlan,
+  EnterpriseAuthorizedShopDto,
+  EnterpriseConsolidatedRollup,
+  EnterpriseRollupPeriodPreset,
+  EnterpriseRollupQuery,
+  EnterpriseRollupResponse,
+  EnterpriseShopRollupMetrics,
+  EnterpriseSourceStockItemDto,
   ExtendedWarrantyClaimStatus,
   FlagAttributionMode,
   FleetAccountPolicy,
@@ -413,6 +442,9 @@ export type {
   FleetPortalStatementDTO,
   FleetPortalTokenMeta,
   FleetPortalVehicleDTO,
+  InterShopTransferDto,
+  InterShopTransferLineDto,
+  InterShopTransferStatus,
   ListObdScansResponse,
   MarkFleetPmServicedBody,
   ObdScanDiff,
@@ -637,7 +669,11 @@ export type {
   PublicKioskReceiptDto,
   PublicKioskShopInfoDto,
   PublicKioskSubmitBody,
+  ReceiveInterShopTransferBody,
+  ReceiveInterShopTransferLineInput,
   ReturnLoanerAgreementBody,
+  ShipInterShopTransferBody,
+  ShipInterShopTransferLineInput,
   ShuttleDirection,
   ShuttleRequestDto,
   ShuttleRequestStatus,
@@ -652,6 +688,7 @@ export type {
   WholesalerCommissionLedgerSummary,
   WholesalerProvider,
   WholesalerPunchoutSessionDto,
+  RoleCode,
 };
 
 export const API_BASE = (
@@ -5115,6 +5152,60 @@ export const kioskLoanersShuttleApi = {
     ),
 };
 
+export const enterpriseApi = {
+  getRollup: (params?: {
+    from?: string;
+    to?: string;
+    shop_id?: string;
+    organization_id?: string;
+  }) =>
+    apiFetch<EnterpriseRollupResponse>(
+      `/v1/enterprise/rollup${buildQuery(params)}`,
+    ),
+  getRollupCsvUrl: (params?: {
+    from?: string;
+    to?: string;
+    shop_id?: string;
+    organization_id?: string;
+  }) =>
+    buildApiUrl(
+      `/v1/enterprise/rollup${buildQuery({ ...params, format: 'csv' })}`,
+    ),
+  listTransfers: (params?: { status?: string; shop_id?: string }) =>
+    apiFetch<{ transfers: InterShopTransferDto[] } | InterShopTransferDto[]>(
+      `/v1/enterprise/transfers${buildQuery(params)}`,
+    ),
+  listSourceStock: (shopId: string) =>
+    apiFetch<
+      { items: EnterpriseSourceStockItemDto[] } | EnterpriseSourceStockItemDto[]
+    >(`/v1/enterprise/source-stock?shop_id=${encodeURIComponent(shopId)}`),
+  createTransfer: (body: CreateInterShopTransferBody) =>
+    apiFetch<{ transfer: InterShopTransferDto } | InterShopTransferDto>(
+      '/v1/enterprise/transfers',
+      { method: 'POST', body },
+    ),
+  approveTransfer: (id: string, body?: ApproveInterShopTransferBody) =>
+    apiFetch<{ transfer: InterShopTransferDto } | InterShopTransferDto>(
+      `/v1/enterprise/transfers/${encodeURIComponent(id)}/approve`,
+      { method: 'POST', body: body ?? {} },
+    ),
+  shipTransfer: (id: string, body?: ShipInterShopTransferBody) =>
+    apiFetch<{ transfer: InterShopTransferDto } | InterShopTransferDto>(
+      `/v1/enterprise/transfers/${encodeURIComponent(id)}/ship`,
+      { method: 'POST', body: body ?? {} },
+    ),
+  receiveTransfer: (id: string, body?: ReceiveInterShopTransferBody) =>
+    apiFetch<{ transfer: InterShopTransferDto } | InterShopTransferDto>(
+      `/v1/enterprise/transfers/${encodeURIComponent(id)}/receive`,
+      { method: 'POST', body: body ?? {} },
+    ),
+  cancelTransfer: (id: string, body: CancelInterShopTransferBody) =>
+    apiFetch<{ transfer: InterShopTransferDto } | InterShopTransferDto>(
+      `/v1/enterprise/transfers/${encodeURIComponent(id)}/cancel`,
+      { method: 'POST', body },
+    ),
+};
+
 export const bootstrapStatus = setupApi.bootstrapStatus;
 export const bootstrapShop = setupApi.bootstrapShop;
 export const createShop = setupApi.createShop;
@@ -5180,4 +5271,5 @@ export const apiClient = {
   warrantyHub: warrantyHubApi,
   kioskPublic: kioskPublicApi,
   kioskLoanersShuttle: kioskLoanersShuttleApi,
+  enterprise: enterpriseApi,
 };

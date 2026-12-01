@@ -389,7 +389,12 @@ describe('OpenMechanic V1.8 First-Run Setup, Multi-Shop Rollup, Sales Tax, Fleet
         headers: { cookie: ownerCookie },
       });
       expect(ownerRollup.statusCode).toBe(200);
-      expect(ownerRollup.json().totals.shop_count).toBe(1);
+      expect(ownerRollup.json().totals.shop_count).toBe(2);
+      expect(
+        (ownerRollup.json().shops as Array<{ shop_id: string }>).some(
+          (s) => s.shop_id === seed.shopBId,
+        ),
+      ).toBe(false);
 
       const taxJson = await app.inject({
         method: 'GET',

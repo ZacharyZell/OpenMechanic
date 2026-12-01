@@ -404,6 +404,8 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
                 ? 'Weekly Payroll & Pay Plans'
                 : pathname.startsWith('/counter/reports')
                 ? 'Money & Reports'
+                : pathname.startsWith('/counter/enterprise')
+                  ? 'Multi-Location Rollup & Transfers'
                 : pathname.startsWith('/counter/import')
                   ? 'Import Old Data'
                   : pathname.startsWith('/counter/onboarding')
@@ -523,6 +525,14 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
     },
   ];
 
+  const canSeeEnterpriseNav = Boolean(
+    session?.activeShop.role_code &&
+      (session.activeShop.role_code === 'OWNER' ||
+        session.activeShop.role_code === 'MANAGER' ||
+        session.activeShop.role_code === 'BOOKKEEPER' ||
+        session.activeShop.role_code === 'PARTS_MANAGER'),
+  );
+
   const shopOfficeLinks: Array<{
     href: string;
     label: string;
@@ -531,6 +541,18 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
     Icon: LucideIcon;
     testId?: string;
   }> = [
+    ...(canSeeEnterpriseNav
+      ? [
+          {
+            href: '/counter/enterprise',
+            label: 'Multi-Location',
+            shortcut: null,
+            active: pathname.startsWith('/counter/enterprise'),
+            Icon: Building2,
+            testId: 'nav-enterprise',
+          },
+        ]
+      : []),
     {
       href: '/counter/campaigns',
       label: 'Specials & Campaigns',

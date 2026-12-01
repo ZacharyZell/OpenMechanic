@@ -5,6 +5,7 @@ import {
   seedV120FleetDemo,
   seedV121WarrantyCoreDemo,
   seedV122KioskLoanerDemo,
+  seedV123MultiShopDemo,
   withTenantTx,
 } from '@openmechanic/db';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -1844,6 +1845,384 @@ describe('Stage 2A EXPLAIN ANALYZE Composite Index & Latency Proofs (< 15 ms)', 
         plans.srByRo,
         'idx_shuttle_requests_shop_ro',
         'shuttle_requests',
+      ],
+    ] as const) {
+      const nodes = collectPlanNodes(qPlan.Plan);
+      const seqScans = nodes.filter((n) => n['Node Type'] === 'Seq Scan' && n['Relation Name'] === rel);
+      const idxScans = nodes.filter(
+        (n) =>
+          (n['Node Type'] === 'Index Scan' ||
+            n['Node Type'] === 'Index Only Scan' ||
+            n['Node Type'] === 'Bitmap Index Scan') &&
+          n['Index Name'] === expectedIdx,
+      );
+      if (seqScans.length > 0 || idxScans.length === 0) {
+        failures.push(`${label} (expected ${expectedIdx}): ${JSON.stringify(qPlan.Plan)}`);
+      }
+      expect(qPlan['Execution Time']).toBeLessThan(15);
+      console.info(
+        `[EXPLAIN ANALYZE] ${label}: ${qPlan['Execution Time'].toFixed(3)} ms via ${idxScans[0]?.['Index Name'] ?? seqScans[0]?.['Node Type']}`,
+      );
+    }
+    expect(failures).toEqual([]);
+  });
+
+  it('executes V1.23 0023_multi_location_and_transfers.sql all composite, unique, partial & BitmapOr index queries in < 15 ms with 0 Seq Scan', async () => {
+    const { orgAId, orgBId, shopAId, shopBId, advisorAId, advisorBId } = pg.seed;
+    const v123 = await seedV123MultiShopDemo(pg.adminPool, pg.seed);
+
+    // Seed Shop B2 + Org B transfers so Shop A / Shop A2 queries are selectively filtered in BitmapOr plans
+    const shopB2Id = (
+      await pg.adminPool.query<{ id: string }>(
+        `INSERT INTO public.shops (
+           organization_id, name, public_slug, phone, address, state_code, compliance_profile, timezone
+         ) VALUES (
+           $1, 'Yonkers Annex', 'shop-b-yonkers', '+19145550199', '100 Main St, Yonkers, NY 10701',
+           'NY', 'NY_82', 'America/New_York'
+         ) RETURNING id`,
+        [orgBId],
+      )
+    ).rows[0]!.id;
+
+    const shopBItemId = (
+      await pg.adminPool.query<{ id: string }>(
+        `INSERT INTO public.inventory_items (
+           shop_id, sku, brand, description, bin_location, qty_on_hand, reorder_point, avg_cost_cents, default_retail_cents
+         ) VALUES ($1, 'ORGB-PAD-1', 'OEM', 'Org B Brake Pad', 'B-1', '50.0000', '2.0000', 3000, 6000)
+         ON CONFLICT (shop_id, sku) DO UPDATE SET qty_on_hand = '50.0000'
+         RETURNING id`,
+        [shopBId],
+      )
+    ).rows[0]!.id;
+
+    for (let i = 0; i < 40; i += 1) {
+      const trfBId = (
+        await pg.adminPool.query<{ id: string }>(
+          `INSERT INTO inter_shop_transfers (
+             organization_id, transfer_number, from_shop_id, to_shop_id, status,
+             total_cost_cents, requested_by_user_id, created_at
+           ) VALUES (
+             $1, $2, $3, $4, 'REQUESTED', 3000, $5, now() - ($6::int * interval '1 hour')
+           ) RETURNING id`,
+          [orgBId, `TRF-ORGB-${100 + i}`, shopBId, shopB2Id, advisorBId, i + 1],
+        )
+      ).rows[0]!.id;
+      await pg.adminPool.query(
+        `INSERT INTO inter_shop_transfer_lines (
+           transfer_id, source_stock_item_id, sku, description, qty_requested_micro, unit_cost_cents, line_cost_cents
+         ) VALUES ($1, $2, 'ORGB-PAD-1', 'Org B Brake Pad', 10000, 3000, 3000)`,
+        [trfBId, shopBItemId],
+      );
+    }
+
+    const { sourceRotorId, destPadId, multiLineTransferId } = await withTenantTx(
+      pg.appPool,
+      shopAId,
+      advisorAId,
+      async (client) => {
+        const rotorId = (
+          await client.query<{ id: string }>(
+            `SELECT id FROM inventory_items WHERE shop_id = $1 AND sku = 'ACD-18A2802' LIMIT 1`,
+            [shopAId],
+          )
+        ).rows[0]!.id;
+
+        const padAId = (
+          await client.query<{ id: string }>(
+            `SELECT id FROM inventory_items WHERE shop_id = $1 AND sku = 'ACD-17D1363CH' LIMIT 1`,
+            [shopAId],
+          )
+        ).rows[0]?.id;
+
+        const padA2Id = (
+          await pg.adminPool.query<{ id: string }>(
+            `SELECT id FROM inventory_items WHERE shop_id = $1 AND sku = 'ACD-17D1363CH' LIMIT 1`,
+            [v123.shopA2Id],
+          )
+        ).rows[0]!.id;
+
+        // Seed 120 varied historical transfers across statuses & directions so Postgres picks each specific index cleanly
+        for (let i = 0; i < 120; i += 1) {
+          const isReverse = i % 2 === 1;
+          const fromId = isReverse ? v123.shopA2Id : shopAId;
+          const toId = isReverse ? shopAId : v123.shopA2Id;
+          const status = i < 4 ? 'REQUESTED' : i < 8 ? 'IN_TRANSIT' : 'RECEIVED';
+
+          const trfId = (
+            await pg.adminPool.query<{ id: string }>(
+              `INSERT INTO inter_shop_transfers (
+                 organization_id, transfer_number, from_shop_id, to_shop_id, status,
+                 total_cost_cents, requested_by_user_id, created_at
+               ) VALUES (
+                 $1, $2, $3, $4, $5, 5400, $6, now() - ($7::int * interval '1 hour')
+               ) RETURNING id`,
+              [orgAId, `TRF-HIST-${100 + i}`, fromId, toId, status, advisorAId, i + 1],
+            )
+          ).rows[0]!.id;
+
+          const srcId = isReverse ? padA2Id : i % 4 === 0 ? rotorId : (padAId ?? rotorId);
+          const dstId = status === 'RECEIVED' ? (isReverse ? padAId ?? rotorId : padA2Id) : null;
+          await pg.adminPool.query(
+            `INSERT INTO inter_shop_transfer_lines (
+               transfer_id, source_stock_item_id, destination_stock_item_id,
+               sku, description, qty_requested_micro, qty_shipped_micro, qty_received_micro,
+               unit_cost_cents, line_cost_cents, sort_order
+             ) VALUES (
+               $1, $2, $3, $4, 'Historical Transfer Line',
+               10000, $5, $6, 4600, 4600, 0
+             )`,
+            [
+              trfId,
+              srcId,
+              dstId,
+              srcId === rotorId ? 'ACD-18A2802' : 'ACD-17D1363CH',
+              status === 'REQUESTED' ? 0 : 10000,
+              status === 'RECEIVED' ? 10000 : 0,
+            ],
+          );
+        }
+
+        // Create 1 multi-line transfer with 16 distinct SKUs so (transfer_id, source_stock_item_id) is strictly more selective than (transfer_id, sort_order)
+        const multiLineTransferId = (
+          await pg.adminPool.query<{ id: string }>(
+            `INSERT INTO inter_shop_transfers (
+               organization_id, transfer_number, from_shop_id, to_shop_id, status,
+               total_cost_cents, requested_by_user_id
+             ) VALUES ($1, 'TRF-MULTILINE-EXPLAIN', $2, $3, 'REQUESTED', 16000, $4)
+             RETURNING id`,
+            [orgAId, shopAId, v123.shopA2Id, advisorAId],
+          )
+        ).rows[0]!.id;
+
+        await pg.adminPool.query(
+          `INSERT INTO inter_shop_transfer_lines (
+             transfer_id, source_stock_item_id, sku, description, qty_requested_micro, unit_cost_cents, line_cost_cents, sort_order
+           ) VALUES ($1, $2, 'ACD-18A2802', 'Coated Front Brake Rotor', 10000, 5400, 5400, 0)`,
+          [multiLineTransferId, rotorId],
+        );
+        for (let k = 1; k < 16; k += 1) {
+          const itemRes = await pg.adminPool.query<{ id: string }>(
+            `INSERT INTO inventory_items (
+               shop_id, sku, brand, description, bin_location, qty_on_hand, reorder_point, avg_cost_cents, default_retail_cents
+             ) VALUES ($1, $2, 'OEM', $3, 'A-999', '10.0000', '1.0000', 1000, 2000)
+             RETURNING id`,
+            [shopAId, `V123-EXPLAIN-SKU-${k}`, `Explain SKU ${k}`],
+          );
+          await pg.adminPool.query(
+            `INSERT INTO inter_shop_transfer_lines (
+               transfer_id, source_stock_item_id, sku, description, qty_requested_micro, unit_cost_cents, line_cost_cents, sort_order
+             ) VALUES ($1, $2, $3, $4, 10000, 1000, 1000, $5)`,
+            [multiLineTransferId, itemRes.rows[0]!.id, `V123-EXPLAIN-SKU-${k}`, `Explain SKU ${k}`, k],
+          );
+        }
+
+        return { sourceRotorId: rotorId, destPadId: padA2Id, multiLineTransferId };
+      },
+    );
+
+    await pg.adminPool.query('ANALYZE inter_shop_transfers, inter_shop_transfer_lines');
+
+    // A. Tenant-scoped queries under om_app RLS
+    const appPlans = await withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+      await client.query('SET LOCAL enable_seqscan = off');
+
+      const rlsDualShopBitmapOr = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, transfer_number, status, created_at
+           FROM inter_shop_transfers
+           ORDER BY created_at DESC`,
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      const fromShopStatus = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, transfer_number, status, created_at
+           FROM inter_shop_transfers
+           WHERE from_shop_id = $1 AND status = 'REQUESTED'
+           ORDER BY created_at DESC`,
+          [shopAId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      const linesByTransfer = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, sku, qty_requested_micro, sort_order
+           FROM inter_shop_transfer_lines
+           WHERE transfer_id = $1
+           ORDER BY sort_order ASC`,
+          [v123.transferId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      const linesUqTransferSource = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, sku
+           FROM inter_shop_transfer_lines
+           WHERE transfer_id = $1 AND source_stock_item_id = $2`,
+          [multiLineTransferId, sourceRotorId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      const linesBySource = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, transfer_id
+           FROM inter_shop_transfer_lines
+           WHERE source_stock_item_id = $1`,
+          [sourceRotorId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      const linesByDest = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, transfer_id
+           FROM inter_shop_transfer_lines
+           WHERE destination_stock_item_id = $1 AND destination_stock_item_id IS NOT NULL`,
+          [destPadId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      return {
+        rlsDualShopBitmapOr,
+        fromShopStatus,
+        linesByTransfer,
+        linesUqTransferSource,
+        linesBySource,
+        linesByDest,
+      };
+    });
+
+    const toShopPlans = await withTenantTx(
+      pg.appPool,
+      v123.shopA2Id,
+      v123.partsUserId,
+      async (client) => {
+        await client.query('SET LOCAL enable_seqscan = off');
+        const toShopStatus = (
+          await client.query<ExplainJsonRow>(
+            `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+             SELECT id, transfer_number, status, created_at
+             FROM inter_shop_transfers
+             WHERE to_shop_id = $1 AND status = 'REQUESTED'
+             ORDER BY created_at DESC`,
+            [v123.shopA2Id],
+          )
+        ).rows[0]!['QUERY PLAN'][0]!;
+        return { toShopStatus };
+      },
+    );
+
+    // B. Org-level queries matching SECURITY DEFINER RPC / unique number lookup (bypassing dual-shop RLS)
+    const adminClient = await pg.adminPool.connect();
+    let orgCreatedPlan: ExplainJsonRow['QUERY PLAN'][0];
+    let orgNumberPlan: ExplainJsonRow['QUERY PLAN'][0];
+    try {
+      await adminClient.query('BEGIN');
+      await adminClient.query('SET LOCAL enable_seqscan = off');
+
+      orgCreatedPlan = (
+        await adminClient.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, transfer_number, created_at
+           FROM inter_shop_transfers
+           WHERE organization_id = $1
+           ORDER BY created_at DESC
+           LIMIT 10`,
+          [orgAId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      orgNumberPlan = (
+        await adminClient.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, transfer_number, status
+           FROM inter_shop_transfers
+           WHERE organization_id = $1 AND transfer_number = 'TRF-2026-001'`,
+          [orgAId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      await adminClient.query('ROLLBACK');
+    } finally {
+      adminClient.release();
+    }
+
+    // Verify dual-shop RLS uses BitmapOr across both from_shop and to_shop indexes with 0 Seq Scan
+    const rlsNodes = collectPlanNodes(appPlans.rlsDualShopBitmapOr.Plan);
+    expect(
+      rlsNodes.filter(
+        (n) => n['Node Type'] === 'Seq Scan' && n['Relation Name'] === 'inter_shop_transfers',
+      ),
+    ).toHaveLength(0);
+    expect(
+      rlsNodes.some((n) => n['Node Type'] === 'BitmapOr'),
+      `Expected BitmapOr in plan: ${JSON.stringify(appPlans.rlsDualShopBitmapOr.Plan)}`,
+    ).toBe(true);
+    expect(
+      rlsNodes.some((n) => n['Index Name'] === 'idx_inter_shop_transfers_from_shop'),
+    ).toBe(true);
+    expect(
+      rlsNodes.some((n) => n['Index Name'] === 'idx_inter_shop_transfers_to_shop'),
+    ).toBe(true);
+    expect(appPlans.rlsDualShopBitmapOr['Execution Time']).toBeLessThan(15);
+    console.info(
+      `[EXPLAIN ANALYZE] inter_shop_transfers dual-shop RLS BitmapOr: ${appPlans.rlsDualShopBitmapOr['Execution Time'].toFixed(3)} ms`,
+    );
+
+    const failures: string[] = [];
+    for (const [label, qPlan, expectedIdx, rel] of [
+      [
+        'inter_shop_transfers from_shop+status+created',
+        appPlans.fromShopStatus,
+        'idx_inter_shop_transfers_from_shop',
+        'inter_shop_transfers',
+      ],
+      [
+        'inter_shop_transfers to_shop+status+created',
+        toShopPlans.toShopStatus,
+        'idx_inter_shop_transfers_to_shop',
+        'inter_shop_transfers',
+      ],
+      [
+        'inter_shop_transfers org+created',
+        orgCreatedPlan,
+        'idx_inter_shop_transfers_org_created',
+        'inter_shop_transfers',
+      ],
+      [
+        'inter_shop_transfers uq org+number',
+        orgNumberPlan,
+        'uq_inter_shop_transfers_org_number',
+        'inter_shop_transfers',
+      ],
+      [
+        'inter_shop_transfer_lines transfer+sort_order',
+        appPlans.linesByTransfer,
+        'idx_inter_shop_transfer_lines_transfer',
+        'inter_shop_transfer_lines',
+      ],
+      [
+        'inter_shop_transfer_lines uq transfer+source_item',
+        appPlans.linesUqTransferSource,
+        'uq_inter_shop_transfer_lines_source',
+        'inter_shop_transfer_lines',
+      ],
+      [
+        'inter_shop_transfer_lines source_stock_item_id',
+        appPlans.linesBySource,
+        'idx_inter_shop_transfer_lines_source',
+        'inter_shop_transfer_lines',
+      ],
+      [
+        'inter_shop_transfer_lines partial destination_stock_item_id',
+        appPlans.linesByDest,
+        'idx_inter_shop_transfer_lines_dest',
+        'inter_shop_transfer_lines',
       ],
     ] as const) {
       const nodes = collectPlanNodes(qPlan.Plan);

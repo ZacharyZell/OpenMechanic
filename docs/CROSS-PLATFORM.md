@@ -340,3 +340,17 @@ OpenMechanic V1.22 (`v0.22.0`) delivers an unauthenticated customer **After-Hour
   - Hub & drop-offs: `GET /v1/kiosk-loaners-shuttle/summary`, `GET /v1/kiosk/dropoffs`, `PATCH /v1/kiosk/dropoffs/:id/status`, `POST /v1/kiosk/dropoffs/:id/convert-to-ro`
   - Loaner fleet & agreements: `GET /v1/loaners/vehicles`, `POST /v1/loaners/vehicles`, `PATCH /v1/loaners/vehicles/:id`, `GET /v1/loaners/agreements`, `GET /v1/loaners/agreements/:id/print-payload`, `POST /v1/loaners/agreements`, `POST /v1/loaners/agreements/:id/return`
   - Shuttle dispatch: `GET /v1/shuttle/requests`, `POST /v1/shuttle/requests`, `PATCH /v1/shuttle/requests/:id/status`
+
+---
+
+## 23. Multi-Location Owner Rollup & Inter-Shop Parts Transfers (`v0.23.0`)
+
+OpenMechanic V1.23 (`v0.23.0`) adds **`/counter/enterprise`** (`Shop Office -> Multi-Location`) for owners, multi-shop managers, bookkeepers, and parts managers (`OWNER | MANAGER | BOOKKEEPER | PARTS_MANAGER`):
+
+- **Executive KPI Ribbon & Location Benchmarking (`30D` / `90D` / `YTD`):** Compares consolidated and per-branch metrics (**Consolidated Revenue**, **ARO**, **Consolidated GP%**, **Parts GP%**, **Effective Labor Rate**, **Tech Efficiency %**, **Org Stockroom Value**, and **Open WIP**) side by side (*Shop A* + *Petaluma Branch*), with formula-safe RFC-4180 CSV export.
+- **Responsive Mobile Cards, Keyboard-Accessible Tables & Daylight / Under-Lift Parity (`1440px` / `720px` / `344px`):** Both `1440px` desktop/tablet benchmark matrices and inter-shop transfer tables render inside keyboard-scrollable `role="region"` (`tabIndex={0}`) wrappers, collapsing cleanly into stacked metric cards on `344px` foldables with `0px` horizontal overflow and `0` `@axe-core/playwright` violations across **Daylight (`Light`)** and **Under-Lift (`Dark`)** palettes.
+- **Cross-Org Security Boundary (`0023_multi_location_and_transfers.sql`):** Composite unique FK target `uq_shops_id_org` prevents cross-organization transfer inserts at the database level; `inter_shop_transfers` and `inter_shop_transfer_lines` enforce dual-shop `ENABLE + FORCE ROW LEVEL SECURITY` (requiring both source and destination shop org alignment + `om_portal` isolation), while `SECURITY DEFINER` RPCs `get_user_org_authorized_shops` and `get_org_shop_rollup_metrics` restrict cross-location queries strictly to the caller's authorized organization shops.
+- **Stock Conservation & Weighted Moving Average Cost Math:** Inter-shop parts transfers advance atomically through `REQUESTED -> APPROVED -> IN_TRANSIT -> RECEIVED` (or `CANCELLED`) under row locks, conserving total organization stockroom units and updating destination weighted moving average unit cost in integer cents alongside immutable `TRANSFER_OUT` and `TRANSFER_IN` stock movement records.
+- **REST API Endpoints (`apps/api/src/routes/enterprise.ts`):**
+  - Multi-location rollup & stock lookup: `GET /v1/enterprise/rollup`, `GET /v1/enterprise/source-stock`
+  - Inter-shop transfers: `GET /v1/enterprise/transfers`, `POST /v1/enterprise/transfers`, `POST /v1/enterprise/transfers/:id/approve`, `POST /v1/enterprise/transfers/:id/ship`, `POST /v1/enterprise/transfers/:id/receive`, `POST /v1/enterprise/transfers/:id/cancel`

@@ -746,6 +746,7 @@ describe('V1.13 R.O. Writer Parity Suite (Z54 Stockroom/DOT, Z55 QBO/Terminal, Z
       await page.getByTestId('ro-sticker-2x2-link').click();
       await page.waitForURL(`**/counter/ro/${terminalRoId}/sticker`);
       await page.getByTestId('z56-oil-sticker-2x2').waitFor({ state: 'visible' });
+      await page.getByTestId('sticker-preview-card').waitFor({ state: 'visible' });
       await page.getByPlaceholder('0W-20 Full Synthetic').fill('0W-20 Full Synthetic');
       await page.getByRole('button', { name: 'Update Preview' }).click();
       const stickerCard = page.getByTestId('sticker-preview-card');

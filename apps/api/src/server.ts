@@ -29,6 +29,7 @@ import { registerDviMediaRoutes } from './routes/dvi-media.js';
 import { registerImportRoutes } from './routes/import.js';
 import { registerIntakeRoutes } from './routes/intake.js';
 import { registerFleetPortalRoutes } from './routes/fleet-portal.js';
+import { registerKioskLoanersShuttleRoutes } from './routes/kiosk-loaners-shuttle.js';
 import { registerWarrantyCoresSubletsRoutes } from './routes/warranty-cores-sublets.js';
 import { registerIntegrationRoutes } from './routes/integrations.js';
 import { registerObdScanRoutes } from './routes/obd-scans.js';
@@ -200,6 +201,26 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<{
       });
     }
 
+    const fastifyErr = err as { statusCode?: number; code?: string; message?: string };
+    if (fastifyErr.statusCode === 413 || fastifyErr.code === 'FST_ERR_CTP_BODY_TOO_LARGE') {
+      return reply.code(413).send({
+        error: 'PAYLOAD_TOO_LARGE',
+        code: 'PAYLOAD_TOO_LARGE',
+        message: fastifyErr.message ?? 'Request body exceeds maximum allowed size',
+      });
+    }
+    if (
+      typeof fastifyErr.statusCode === 'number' &&
+      fastifyErr.statusCode >= 400 &&
+      fastifyErr.statusCode < 500
+    ) {
+      return reply.code(fastifyErr.statusCode).send({
+        error: fastifyErr.code ?? 'BAD_REQUEST',
+        code: fastifyErr.code ?? 'BAD_REQUEST',
+        message: fastifyErr.message ?? 'Invalid request',
+      });
+    }
+
     app.log.error(err);
     return reply.code(500).send({
       error: 'INTERNAL_SERVER_ERROR',
@@ -304,6 +325,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<{
   });
   registerFleetPortalRoutes(app, ctx);
   registerWarrantyCoresSubletsRoutes(app, ctx);
+  registerKioskLoanersShuttleRoutes(app, ctx);
 
   app.addHook('onClose', async () => {
     await events.close();

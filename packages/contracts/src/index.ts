@@ -22,3 +22,4 @@ export * from './elm327.js';
 export * from './v119.js';
 export * from './v120.js';
 export * from './v121.js';
+export * from './v122.js';

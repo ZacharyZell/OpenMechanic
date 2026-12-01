@@ -19,6 +19,7 @@ import {
   Building2,
   CalendarClock,
   CalendarRange,
+  CarFront,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -385,6 +386,8 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
             ? 'Automotive Data Hub'
             : pathname.startsWith('/counter/schedule')
             ? 'Appointments & Messages'
+            : pathname.startsWith('/counter/loaners')
+              ? 'Kiosk, Loaners & Shuttle'
         : pathname.startsWith('/counter/followups')
           ? 'Follow-Up Calls'
           : pathname.startsWith('/counter/customers')
@@ -431,6 +434,14 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
       shortcut: shortcuts.dispatchLabel,
       active: pathname.startsWith('/counter/schedule'),
       Icon: CalendarClock,
+    },
+    {
+      href: '/counter/loaners',
+      label: 'Kiosk, Loaners & Shuttle',
+      shortcut: null,
+      active: pathname.startsWith('/counter/loaners'),
+      Icon: CarFront,
+      testId: 'nav-loaners',
     },
     {
       href: '/counter/scheduler',

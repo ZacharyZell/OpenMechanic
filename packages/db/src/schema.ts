@@ -83,6 +83,7 @@ export const shops = pgTable('shops', {
     sat: '08:30-14:00',
     sun: null,
   }),
+  afterHoursKioskEnabled: boolean('after_hours_kiosk_enabled').notNull().default(true),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
@@ -2308,6 +2309,177 @@ export const subletWorkOrders = pgTable('sublet_work_orders', {
   vendorCostCents: bigint('vendor_cost_cents', { mode: 'bigint' }).notNull().default(0n),
   customerPriceCents: bigint('customer_price_cents', { mode: 'bigint' }).notNull().default(0n),
   isTaxable: boolean('is_taxable').notNull().default(false),
+  status: text('status').notNull().default('REQUESTED'),
+  dispatchedAt: timestamp('dispatched_at', { withTimezone: true }),
+  completedAt: timestamp('completed_at', { withTimezone: true }),
+  notes: text('notes'),
+  createdByUserId: uuid('created_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+// ============================================================================
+// 29. V1.22 After-Hours Key-Drop Kiosk, Loaner Vehicles & Shuttle Dispatch
+// ============================================================================
+
+export const kioskDropoffs = pgTable('kiosk_dropoffs', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id, { onDelete: 'cascade' }),
+  keyTagCode: text('key_tag_code').notNull(),
+  customerName: text('customer_name').notNull(),
+  customerPhone: text('customer_phone').notNull(),
+  customerEmail: text('customer_email'),
+  smsOptIn: boolean('sms_opt_in').notNull().default(true),
+  vehicleYear: integer('vehicle_year'),
+  vehicleMake: text('vehicle_make').notNull(),
+  vehicleModel: text('vehicle_model').notNull(),
+  vehicleColor: text('vehicle_color'),
+  licensePlate: text('license_plate'),
+  plateState: text('plate_state'),
+  vin: varchar('vin', { length: 17 }),
+  odometer: integer('odometer'),
+  concernSummary: text('concern_summary').notNull(),
+  walkaroundNotes: text('walkaround_notes'),
+  walkaroundPhotosJsonb: jsonb('walkaround_photos_jsonb')
+    .$type<Array<{ label: string; url_or_key: string }>>()
+    .notNull()
+    .default([]),
+  signatureSvg: text('signature_svg'),
+  authorizedDiagCents: bigint('authorized_diag_cents', { mode: 'bigint' }).notNull().default(0n),
+  authorizationAccepted: boolean('authorization_accepted').notNull().default(false),
+  authorizedAt: timestamp('authorized_at', { withTimezone: true }),
+  dropoffLockerNumber: text('dropoff_locker_number'),
+  keyReceivedAt: timestamp('key_received_at', { withTimezone: true }),
+  preferredPickupAt: timestamp('preferred_pickup_at', { withTimezone: true }),
+  status: text('status').notNull().default('WAITING_KEYS'),
+  customerId: uuid('customer_id').references(() => customers.id, { onDelete: 'set null' }),
+  vehicleId: uuid('vehicle_id').references(() => vehicles.id, { onDelete: 'set null' }),
+  convertedRoId: uuid('converted_ro_id').references(() => repairOrders.id, {
+    onDelete: 'set null',
+  }),
+  convertedByUserId: uuid('converted_by_user_id').references(() => users.id, {
+    onDelete: 'set null',
+  }),
+  convertedAt: timestamp('converted_at', { withTimezone: true }),
+  sourceIp: text('source_ip'),
+  notes: text('notes'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const loanerVehicles = pgTable('loaner_vehicles', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id, { onDelete: 'cascade' }),
+  unitNumber: text('unit_number').notNull(),
+  year: integer('year').notNull(),
+  make: text('make').notNull(),
+  model: text('model').notNull(),
+  color: text('color'),
+  vin: varchar('vin', { length: 17 }),
+  licensePlate: text('license_plate').notNull(),
+  plateState: text('plate_state'),
+  currentOdometer: integer('current_odometer').notNull().default(0),
+  fuelLevelPct: integer('fuel_level_pct').notNull().default(100),
+  dailyRateCents: bigint('daily_rate_cents', { mode: 'bigint' }).notNull().default(0n),
+  includedMilesPerDay: integer('included_miles_per_day').notNull().default(100),
+  excessMileRateCents: bigint('excess_mile_rate_cents', { mode: 'bigint' })
+    .notNull()
+    .default(50n),
+  fuelFullTankFeeCents: bigint('fuel_full_tank_fee_cents', { mode: 'bigint' })
+    .notNull()
+    .default(8000n),
+  lateDailyFeeCents: bigint('late_daily_fee_cents', { mode: 'bigint' }).notNull().default(4500n),
+  insurancePolicyNumber: text('insurance_policy_number'),
+  insuranceExpiresDate: date('insurance_expires_date').notNull(),
+  registrationExpiresDate: date('registration_expires_date').notNull(),
+  status: text('status').notNull().default('AVAILABLE'),
+  notes: text('notes'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const loanerAgreements = pgTable('loaner_agreements', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id, { onDelete: 'cascade' }),
+  agreementNumber: text('agreement_number').notNull(),
+  loanerVehicleId: uuid('loaner_vehicle_id')
+    .notNull()
+    .references(() => loanerVehicles.id, { onDelete: 'restrict' }),
+  roId: uuid('ro_id').references(() => repairOrders.id, { onDelete: 'set null' }),
+  customerId: uuid('customer_id')
+    .notNull()
+    .references(() => customers.id, { onDelete: 'restrict' }),
+  driverLicenseNumber: text('driver_license_number').notNull(),
+  driverLicenseState: text('driver_license_state').notNull(),
+  driverLicenseExpiresDate: date('driver_license_expires_date').notNull(),
+  customerInsuranceCarrier: text('customer_insurance_carrier').notNull(),
+  customerInsurancePolicyNo: text('customer_insurance_policy_no').notNull(),
+  customerInsuranceExpiresDate: date('customer_insurance_expires_date').notNull(),
+  status: text('status').notNull().default('ACTIVE'),
+  checkedOutAt: timestamp('checked_out_at', { withTimezone: true }).notNull().defaultNow(),
+  dueBackAt: timestamp('due_back_at', { withTimezone: true }).notNull(),
+  returnedAt: timestamp('returned_at', { withTimezone: true }),
+  odometerOut: integer('odometer_out').notNull(),
+  odometerIn: integer('odometer_in'),
+  fuelOutPct: integer('fuel_out_pct').notNull(),
+  fuelInPct: integer('fuel_in_pct'),
+  dailyRateCents: bigint('daily_rate_cents', { mode: 'bigint' }).notNull().default(0n),
+  includedMilesPerDay: integer('included_miles_per_day').notNull().default(100),
+  excessMileRateCents: bigint('excess_mile_rate_cents', { mode: 'bigint' })
+    .notNull()
+    .default(50n),
+  fuelFullTankFeeCents: bigint('fuel_full_tank_fee_cents', { mode: 'bigint' })
+    .notNull()
+    .default(8000n),
+  lateDailyFeeCents: bigint('late_daily_fee_cents', { mode: 'bigint' }).notNull().default(4500n),
+  rentalChargeCents: bigint('rental_charge_cents', { mode: 'bigint' }).notNull().default(0n),
+  excessMileageFeeCents: bigint('excess_mileage_fee_cents', { mode: 'bigint' })
+    .notNull()
+    .default(0n),
+  fuelFeeCents: bigint('fuel_fee_cents', { mode: 'bigint' }).notNull().default(0n),
+  lateFeeCents: bigint('late_fee_cents', { mode: 'bigint' }).notNull().default(0n),
+  damageFeeCents: bigint('damage_fee_cents', { mode: 'bigint' }).notNull().default(0n),
+  totalChargeCents: bigint('total_charge_cents', { mode: 'bigint' }).notNull().default(0n),
+  damageNotesOut: text('damage_notes_out'),
+  damageNotesIn: text('damage_notes_in'),
+  signatureSvg: text('signature_svg'),
+  signedAt: timestamp('signed_at', { withTimezone: true }),
+  checkedOutByUserId: uuid('checked_out_by_user_id').references(() => users.id, {
+    onDelete: 'set null',
+  }),
+  checkedInByUserId: uuid('checked_in_by_user_id').references(() => users.id, {
+    onDelete: 'set null',
+  }),
+  notes: text('notes'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const shuttleRequests = pgTable('shuttle_requests', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id, { onDelete: 'cascade' }),
+  roId: uuid('ro_id').references(() => repairOrders.id, { onDelete: 'set null' }),
+  customerId: uuid('customer_id').references(() => customers.id, { onDelete: 'set null' }),
+  passengerName: text('passenger_name').notNull(),
+  passengerPhone: text('passenger_phone').notNull(),
+  direction: text('direction').notNull(),
+  pickupAddress: text('pickup_address').notNull(),
+  dropoffAddress: text('dropoff_address').notNull(),
+  scheduledWindowStart: timestamp('scheduled_window_start', { withTimezone: true }).notNull(),
+  scheduledWindowEnd: timestamp('scheduled_window_end', { withTimezone: true }).notNull(),
+  passengerCount: integer('passenger_count').notNull().default(1),
+  needsChildSeat: boolean('needs_child_seat').notNull().default(false),
+  assignedDriverUserId: uuid('assigned_driver_user_id').references(() => users.id, {
+    onDelete: 'set null',
+  }),
   status: text('status').notNull().default('REQUESTED'),
   dispatchedAt: timestamp('dispatched_at', { withTimezone: true }),
   completedAt: timestamp('completed_at', { withTimezone: true }),

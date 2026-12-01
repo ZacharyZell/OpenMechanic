@@ -322,3 +322,21 @@ OpenMechanic V1.21 (`v0.21.0`) adds a unified **Warranty, Cores & Sublets Hub (`
   - Defective RMAs & labor claims: `GET /v1/parts-rmas`, `POST /v1/parts-rmas`, `PATCH /v1/parts-rmas/:id`
   - Extended warranty claims & split payments: `GET /v1/warranty-claims`, `POST /v1/warranty-claims`, `PATCH /v1/warranty-claims/:id`, `POST /v1/warranty-claims/:id/split-pay`
   - Sublet work orders: `GET /v1/sublets`, `POST /v1/sublets`, `PATCH /v1/sublets/:id`, `POST /v1/sublets/:id/sync-to-ro`
+
+---
+
+## 22. After-Hours Key-Drop Kiosk, Loaner Agreements & Shuttle Dispatch (`v0.22.0`)
+
+OpenMechanic V1.22 (`v0.22.0`) delivers an unauthenticated customer **After-Hours Key-Drop Kiosk (`/kiosk/[slug]`)** alongside the staff 3-tab **`/counter/loaners`** hub (`After-Hours Kiosk`, `Loaner Fleet & Agreements`, and `Shuttle Dispatch`) across desktop, tablet, and foldable phones:
+
+- **Public After-Hours Key-Drop Kiosk (`/kiosk/[slug]`):** Designed for lobby tablets and QR phone scans at `1440px` desktop, `720px` tablet, and `344px` foldable mobile with `0px` horizontal overflow in both **Daylight (`Light`)** and **Under-Lift (`Dark`)** themes (`0` `@axe-core/playwright` contrast violations). Customers enter contact/vehicle info, concern & walkaround notes, raster-only walkaround photo URLs, diagnostic pre-authorization limits, and a touch/mouse `<SignaturePad />`, receiving an immediate **`KD-*` Key-Tag Receipt** screen for the drop-box envelope.
+- **Staff 3-Tab Operations Hub (`/counter/loaners` & `/counter/loaners/agreements/[id]/print`):**
+  1. **After-Hours Kiosk:** Tracks `WAITING_KEYS`, `KEYS_RECEIVED`, `CONVERTED_TO_RO`, and `CANCELLED` submissions with rendered drop-box signatures and atomic **Convert to RO** creation.
+  2. **Loaner Fleet & Agreements:** Monitors courtesy unit availability, insurance/registration expiration alerts, database-enforced single-active-checkout mutex (`uq_loaner_agreements_active_vehicle`), printable loaner agreements (`/counter/loaners/agreements/[id]/print`), and an exact **`BigInt` Loaner Return Calculator** (daily base rate, excess mileage overage, fuel deficit charge, daily late fee, and damage fee).
+  3. **Shuttle Dispatch:** Assigns shop drivers to `Pick-Up` / `Drop-Off` rides and advances ride status (`Requested` -> `Assigned` -> `En Route` -> `Completed` / `Cancelled`).
+- **SVG XSS Firewall, Rate Limits & Database Isolation (`0022_kiosk_loaners_and_shuttle.sql`):** Public submissions on `POST /v1/public/kiosk/:slug` enforce a `65,536`-byte (`64 KB`) body limit, per-IP/slug sliding-window rate limiting, raster-only photo URL/MIME checks (blocking `svg+xml` / `<svg>` / active script payloads in both walkaround photos and signature data), and `resolve_shop_kiosk_slug` scoped resolution. Migration `0022_kiosk_loaners_and_shuttle.sql` enforces `ENABLE + FORCE ROW LEVEL SECURITY`, fail-closed `app.current_shop_id` UUID guards, `om_portal` (`42501`) table isolation, and partial unique mutex index `uq_loaner_agreements_active_vehicle` (`14` composite/partial indexes verified at `0` `Seq Scan`s).
+- **REST API Endpoints (`apps/api/src/routes/kiosk-loaners-shuttle.ts`):**
+  - Public kiosk: `GET /v1/public/kiosk/:slug`, `POST /v1/public/kiosk/:slug` (`bodyLimit: 65_536`)
+  - Hub & drop-offs: `GET /v1/kiosk-loaners-shuttle/summary`, `GET /v1/kiosk/dropoffs`, `PATCH /v1/kiosk/dropoffs/:id/status`, `POST /v1/kiosk/dropoffs/:id/convert-to-ro`
+  - Loaner fleet & agreements: `GET /v1/loaners/vehicles`, `POST /v1/loaners/vehicles`, `PATCH /v1/loaners/vehicles/:id`, `GET /v1/loaners/agreements`, `GET /v1/loaners/agreements/:id/print-payload`, `POST /v1/loaners/agreements`, `POST /v1/loaners/agreements/:id/return`
+  - Shuttle dispatch: `GET /v1/shuttle/requests`, `POST /v1/shuttle/requests`, `PATCH /v1/shuttle/requests/:id/status`

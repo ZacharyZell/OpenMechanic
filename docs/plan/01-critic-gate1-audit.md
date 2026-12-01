@@ -1275,4 +1275,60 @@ All Part XXXVII Gate 1 guardrails and V1.20 Gate 2 `om_portal` token security, `
 ### 3. Final Release Clearance
 All Part XXXIX Gate 1 guardrails and V1.21 Gate 2 `BigInt` split-billing conservation, core aging/credit reconciliation, RMA variance tracking, sublet GP% & BAR-lock protection, RLS, test, documentation, and visual checks are satisfied. **OpenMechanic V1.21 (`v0.21.0`) is cleared for release.**
 
+---
+
+## Part XLI: V1.22 (`v0.22.0`) After-Hours Key-Drop Kiosk, Loaner Car Agreements & Shuttle Dispatch — Gate 1 (Pre-Build) Audit
+
+**Audit Date:** 2026-12-01  
+**Reviewed Documents:** `docs/research/19-kiosk-loaners-and-shuttle.md` (346 lines), `docs/plan/16-v122-kiosk-loaners-shuttle-plan.md` (720 lines)  
+**Verdict:** **`[V1.22 GATE 1: APPROVED]`**
+
+### 1. Gate 1 Rubric Verification Summary
+- **`0022_kiosk_loaners_and_shuttle.sql` Schema, RLS, Partial Mutex & `SECURITY DEFINER` RPC:**
+  - Adds `shops.after_hours_kiosk_enabled`, `kiosk_dropoffs` (`UNIQUE (shop_id, key_tag_code)`), `loaner_vehicles` (`UNIQUE (shop_id, unit_number)`), `loaner_agreements` (`UNIQUE (shop_id, agreement_number)`, `chk_loaner_agreements_odo_order`, `chk_loaner_agreements_due_after_out`, plus partial unique mutex `uq_loaner_agreements_active_vehicle` `WHERE status IN ('ACTIVE', 'OVERDUE')`), and `shuttle_requests` (`chk_shuttle_requests_window`).
+  - Enforces `ENABLE + FORCE ROW LEVEL SECURITY` (`om_app` `NULLIF(...)::uuid`, `22P02`-safe against `'portal_guest'` / empty setting), `REVOKE ALL FROM PUBLIC, om_portal`, `< 15 ms` composite indexes, `SECURITY DEFINER` `public.resolve_shop_kiosk_slug(p_slug TEXT)` (`SET search_path = pg_catalog, public`, `REVOKE ALL FROM PUBLIC`, `GRANT EXECUTE TO om_portal, om_app`), preserves `RoleCodeValues` (`6`) & `IdempotencyScopeValues` (`11`), and keeps `seedTwoShops()` untouched (`0` diff lines).
+- **SVG Security (`packages/contracts/src/v122.ts`) & `BigInt` Loaner Math (`packages/finance/src/loaners.ts`):**
+  - `validateAndSanitizeSignatureSvg` & `sanitizeSignatureSvgForRender` enforce `<= 16_384` bytes, single balanced `<svg>` root, strict geometry/path tag+attribute allowlist, and explicit 4xx rejection on `<script>`, `<foreignObject>`, `<image>`, `<use>`, `<animate*>`, `on*=`, `javascript:`/`vbscript:`/`data:text/html`, `<!DOCTYPE`, `<!ENTITY`, `url(...)`.
+  - Pure `BigInt` helpers (`computeLoanerReturnSummary`, `evaluateVehicleComplianceStatus`, `evaluateFuelDelta`) with `mulDivHalfUp` fuel fee math and a `10,000`-run `fast-check` property suite (`25_000` ms timeout).
+
+### 2. Non-Negotiable V1.22 Stage 2 Engineering Guardrails
+1. **Strict Public Kiosk Input, SVG & Walkaround Photo Hardening (`v122.ts` & `kiosk-loaners-shuttle.ts`):** Enforce route-level Fastify `bodyLimit: 65536` (`64 KB`) and sliding-window IP+slug `429` rate limiting on `POST /v1/public/kiosk/:slug` (do not inherit `server.ts`'s `55 MB` limit); enforce case-insensitive SVG firewall rejection (blocking `on*=`, `&#` obfuscated entities, `<?`, `<style>`, `<!DOCTYPE`, `<![CDATA[`, `<foreignObject>`); restrict `walkaround_photos[].url_or_key` strictly to safe `/api/...` paths, `https://`, or non-SVG raster `data:image/(png|jpeg|webp);base64,` (explicitly rejecting `data:image/svg+xml`, `javascript:`, `http://`); and return zero customer/RO/internal PII in `GET /v1/public/kiosk/:slug` or `POST` receipts.
+2. **Atomic `convert-to-ro` Lock, Non-Empty Name Split & `409` Replay Guard (`kiosk-loaners-shuttle.ts`):** Inside `POST /v1/kiosk/dropoffs/:id/convert-to-ro`, lock `kiosk_dropoffs` (`FOR UPDATE`) rejecting `CONVERTED_TO_RO` with `409 KIOSK_ALREADY_CONVERTED` and `CANCELLED` with `422`; lock `shops` (`FOR UPDATE`) allocating `Math.max(next_ro_number, ro_number_offset)`; split `customer_name` safely (`last_name = '-'` fallback for single-token names so `customers.last_name NOT NULL` never fails); preserve existing customer `tax_exempt`/`FLEET`/`marketing_sms_opt_in`; and bump `vehicles.odometer_last = GREATEST(...)`.
+3. **Loaner Checkout Mutex, Pre-Insert Date Validation & Cross-Tenant Driver Membership (`kiosk-loaners-shuttle.ts`):** Validate `due_back_at >= checked_out_at` BEFORE `INSERT` (`400`/`422`, preventing `23514` 500s), enforce `422 DRIVER_CREDENTIALS_EXPIRED`, `422 LOANER_COMPLIANCE_EXPIRED`, and `409 LOANER_NOT_AVAILABLE` (both pre-check under `FOR UPDATE` on `loaner_vehicles` and `23505` catch on `uq_loaner_agreements_active_vehicle`), and verify `EXISTS (SELECT 1 FROM user_shop_roles WHERE shop_id = $1 AND user_id = $2)` whenever `assigned_driver_user_id` is supplied on `shuttle_requests` (blocking cross-shop driver IDs).
+4. **Staff vs. Driver RBAC & Zero-Edit `seedTwoShops()` (`kiosk-loaners-shuttle.ts` & `seed.ts`):** Enforce `TECH` `403 FORBIDDEN` on kiosk status/`convert-to-ro`, loaner vehicle/checkout/return, and unassigned shuttle writes while permitting assigned drivers (`session.userId === existing.assigned_driver_user_id`) to advance `EN_ROUTE`/`COMPLETED` on their own ride; keep `seedTwoShops()` **100% untouched** (`0` diff lines) and make `seedV122KioskLoanerDemo()` idempotent without colliding on `shops.next_ro_number`.
+5. **RLS, Latency, Visual Parity & Hygiene:** Verify `tests/rls/` (`ENABLE + FORCE RLS`, `om_portal` `42501` on all 4 tables + `resolve_shop_kiosk_slug` RPC checks, `'portal_guest'` `22P02`-safe RLS, `< 15 ms` `EXPLAIN ANALYZE` with `0` `Seq Scan`), preserve all `22` existing Playwright E2E specs alongside `stage24-v122.spec.ts`, capture all `Z67-*.png` close-ups + Light/Dark `1440px`/`720px`/`344px` (`0px` overflow, `0` `axe-core` contrast violations), and pass `DEBRAND_CLEAN` & `NO_SECRET_LITERALS`.
+
+---
+
+## Part XLII: V1.22 (`v0.22.0`) After-Hours Key-Drop Kiosk, Courtesy Loaner Agreements & Shuttle Dispatch — Gate 2 (Pre-Ship) Adversarial Audit
+
+**Audit Date:** 2026-12-01  
+**Trigger:** Board `#470` (`[QA-V122: DONE]`), `#472` (`[RELEASE-PACKAGER-V122: DONE]`), `#473` (`@critic-gate [Gate 2 Request — V1.22]`)  
+**Verdict:** **`[V1.22 SHIP: APPROVED]`**
+
+### 1. Stage 2 Guardrail Verification (Part XLI Guardrails #1–#5)
+1. **Guardrail #1 (Public Kiosk `64 KB` Cap, Rate Limit, SVG XSS Firewall & Raster-Only Walkaround Photos — Verified):** `apps/api/src/routes/kiosk-loaners-shuttle.ts` (`L315`, `L422`, `L432–433`) enforces route-level `bodyLimit: 65_536`, IP+slug `429 KIOSK_RATE_LIMITED`, and `resolve_shop_kiosk_slug($1)` (`om_portal`); `packages/contracts/src/v122.ts` (`L12`, `L210–255`, `L355–400`, `L455`, `L650`) enforces `<= 16_384`-byte SVG size, rejects `&#`, `<?`, `<!doctype`, `<!entity`, `<![cdata[`, `<script`, `<foreignobject`, `<style`, `<image`, `<use`, `<animate`, `on*=`, and unsafe URIs, and limits `walkaround_photos[].url_or_key` via `isSafeWalkaroundPhotoUrl` (blocking `data:image/svg` and unsafe schemes).
+2. **Guardrail #2 (Atomic `convert-to-ro` Lock, Name Split & `409` Guard — Verified):** `kiosk-loaners-shuttle.ts` (`L93`, `L663–673`, `L731–741`, `L865–869`) locks `kiosk_dropoffs` (`FOR UPDATE`), rejects duplicate conversion with `409 KIOSK_ALREADY_CONVERTED`, locks `shops` (`FOR UPDATE`) allocating `next_ro_number`, safely falls back single-token `customer_name` to `lastName = '-'`, preserves existing customer billing/tax/opt-in flags, and updates `vehicles.odometer_last = GREATEST(...)`.
+3. **Guardrail #3 (Loaner Checkout Mutex, Pre-Insert Date Validation & Cross-Tenant Driver Check — Verified):** `kiosk-loaners-shuttle.ts` (`L1310–1444`) validates `due_back_at >= checked_out_at` (`400 INVALID_DUE_BACK_DATE`), rejects expired DL/insurance (`422 DRIVER_CREDENTIALS_EXPIRED`), locks `loaner_vehicles` (`FOR UPDATE`), rejects unavailable units (`409 LOANER_NOT_AVAILABLE` + `uq_loaner_agreements_active_vehicle` partial unique mutex) and expired shop compliance (`422 LOANER_COMPLIANCE_EXPIRED`), and enforces `assertDriverBelongsToShop` (`SELECT 1 FROM user_shop_roles WHERE shop_id = $1 AND user_id = $2`, `L367`, `L1705`, `L1806`) on shuttle assignments.
+4. **Guardrail #4 (Staff vs. Driver RBAC & Zero-Edit `seedTwoShops()` — Verified):** `kiosk-loaners-shuttle.ts` (`L1793–1796`) blocks `TECH` (`403 FORBIDDEN`) on kiosk/loaner/unassigned-shuttle writes while permitting assigned drivers (`assigned_driver_user_id === session.userId`) to advance `EN_ROUTE`/`COMPLETED` on own rides; `git diff v0.21.0 -- packages/db/src/seed.ts` leaves `seedTwoShops()` untouched (`0` diff lines) with idempotent `seedV122KioskLoanerDemo()`.
+5. **Guardrail #5 (`0022` RLS, `resolve_shop_kiosk_slug` & Hygiene — Verified):** `packages/db/migrations/0022_kiosk_loaners_and_shuttle.sql` (`L335–435`) enforces `ENABLE + FORCE ROW LEVEL SECURITY` (`om_app` UUID-regex `CASE`-guarded `22P02`-safe policies), `REVOKE ALL FROM PUBLIC, om_portal`, and `SECURITY DEFINER` `resolve_shop_kiosk_slug(p_slug TEXT)` (`SET search_path = pg_catalog, public`, `REVOKE ALL FROM PUBLIC`, `GRANT EXECUTE TO om_portal, om_app`); `README.md` (`84/84` PNGs on disk) and `docs/CROSS-PLATFORM.md` Section 22 (`v0.22.0`) verified; `DEBRAND_CLEAN` & `NO_SECRET_LITERALS` clean.
+
+### 2. Independent Verification, Performance & Visual Evidence
+- **Direct Typecheck & Workspace Test Execution (`task-1811`, exit `0`):**
+  - `pnpm typecheck`: `9/9` packages (`turbo` `9 successful, 9 total`).
+  - `@openmechanic/contracts`: `5` files, `51/51` passed (`v122.test.ts` `2/2`).
+  - `@openmechanic/adapters`: `2` files, `20/20` passed.
+  - `@openmechanic/finance`: `7` files, `41/41` passed (`loaners.test.ts` `2/2`, `loaners.property.test.ts` `Property 14` `10,000` runs in `366ms`).
+  - `@openmechanic/db`: `1` file, `7/7` passed.
+  - `@openmechanic/worker`: `1` file, `14/14` passed.
+  - `@openmechanic/api`: `22` files, `84/84` passed (`kiosk-loaners-shuttle.test.ts` `3/3` in `4091ms`).
+  - `@openmechanic/rls-tests`: `4` files, `39/39` passed in `6.83s` (`256/256` tests across `42` files).
+- **Direct `EXPLAIN ANALYZE` Index Proofs (Zero `Seq Scan`, `< 15 ms`):** All 14 `0022` indexes (`uq_kiosk_dropoffs_shop_key_tag`: `0.014 ms`, `idx_kiosk_dropoffs_shop_status_created`: `0.008 ms`, `idx_kiosk_dropoffs_shop_converted_ro`: `0.010 ms`, `uq_loaner_vehicles_shop_unit`: `0.008 ms`, `idx_loaner_vehicles_shop_status_unit`: `0.007 ms`, `idx_loaner_vehicles_shop_compliance`: `0.008 ms`, `uq_loaner_agreements_shop_number`: `0.008 ms`, `uq_loaner_agreements_active_vehicle`: `0.006 ms`, `idx_loaner_agreements_shop_status_due`: `0.007 ms`, `idx_loaner_agreements_shop_ro`: `0.011 ms`, `idx_loaner_agreements_shop_customer`: `0.009 ms`, `idx_shuttle_requests_shop_status_window`: `0.008 ms`, `idx_shuttle_requests_shop_driver_status`: `0.007 ms`, `idx_shuttle_requests_shop_ro`: `0.006 ms`).
+- **Cross-Verification (`#470`, `#472`):** `pnpm build` (`9/9` packages, Next.js `32/32` static pages); `pnpm --filter @openmechanic/e2e test:e2e` (`23/23` specs, `62/62` tests, incl. `stage24-v122.spec.ts` `1/1`); `0` `axe-core` contrast violations & `0px` horizontal overflow across Light/Dark `1440px`/`720px`/`344px`.
+- **1:1 Visual Screenshot Inspection (all 6 V1.22 PNGs in `docs/screenshots/`):**
+  - Directly inspected `Z67-kiosk-public-light-1440.png`, `Z67-kiosk-receipt-mobile-344.png`, `Z67-loaners-kiosk-tab-light-1440.png`, `Z67-loaners-fleet-dark-1440.png`, `Z67-shuttle-dispatch-light-1440.png`, and `Z67-closeup-loaner-return-math-dark.png` 1:1 — crisp Daylight & Under-Lift contrast, clean `344px` mobile Key-Tag Receipt (`KD-BBAD0`, `Locker 4`, `2022 Toyota RAV4 Hybrid`, `$185.00`, `0px` overflow), clean SVG signature capture & sanitized queue preview, `LNR-02` `Expiring <= 30d (15d)` compliance badge vs `LNR-01` `Checked Out`, clear Shuttle queue (`En Route` / `Requested` / `Assigned`), and exact `BigInt` Return Breakdown (`$35.00` base + `$25.00` excess mi + `$17.00` fuel = `$77.00`).
+
+### 3. Final Release Clearance
+All Part XLI Gate 1 guardrails and V1.22 Gate 2 public kiosk security, SVG XSS firewall, loaner double-checkout mutex, `BigInt` return fee calculation, shuttle tenant/driver guards, RLS, test, documentation, and visual checks are satisfied. **OpenMechanic V1.22 (`v0.22.0`) is cleared for release.**
+
 

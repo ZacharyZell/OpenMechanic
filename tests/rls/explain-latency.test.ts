@@ -4,6 +4,7 @@ import {
   seedV114RepairCatalogs,
   seedV120FleetDemo,
   seedV121WarrantyCoreDemo,
+  seedV122KioskLoanerDemo,
   withTenantTx,
 } from '@openmechanic/db';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -1486,6 +1487,363 @@ describe('Stage 2A EXPLAIN ANALYZE Composite Index & Latency Proofs (< 15 ms)', 
         plans.subVendorStatus,
         'idx_sublet_work_orders_shop_vendor_status',
         'sublet_work_orders',
+      ],
+    ] as const) {
+      const nodes = collectPlanNodes(qPlan.Plan);
+      const seqScans = nodes.filter((n) => n['Node Type'] === 'Seq Scan' && n['Relation Name'] === rel);
+      const idxScans = nodes.filter(
+        (n) =>
+          (n['Node Type'] === 'Index Scan' ||
+            n['Node Type'] === 'Index Only Scan' ||
+            n['Node Type'] === 'Bitmap Index Scan') &&
+          n['Index Name'] === expectedIdx,
+      );
+      if (seqScans.length > 0 || idxScans.length === 0) {
+        failures.push(`${label} (expected ${expectedIdx}): ${JSON.stringify(qPlan.Plan)}`);
+      }
+      expect(qPlan['Execution Time']).toBeLessThan(15);
+      console.info(
+        `[EXPLAIN ANALYZE] ${label}: ${qPlan['Execution Time'].toFixed(3)} ms via ${idxScans[0]?.['Index Name'] ?? seqScans[0]?.['Node Type']}`,
+      );
+    }
+    expect(failures).toEqual([]);
+  });
+
+  it('executes V1.22 0022_kiosk_loaners_and_shuttle.sql all 14 unique, composite & partial index queries in < 15 ms with 0 Seq Scan', async () => {
+    const { shopAId, advisorAId, techAId, customerAId, shopARoIds } = pg.seed;
+    const v122Demo = await seedV122KioskLoanerDemo(pg.adminPool, pg.seed);
+    const primaryRoId = shopARoIds[0]!;
+    const otherRoId = shopARoIds[10]!;
+
+    const seeded = await withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+      const lnr01Id = (
+        await client.query<{ id: string }>(
+          `SELECT id FROM loaner_vehicles WHERE shop_id = $1 AND unit_number = 'LNR-01' LIMIT 1`,
+          [shopAId],
+        )
+      ).rows[0]!.id;
+
+      const altCustomerId = (
+        await client.query<{ id: string }>(
+          `INSERT INTO customers (shop_id, customer_type, first_name, last_name, phone_e164)
+           VALUES ($1, 'RETAIL', 'Alt', 'Borrower', '+14155550999')
+           RETURNING id`,
+          [shopAId],
+        )
+      ).rows[0]!.id;
+
+      // Seed enough varied rows across statuses, ROs, vehicles, customers & drivers so Postgres picks each specific index
+      for (let i = 0; i < 20; i += 1) {
+        await client.query(
+          `INSERT INTO kiosk_dropoffs (
+             shop_id, key_tag_code, customer_name, customer_phone, vehicle_make, vehicle_model,
+             concern_summary, status, converted_ro_id
+           ) VALUES (
+             $1, $2, $3, '+14155550100', 'Toyota', 'Camry',
+             'Routine maintenance', 'CONVERTED_TO_RO', $4
+           )`,
+          [shopAId, `KD-HIST-${i}`, `Historical Kiosk ${i}`, otherRoId],
+        );
+
+        const histVehId = (
+          await client.query<{ id: string }>(
+            `INSERT INTO loaner_vehicles (
+               shop_id, unit_number, year, make, model, license_plate,
+               insurance_expires_date, registration_expires_date, status
+             ) VALUES (
+               $1, $2, 2023, 'Honda', 'Civic', $3,
+               (CURRENT_DATE + ($4::int * interval '1 day'))::date,
+               (CURRENT_DATE + ($4::int * interval '1 day'))::date,
+               'RETIRED'
+             ) RETURNING id`,
+            [shopAId, `LNR-H-${i}`, `HPLT${i}`, 60 + i],
+          )
+        ).rows[0]!.id;
+
+        await client.query(
+          `INSERT INTO loaner_agreements (
+             shop_id, agreement_number, loaner_vehicle_id, ro_id, customer_id,
+             driver_license_number, driver_license_state, driver_license_expires_date,
+             customer_insurance_carrier, customer_insurance_policy_no, customer_insurance_expires_date,
+             status, checked_out_at, due_back_at, returned_at, odometer_out, odometer_in, fuel_out_pct, fuel_in_pct
+           ) VALUES (
+             $1, $2, $3, $4, $5,
+             'D800000', 'CA', CURRENT_DATE + 365,
+             'Geico', 'POL-H', CURRENT_DATE + 180,
+             'RETURNED', now() - interval '10 days', now() - interval '8 days', now() - interval '8 days',
+             10000, 10050, 100, 100
+           )`,
+          [shopAId, `LA-HIST-${i}`, histVehId, otherRoId, altCustomerId],
+        );
+
+        await client.query(
+          `INSERT INTO shuttle_requests (
+             shop_id, ro_id, customer_id, passenger_name, passenger_phone, direction,
+             pickup_address, dropoff_address, scheduled_window_start, scheduled_window_end,
+             assigned_driver_user_id, status
+           ) VALUES (
+             $1, $2, $3, $4, '+14155550199', 'DROP_OFF',
+             'Shop', 'Home', now() - interval '2 days', now() - interval '1 day',
+             $5, 'COMPLETED'
+           )`,
+          [shopAId, otherRoId, altCustomerId, `Hist Rider ${i}`, techAId],
+        );
+      }
+
+      return { lnr01Id };
+    });
+
+    await pg.adminPool.query(
+      'ANALYZE kiosk_dropoffs, loaner_vehicles, loaner_agreements, shuttle_requests',
+    );
+
+    const plans = await withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+      await client.query('SET LOCAL enable_seqscan = off');
+
+      const kdByTag = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, key_tag_code, status
+           FROM kiosk_dropoffs
+           WHERE shop_id = $1 AND key_tag_code = 'KD-101'`,
+          [shopAId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      const kdStatusCreated = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, key_tag_code, status, created_at
+           FROM kiosk_dropoffs
+           WHERE shop_id = $1 AND status = 'WAITING_KEYS'
+           ORDER BY created_at DESC`,
+          [shopAId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      const kdConvertedRo = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, key_tag_code, converted_ro_id
+           FROM kiosk_dropoffs
+           WHERE shop_id = $1 AND converted_ro_id = $2 AND converted_ro_id IS NOT NULL`,
+          [shopAId, otherRoId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      const lvByUnit = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, unit_number, status
+           FROM loaner_vehicles
+           WHERE shop_id = $1 AND unit_number = 'LNR-02'`,
+          [shopAId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      const lvStatusUnit = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, unit_number, status
+           FROM loaner_vehicles
+           WHERE shop_id = $1 AND status = 'AVAILABLE'
+           ORDER BY unit_number ASC`,
+          [shopAId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      const lvCompliance = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, unit_number, insurance_expires_date, registration_expires_date
+           FROM loaner_vehicles
+           WHERE shop_id = $1
+             AND insurance_expires_date <= (CURRENT_DATE + interval '30 days')::date
+           ORDER BY insurance_expires_date ASC, registration_expires_date ASC`,
+          [shopAId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      const laByNumber = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, agreement_number, status
+           FROM loaner_agreements
+           WHERE shop_id = $1 AND agreement_number = 'LA-2026-001'`,
+          [shopAId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      const laActiveVehicle = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, agreement_number, status
+           FROM loaner_agreements
+           WHERE shop_id = $1
+             AND loaner_vehicle_id = $2
+             AND status IN ('ACTIVE', 'OVERDUE')`,
+          [shopAId, seeded.lnr01Id],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      const laStatusDue = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, agreement_number, due_back_at
+           FROM loaner_agreements
+           WHERE shop_id = $1 AND status = 'ACTIVE'
+           ORDER BY due_back_at ASC`,
+          [shopAId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      const laByRo = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, agreement_number, ro_id
+           FROM loaner_agreements
+           WHERE shop_id = $1 AND ro_id = $2 AND ro_id IS NOT NULL`,
+          [shopAId, primaryRoId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      const laByCustomer = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, agreement_number, created_at
+           FROM loaner_agreements
+           WHERE shop_id = $1 AND customer_id = $2
+           ORDER BY created_at DESC`,
+          [shopAId, customerAId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      const srStatusWindow = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, passenger_name, scheduled_window_start
+           FROM shuttle_requests
+           WHERE shop_id = $1 AND status = 'REQUESTED'
+           ORDER BY scheduled_window_start ASC`,
+          [shopAId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      const srDriverStatus = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, passenger_name, status
+           FROM shuttle_requests
+           WHERE shop_id = $1 AND assigned_driver_user_id = $2 AND status = 'ASSIGNED'`,
+          [shopAId, advisorAId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      const srByRo = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, passenger_name, ro_id
+           FROM shuttle_requests
+           WHERE shop_id = $1 AND ro_id = $2 AND ro_id IS NOT NULL`,
+          [shopAId, primaryRoId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      return {
+        kdByTag,
+        kdStatusCreated,
+        kdConvertedRo,
+        lvByUnit,
+        lvStatusUnit,
+        lvCompliance,
+        laByNumber,
+        laActiveVehicle,
+        laStatusDue,
+        laByRo,
+        laByCustomer,
+        srStatusWindow,
+        srDriverStatus,
+        srByRo,
+      };
+    });
+
+    expect(v122Demo.kioskDropoffIds.length).toBeGreaterThanOrEqual(2);
+
+    const failures: string[] = [];
+    for (const [label, qPlan, expectedIdx, rel] of [
+      ['kiosk_dropoffs uq shop+key_tag', plans.kdByTag, 'uq_kiosk_dropoffs_shop_key_tag', 'kiosk_dropoffs'],
+      [
+        'kiosk_dropoffs shop+status+created',
+        plans.kdStatusCreated,
+        'idx_kiosk_dropoffs_shop_status_created',
+        'kiosk_dropoffs',
+      ],
+      [
+        'kiosk_dropoffs partial shop+converted_ro',
+        plans.kdConvertedRo,
+        'idx_kiosk_dropoffs_shop_converted_ro',
+        'kiosk_dropoffs',
+      ],
+      ['loaner_vehicles uq shop+unit', plans.lvByUnit, 'uq_loaner_vehicles_shop_unit', 'loaner_vehicles'],
+      [
+        'loaner_vehicles shop+status+unit',
+        plans.lvStatusUnit,
+        'idx_loaner_vehicles_shop_status_unit',
+        'loaner_vehicles',
+      ],
+      [
+        'loaner_vehicles shop+compliance',
+        plans.lvCompliance,
+        'idx_loaner_vehicles_shop_compliance',
+        'loaner_vehicles',
+      ],
+      [
+        'loaner_agreements uq shop+number',
+        plans.laByNumber,
+        'uq_loaner_agreements_shop_number',
+        'loaner_agreements',
+      ],
+      [
+        'loaner_agreements partial uq active vehicle',
+        plans.laActiveVehicle,
+        'uq_loaner_agreements_active_vehicle',
+        'loaner_agreements',
+      ],
+      [
+        'loaner_agreements shop+status+due',
+        plans.laStatusDue,
+        'idx_loaner_agreements_shop_status_due',
+        'loaner_agreements',
+      ],
+      [
+        'loaner_agreements partial shop+ro',
+        plans.laByRo,
+        'idx_loaner_agreements_shop_ro',
+        'loaner_agreements',
+      ],
+      [
+        'loaner_agreements shop+customer+created',
+        plans.laByCustomer,
+        'idx_loaner_agreements_shop_customer',
+        'loaner_agreements',
+      ],
+      [
+        'shuttle_requests shop+status+window',
+        plans.srStatusWindow,
+        'idx_shuttle_requests_shop_status_window',
+        'shuttle_requests',
+      ],
+      [
+        'shuttle_requests shop+driver+status',
+        plans.srDriverStatus,
+        'idx_shuttle_requests_shop_driver_status',
+        'shuttle_requests',
+      ],
+      [
+        'shuttle_requests partial shop+ro',
+        plans.srByRo,
+        'idx_shuttle_requests_shop_ro',
+        'shuttle_requests',
       ],
     ] as const) {
       const nodes = collectPlanNodes(qPlan.Plan);

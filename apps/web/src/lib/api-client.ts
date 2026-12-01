@@ -10,6 +10,10 @@ import type {
   ApplyEcuVinResponse,
   ApplyRoPromoBody,
   AseCertificationCode,
+  ConvertKioskDropoffToRoBody,
+  CreateLoanerAgreementBody,
+  CreateLoanerVehicleBody,
+  CreateShuttleRequestBody,
   CommercialComponentLocationEntry,
   CommercialHydrateBody,
   CommercialHydrateKind,
@@ -323,6 +327,25 @@ import type {
   VehicleSafetyAlertsResult,
   Vendor,
   VerifyJobIntelPlaybookBody,
+  KioskDropoffDto,
+  KioskDropoffStatus,
+  KioskLoanersShuttleSummaryDto,
+  LoanerAgreementDto,
+  LoanerAgreementStatus,
+  LoanerComplianceStatus,
+  LoanerVehicleDto,
+  LoanerVehicleStatus,
+  PatchKioskDropoffStatusBody,
+  PatchLoanerVehicleBody,
+  PatchShuttleRequestStatusBody,
+  PublicKioskReceiptDto,
+  PublicKioskShopInfoDto,
+  PublicKioskSubmitBody,
+  ReturnLoanerAgreementBody,
+  ShuttleDirection,
+  ShuttleRequestDto,
+  ShuttleRequestStatus,
+  WalkaroundPhotoItem,
   WarrantyClaimDto,
   WarrantyHubSummaryDto,
   WarrantySplitPayBody,
@@ -348,14 +371,18 @@ export type {
   CommissionBasis,
   CommissionScope,
   CommissionTier,
+  ConvertKioskDropoffToRoBody,
   CoreAgingBucket,
   CreateFleetPmRuleBody,
   CreateFleetPortalTokenBody,
+  CreateLoanerAgreementBody,
+  CreateLoanerVehicleBody,
   CreateObdScanBody,
   CreateObdScanResponse,
   CreatePartsCoreReturnBody,
   CreatePartsRmaClaimBody,
   CreatePayrollPeriodBody,
+  CreateShuttleRequestBody,
   CreateSubletWorkOrderBody,
   CreateWarrantyClaimBody,
   DtcStatus,
@@ -596,6 +623,25 @@ export type {
   UpsertMechanicProfileBody,
   UpsertScheduleExceptionBody,
   VehicleDossierResponse,
+  KioskDropoffDto,
+  KioskDropoffStatus,
+  KioskLoanersShuttleSummaryDto,
+  LoanerAgreementDto,
+  LoanerAgreementStatus,
+  LoanerComplianceStatus,
+  LoanerVehicleDto,
+  LoanerVehicleStatus,
+  PatchKioskDropoffStatusBody,
+  PatchLoanerVehicleBody,
+  PatchShuttleRequestStatusBody,
+  PublicKioskReceiptDto,
+  PublicKioskShopInfoDto,
+  PublicKioskSubmitBody,
+  ReturnLoanerAgreementBody,
+  ShuttleDirection,
+  ShuttleRequestDto,
+  ShuttleRequestStatus,
+  WalkaroundPhotoItem,
   WarrantyClaimDto,
   WarrantyHubSummaryDto,
   WarrantySplitPayBody,
@@ -973,6 +1019,8 @@ export interface ShopProfileSettings {
   warranty_terms_text: string | null;
   shop_supplies_disclosure_text: string | null;
   timezone: string;
+  public_slug?: string | null;
+  after_hours_kiosk_enabled?: boolean;
   next_ro_number: number;
   next_invoice_number: number;
   ro_number_offset?: number;
@@ -4918,6 +4966,155 @@ export const warrantyHubApi = {
     ),
 };
 
+export interface LoanerReturnSummaryDto {
+  days_out?: number;
+  late_days?: number;
+  miles_driven?: number;
+  included_miles?: number;
+  excess_miles?: number;
+  fuel_deficit_pct?: number;
+  rental_charge_cents: number;
+  excess_mileage_fee_cents: number;
+  fuel_fee_cents: number;
+  late_fee_cents: number;
+  damage_fee_cents: number;
+  total_charge_cents: number;
+}
+
+export interface LoanerAgreementPrintContractDto {
+  generated_at?: string;
+  shop?: {
+    id?: string;
+    name: string;
+    phone?: string | null;
+    address?: string | null;
+    state_code?: string | null;
+    timezone?: string | null;
+    logo_url?: string | null;
+    warranty_terms_text?: string | null;
+  } | null;
+  vehicle?: {
+    id?: string;
+    unit_number: string;
+    year: number;
+    make: string;
+    model: string;
+    color?: string | null;
+    vin?: string | null;
+    license_plate: string;
+    plate_state?: string | null;
+    included_miles_per_day?: number;
+    daily_rate_cents?: number;
+    excess_mile_rate_cents?: number;
+    fuel_full_tank_fee_cents?: number;
+    late_daily_fee_cents?: number;
+  } | null;
+  customer?: {
+    id?: string;
+    name?: string;
+    display_name?: string;
+    first_name?: string | null;
+    last_name?: string | null;
+    company_name?: string | null;
+    phone?: string | null;
+    phone_e164?: string | null;
+    email?: string | null;
+  } | null;
+  agreement?: LoanerAgreementDto | null;
+  return_summary?: LoanerReturnSummaryDto | null;
+}
+
+export const kioskPublicApi = {
+  getShop: (slug: string) =>
+    apiFetch<{ shop: PublicKioskShopInfoDto } | PublicKioskShopInfoDto>(
+      `/v1/public/kiosk/${encodeURIComponent(slug)}`,
+    ),
+  submitDropoff: (slug: string, body: PublicKioskSubmitBody) =>
+    apiFetch<{ receipt: PublicKioskReceiptDto } | PublicKioskReceiptDto>(
+      `/v1/public/kiosk/${encodeURIComponent(slug)}`,
+      { method: 'POST', body },
+    ),
+};
+
+export const kioskLoanersShuttleApi = {
+  getSummary: () =>
+    apiFetch<{ summary: KioskLoanersShuttleSummaryDto } | KioskLoanersShuttleSummaryDto>(
+      '/v1/kiosk-loaners-shuttle/summary',
+    ),
+  listDropoffs: (params?: { status?: string }) =>
+    apiFetch<{ dropoffs: KioskDropoffDto[] } | KioskDropoffDto[]>(
+      `/v1/kiosk/dropoffs${buildQuery(params)}`,
+    ),
+  patchDropoffStatus: (id: string, body: PatchKioskDropoffStatusBody) =>
+    apiFetch<{ dropoff: KioskDropoffDto } | KioskDropoffDto>(
+      `/v1/kiosk/dropoffs/${encodeURIComponent(id)}/status`,
+      { method: 'PATCH', body },
+    ),
+  convertDropoffToRo: (id: string, body?: Partial<ConvertKioskDropoffToRoBody>) =>
+    apiFetch<{ dropoff: KioskDropoffDto; ro_id: string; ro_number: number }>(
+      `/v1/kiosk/dropoffs/${encodeURIComponent(id)}/convert-to-ro`,
+      { method: 'POST', body: body ?? {} },
+    ),
+  listVehicles: (params?: { status?: string; compliance_status?: string }) =>
+    apiFetch<{ vehicles: LoanerVehicleDto[] } | LoanerVehicleDto[]>(
+      `/v1/loaners/vehicles${buildQuery(params)}`,
+    ),
+  createVehicle: (body: CreateLoanerVehicleBody) =>
+    apiFetch<{ vehicle: LoanerVehicleDto } | LoanerVehicleDto>(
+      '/v1/loaners/vehicles',
+      { method: 'POST', body },
+    ),
+  patchVehicle: (id: string, body: PatchLoanerVehicleBody) =>
+    apiFetch<{ vehicle: LoanerVehicleDto } | LoanerVehicleDto>(
+      `/v1/loaners/vehicles/${encodeURIComponent(id)}`,
+      { method: 'PATCH', body },
+    ),
+  listAgreements: (params?: {
+    status?: string;
+    loaner_vehicle_id?: string;
+    ro_id?: string;
+  }) =>
+    apiFetch<{ agreements: LoanerAgreementDto[] } | LoanerAgreementDto[]>(
+      `/v1/loaners/agreements${buildQuery(params)}`,
+    ),
+  getPrintPayload: (id: string) =>
+    apiFetch<{ contract: LoanerAgreementPrintContractDto } | LoanerAgreementPrintContractDto>(
+      `/v1/loaners/agreements/${encodeURIComponent(id)}/print-payload`,
+    ),
+  createAgreement: (body: CreateLoanerAgreementBody) =>
+    apiFetch<{ agreement: LoanerAgreementDto; vehicle?: LoanerVehicleDto }>(
+      '/v1/loaners/agreements',
+      { method: 'POST', body },
+    ),
+  returnAgreement: (id: string, body: ReturnLoanerAgreementBody) =>
+    apiFetch<{
+      agreement: LoanerAgreementDto;
+      vehicle?: LoanerVehicleDto;
+      return_summary?: LoanerReturnSummaryDto;
+    }>(`/v1/loaners/agreements/${encodeURIComponent(id)}/return`, {
+      method: 'POST',
+      body,
+    }),
+  listShuttles: (params?: {
+    status?: string;
+    direction?: string;
+    assigned_driver_user_id?: string;
+  }) =>
+    apiFetch<{ requests: ShuttleRequestDto[] } | ShuttleRequestDto[]>(
+      `/v1/shuttle/requests${buildQuery(params)}`,
+    ),
+  createShuttle: (body: CreateShuttleRequestBody) =>
+    apiFetch<{ request: ShuttleRequestDto } | ShuttleRequestDto>(
+      '/v1/shuttle/requests',
+      { method: 'POST', body },
+    ),
+  patchShuttleStatus: (id: string, body: PatchShuttleRequestStatusBody) =>
+    apiFetch<{ request: ShuttleRequestDto } | ShuttleRequestDto>(
+      `/v1/shuttle/requests/${encodeURIComponent(id)}/status`,
+      { method: 'PATCH', body },
+    ),
+};
+
 export const bootstrapStatus = setupApi.bootstrapStatus;
 export const bootstrapShop = setupApi.bootstrapShop;
 export const createShop = setupApi.createShop;
@@ -4981,4 +5178,6 @@ export const apiClient = {
   fleet: fleetApi,
   publicFleet: publicFleetApi,
   warrantyHub: warrantyHubApi,
+  kioskPublic: kioskPublicApi,
+  kioskLoanersShuttle: kioskLoanersShuttleApi,
 };

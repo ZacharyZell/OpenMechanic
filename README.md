@@ -2,7 +2,7 @@
 
 An all-in-one, self-hostable and cloud-ready open-source **Shop Management System (SMS)**, **Bay Digital Vehicle Inspection (DVI) PWA**, **Customer Approval & Payment Portal**, and **Parts Procurement & Core-Return Ledger** for independent automotive repair shops.
 
-> **Release V1.21 (`v0.21.0`) — Extended Warranty Split Billing, Parts Core & RMA Returns, and Sublet Vendor Manager (`Z66`)** — Adds the **`/counter/warranties` 4-Tab Warranty, Cores & Sublets Hub** ([Section 21](docs/CROSS-PLATFORM.md#21-warranty-split-billing-core-rma-returns--sublets-v0210)), backed by PostgreSQL 17 migration `0021_warranty_cores_rma_and_sublets.sql` (`ENABLE + FORCE ROW LEVEL SECURITY`, `om_portal` isolation, 13 composite/partial indexes): **Parts Cores & Aging** (`OVERDUE` / `EXPIRING_7D` / `OPEN` aging alerts, customer core credit memo issuance, and 1-click idempotent RO core sync), **Defective RMAs & Labor Claims** (vendor recovery & variance reconciliation), **Extended Warranty & Split Billing** (exact `BigInt` split `warrantyPayableCents + customerPayableCents === grandTotalCents`, `WARRANTY_ESC` + customer balance split-pay & QBO sync queue), and **Sublet Work Orders** (`< 20%` GP floor warnings & BAR-locked RO sync), plus an inline `/counter/ro/[id]` summary card and `/counter/parts` cross-link — building on V1.20 Commercial Fleet Portal, V1.19 Live OBD-II Scanner & Plate-to-VIN, V1.18 Weekly-First Payroll, V1.17 Role-Based Onboarding, and V1.16 7-Step Shop Onboarding.
+> **Release V1.22 (`v0.22.0`) — After-Hours Key-Drop Kiosk, Courtesy Loaner Agreements & Shuttle Dispatch (`Z67`)** — Adds the unauthenticated public **`/kiosk/[slug]`** after-hours drop-box flow (QR/tablet check-in, `<SignaturePad />` with SVG XSS firewall & raster-only walkaround photos, 64 KB payload cap & sliding-window rate limits, and `KD-*` Key-Tag Receipt) and the staff **`/counter/loaners`** 3-tab hub ([Section 22](docs/CROSS-PLATFORM.md#22-after-hours-key-drop-kiosk-loaner-agreements--shuttle-dispatch-v0220)): **After-Hours Kiosk** with atomic **Convert to RO**, **Loaner Fleet & Agreements** with compliance tracking, mutex vehicle checkout (`uq_loaner_agreements_active_vehicle`), printable `/counter/loaners/agreements/[id]/print`, and `BigInt` odometer/fuel/late fee return calculator, and **Shuttle Dispatch** with driver assignment & ride lifecycle controls — backed by PG17 migration `0022_kiosk_loaners_and_shuttle.sql` (`resolve_shop_kiosk_slug`, `uq_loaner_agreements_active_vehicle`, `ENABLE + FORCE RLS`), building on V1.21 Warranty Split Billing & Cores/RMAs/Sublets, V1.20 Commercial Fleet Portal, V1.19 Live OBD-II Scanner & Plate-to-VIN, V1.18 Weekly-First Payroll, and V1.17 Role-Based Onboarding.
 
 ---
 
@@ -212,6 +212,20 @@ An all-in-one, self-hostable and cloud-ready open-source **Shop Management Syste
 | --- | --- | --- |
 | ![Splitpay Math Dark](docs/screenshots/Z66-closeup-splitpay-math-dark.png) | ![Core Aging Light](docs/screenshots/Z66-closeup-core-aging-light.png) | ![Sublet GP Light](docs/screenshots/Z66-closeup-sublet-gp-light.png) |
 
+### After-Hours Key-Drop Kiosk, Courtesy Loaner Agreements & Shuttle Dispatch (Z67)
+
+| Public Key-Drop Kiosk `/kiosk/[slug]` (`Daylight Light`, 1440px) | Key-Tag Confirmation Receipt (`344px` Foldable) |
+| --- | --- |
+| ![Kiosk Public Light 1440](docs/screenshots/Z67-kiosk-public-light-1440.png) | ![Kiosk Receipt Mobile 344](docs/screenshots/Z67-kiosk-receipt-mobile-344.png) |
+
+| Staff Kiosk Queue `/counter/loaners` (`Daylight Light`, 1440px) | Loaner Fleet & Agreements (`Under-Lift Dark`, 1440px) |
+| --- | --- |
+| ![Loaners Kiosk Tab Light 1440](docs/screenshots/Z67-loaners-kiosk-tab-light-1440.png) | ![Loaners Fleet Dark 1440](docs/screenshots/Z67-loaners-fleet-dark-1440.png) |
+
+| Courtesy Shuttle Dispatch (`Daylight Light`, 1440px) | `BigInt` Loaner Return Calculator (`Under-Lift Dark`) |
+| --- | --- |
+| ![Shuttle Dispatch Light 1440](docs/screenshots/Z67-shuttle-dispatch-light-1440.png) | ![Loaner Return Math Dark](docs/screenshots/Z67-closeup-loaner-return-math-dark.png) |
+
 ---
 
 ## Quick Start
@@ -228,6 +242,7 @@ Prerequisites for native builds: **Node.js >= 22**, **pnpm >= 10** (`pnpm@12.23.
 | **iOS / Android + Mobile Bay QR** | Scan offline Bay / Booking QR in **Settings -> Mobile & Bay QR** over LAN Caddy HTTPS or `tailscale serve` | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#4-ios-ipados-android-pwa-mobile-bay-qr-public-booking--tailscale-setup) |
 | **Native Android APK (`API 35`)** | `bash scripts/build-android-apk.sh --out-dir /tmp/openmechanic-v0.20.0 --apk-name OpenMechanic-android.apk` | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#20-commercial-fleet-manager-portal-pm-schedules--consolidated-billing-v0200) · [`build-android-apk.sh`](scripts/build-android-apk.sh) |
 | **Warranty, Cores & Sublets (`v0.21.0`)** | Open `/counter/warranties` (`Daily Desk -> Warranty, Cores & Sublets`) or inline inside `/counter/ro/[id]` | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#21-warranty-split-billing-core-rma-returns--sublets-v0210) |
+| **Kiosk, Loaners & Shuttle (`v0.22.0`)** | Open `/kiosk/[slug]` for after-hours key drop or `/counter/loaners` for Loaner Fleet & Shuttle Dispatch | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#22-after-hours-key-drop-kiosk-loaner-agreements--shuttle-dispatch-v0220) |
 
 ### Manual Local Development
 

@@ -35,7 +35,10 @@ export type DomainEventType =
   | 'warranty.updated'
   | 'core.updated'
   | 'rma.updated'
-  | 'sublet.updated';
+  | 'sublet.updated'
+  | 'kiosk.updated'
+  | 'loaner.updated'
+  | 'shuttle.updated';
 
 export interface DomainEvent {
   id: string;

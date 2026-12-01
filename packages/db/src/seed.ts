@@ -3112,6 +3112,9 @@ export async function seedGenuineMotorsDemoExtras(pool: Pool, seed: SeedResult):
 
   // V1.21 Warranty Split Billing, Parts Core & RMA Returns, and Sublet Work Orders
   await seedV121WarrantyCoreDemo(pool, seed);
+
+  // V1.22 After-Hours Key-Drop Kiosk, Loaner Car Agreements & Shuttle Dispatch
+  await seedV122KioskLoanerDemo(pool, seed);
 }
 
 export interface SeedV113DemoExtrasResult {
@@ -4735,6 +4738,329 @@ export async function seedV121WarrantyCoreDemo(
       subletWorkOrderId,
       coresSeeded,
       rmaClaimId,
+    };
+  } catch (err) {
+    if (isPool) {
+      try {
+        await client.query('ROLLBACK');
+      } catch {
+        // ignore rollback error
+      }
+    }
+    throw err;
+  } finally {
+    if (isPool) {
+      client.release();
+    }
+  }
+}
+
+export interface SeedV122KioskLoanerDemoResult {
+  kioskDropoffIds: string[];
+  loanerVehicleIds: string[];
+  loanerAgreementId: string | null;
+  shuttleRequestIds: string[];
+}
+
+/**
+ * Idempotently populates V1.22 Shop A after-hours key-drop queue, courtesy loaner fleet,
+ * active loaner agreement, and shuttle dispatch queue. Leaves seedTwoShops() untouched (0 diff).
+ */
+export async function seedV122KioskLoanerDemo(
+  poolOrClient: Pool | PoolClient,
+  seed?: Partial<SeedResult>,
+): Promise<SeedV122KioskLoanerDemoResult> {
+  const isPool = !('release' in poolOrClient && typeof (poolOrClient as PoolClient).release === 'function');
+  const client: PoolClient = isPool
+    ? await (poolOrClient as Pool).connect()
+    : (poolOrClient as PoolClient);
+
+  const demoSignatureSvg =
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 60" width="240" height="60"><path d="M18 42 Q44 12 72 38 T138 28 T212 34" fill="none" stroke="#0f172a" stroke-width="2.5" stroke-linecap="round"/></svg>';
+
+  try {
+    if (isPool) {
+      await client.query('BEGIN');
+    }
+
+    const shopRow = seed?.shopAId
+      ? (
+          await client.query<{ id: string; name: string; address: string | null }>(
+            `SELECT id, name, address FROM public.shops WHERE id = $1 LIMIT 1`,
+            [seed.shopAId],
+          )
+        ).rows[0]!
+      : (
+          await client.query<{ id: string; name: string; address: string | null }>(
+            `SELECT id, name, address FROM public.shops ORDER BY created_at ASC LIMIT 1`,
+          )
+        ).rows[0]!;
+
+    const shopAId = shopRow.id;
+    const shopAddressLabel = shopRow.address
+      ? `${shopRow.name} — ${shopRow.address}`
+      : `${shopRow.name} — 412 Bel Marin Keys Blvd, Novato, CA`;
+
+    const advisorAId =
+      seed?.advisorAId ??
+      (
+        await client.query<{ user_id: string }>(
+          `SELECT usr.user_id FROM public.user_shop_roles usr
+           JOIN public.roles r ON r.id = usr.role_id
+           WHERE usr.shop_id = $1 AND r.code IN ('SERVICE_ADVISOR', 'MANAGER', 'OWNER')
+           ORDER BY usr.created_at ASC LIMIT 1`,
+          [shopAId],
+        )
+      ).rows[0]!.user_id;
+
+    const customerAId =
+      seed?.customerAId ??
+      (
+        await client.query<{ id: string }>(
+          `SELECT id FROM public.customers
+           WHERE shop_id = $1 AND customer_type = 'RETAIL'
+           ORDER BY created_at ASC LIMIT 1`,
+          [shopAId],
+        )
+      ).rows[0]!.id;
+
+    const vehicleAId =
+      seed?.vehicleAId ??
+      (
+        await client.query<{ id: string }>(
+          `SELECT id FROM public.vehicles
+           WHERE shop_id = $1 AND customer_id = $2
+           ORDER BY created_at ASC LIMIT 1`,
+          [shopAId, customerAId],
+        )
+      ).rows[0]?.id ??
+      null;
+
+    const roAId =
+      seed?.shopARoIds?.[0] ??
+      (
+        await client.query<{ id: string }>(
+          `SELECT id FROM public.repair_orders
+           WHERE shop_id = $1 AND customer_id = $2
+           ORDER BY created_at ASC LIMIT 1`,
+          [shopAId, customerAId],
+        )
+      ).rows[0]?.id ??
+      null;
+
+    // 1. Ensure shops.after_hours_kiosk_enabled = true on Shop A
+    await client.query(
+      `UPDATE public.shops SET after_hours_kiosk_enabled = true WHERE id = $1`,
+      [shopAId],
+    );
+
+    // 2. Idempotently insert 2 kiosk_dropoffs
+    await client.query(
+      `INSERT INTO public.kiosk_dropoffs (
+         shop_id, key_tag_code, customer_name, customer_phone, customer_email, sms_opt_in,
+         vehicle_year, vehicle_make, vehicle_model, vehicle_color, license_plate, plate_state,
+         odometer, concern_summary, walkaround_notes, signature_svg,
+         authorized_diag_cents, authorization_accepted, authorized_at,
+         dropoff_locker_number, status
+       ) VALUES (
+         $1, 'KD-101', 'Jordan Morales', '+14155550188', 'jordan.morales@demo.example', true,
+         2021, 'Subaru', 'Outback', 'Silver', '8SUB901', 'CA',
+         54210, 'Check engine light flashing above 50 mph and slight brake pedal pulsation.',
+         'Minor scuff on passenger rear bumper corner.', $2,
+         18500, true, now() - interval '3 hours',
+         'Locker 3', 'WAITING_KEYS'
+       )
+       ON CONFLICT (shop_id, key_tag_code) DO NOTHING`,
+      [shopAId, demoSignatureSvg],
+    );
+
+    await client.query(
+      `INSERT INTO public.kiosk_dropoffs (
+         shop_id, key_tag_code, customer_name, customer_phone, sms_opt_in,
+         customer_id, vehicle_id, vehicle_year, vehicle_make, vehicle_model, vehicle_color,
+         license_plate, plate_state, odometer, concern_summary, walkaround_notes, signature_svg,
+         authorized_diag_cents, authorization_accepted, authorized_at,
+         dropoff_locker_number, key_received_at, status
+       ) VALUES (
+         $1, 'KD-102', 'Elena Vance', '+14155550142', true,
+         $2, $3, 2019, 'Honda', 'Accord', 'Blue',
+         '7HON412', 'CA', 64420, '60k maintenance service & rear brake squeal when reversing.',
+         'Clean body walkaround.', $4,
+         0, true, now() - interval '2 hours',
+         'Locker 1', now() - interval '1 hour', 'CHECKED_IN'
+       )
+       ON CONFLICT (shop_id, key_tag_code) DO NOTHING`,
+      [shopAId, customerAId, vehicleAId, demoSignatureSvg],
+    );
+
+    const dropoffRows = await client.query<{ id: string }>(
+      `SELECT id FROM public.kiosk_dropoffs
+       WHERE shop_id = $1 AND key_tag_code IN ('KD-101', 'KD-102')
+       ORDER BY key_tag_code ASC`,
+      [shopAId],
+    );
+
+    // 3. Idempotently insert 2 loaner_vehicles (LNR-01 CHECKED_OUT, LNR-02 AVAILABLE EXPIRING_30D)
+    await client.query(
+      `INSERT INTO public.loaner_vehicles (
+         shop_id, unit_number, year, make, model, color, vin, license_plate, plate_state,
+         current_odometer, fuel_level_pct, daily_rate_cents, included_miles_per_day,
+         excess_mile_rate_cents, fuel_full_tank_fee_cents, late_daily_fee_cents,
+         insurance_policy_number, insurance_expires_date, registration_expires_date, status
+       ) VALUES (
+         $1, 'LNR-01', 2023, 'Toyota', 'Corolla LE', 'White', '5YFB4MDE3PP000101',
+         '9LNR101', 'CA', 18420, 100, 0, 100, 50, 8000, 4500,
+         'OM-FLEET-101', (CURRENT_DATE + interval '180 days')::date, (CURRENT_DATE + interval '240 days')::date,
+         'CHECKED_OUT'
+       )
+       ON CONFLICT (shop_id, unit_number) DO NOTHING`,
+      [shopAId],
+    );
+
+    await client.query(
+      `INSERT INTO public.loaner_vehicles (
+         shop_id, unit_number, year, make, model, color, vin, license_plate, plate_state,
+         current_odometer, fuel_level_pct, daily_rate_cents, included_miles_per_day,
+         excess_mile_rate_cents, fuel_full_tank_fee_cents, late_daily_fee_cents,
+         insurance_policy_number, insurance_expires_date, registration_expires_date, status
+       ) VALUES (
+         $1, 'LNR-02', 2024, 'Mazda', 'CX-5 Select', 'Gray', 'JM3KFBCM8R0000202',
+         '9LNR202', 'CA', 9150, 100, 3500, 120, 50, 8500, 5500,
+         'OM-FLEET-202', (CURRENT_DATE + interval '15 days')::date, (CURRENT_DATE + interval '210 days')::date,
+         'AVAILABLE'
+       )
+       ON CONFLICT (shop_id, unit_number) DO NOTHING`,
+      [shopAId],
+    );
+
+    const loanerRows = await client.query<{ id: string; unit_number: string }>(
+      `SELECT id, unit_number FROM public.loaner_vehicles
+       WHERE shop_id = $1 AND unit_number IN ('LNR-01', 'LNR-02')
+       ORDER BY unit_number ASC`,
+      [shopAId],
+    );
+    const lnr01Id = loanerRows.rows.find((r) => r.unit_number === 'LNR-01')!.id;
+
+    // 4. Insert 1 active loaner agreement on LNR-01 if none active
+    const existingActiveAg = await client.query<{ id: string }>(
+      `SELECT id FROM public.loaner_agreements
+       WHERE shop_id = $1 AND loaner_vehicle_id = $2 AND status IN ('ACTIVE', 'OVERDUE')
+       LIMIT 1`,
+      [shopAId, lnr01Id],
+    );
+    let loanerAgreementId: string | null = existingActiveAg.rows[0]?.id ?? null;
+    if (!loanerAgreementId) {
+      await client.query(
+        `INSERT INTO public.loaner_agreements (
+           shop_id, agreement_number, loaner_vehicle_id, ro_id, customer_id,
+           driver_license_number, driver_license_state, driver_license_expires_date,
+           customer_insurance_carrier, customer_insurance_policy_no, customer_insurance_expires_date,
+           status, checked_out_at, due_back_at, odometer_out, fuel_out_pct,
+           daily_rate_cents, included_miles_per_day, excess_mile_rate_cents,
+           fuel_full_tank_fee_cents, late_daily_fee_cents,
+           damage_notes_out, signature_svg, signed_at, checked_out_by_user_id
+         ) VALUES (
+           $1, 'LA-2026-001', $2, $3, $4,
+           'D7492018', 'CA', (CURRENT_DATE + interval '540 days')::date,
+           'State Farm', 'SF-9920144', (CURRENT_DATE + interval '120 days')::date,
+           'ACTIVE', now() - interval '1 day', now() + interval '1 day', 18420, 100,
+           0, 100, 50, 8000, 4500,
+           'Clean exterior; minor curb scuff on front-right wheel cover.',
+           $5, now() - interval '1 day', $6
+         )
+         ON CONFLICT (shop_id, agreement_number) DO NOTHING`,
+        [shopAId, lnr01Id, roAId, customerAId, demoSignatureSvg, advisorAId],
+      );
+      loanerAgreementId =
+        (
+          await client.query<{ id: string }>(
+            `SELECT id FROM public.loaner_agreements WHERE shop_id = $1 AND agreement_number = 'LA-2026-001' LIMIT 1`,
+            [shopAId],
+          )
+        ).rows[0]?.id ?? null;
+    }
+
+    // 5. Idempotently insert 2 shuttle_requests
+    const shuttleSpecs = [
+      {
+        passengerName: 'Marcus Sterling',
+        passengerPhone: '+14155550191',
+        direction: 'DROP_OFF',
+        pickupAddress: shopAddressLabel,
+        dropoffAddress: '880 Rowland Blvd, Suite 200, Novato, CA',
+        windowStartSql: `now() + interval '30 minutes'`,
+        windowEndSql: `now() + interval '60 minutes'`,
+        customerId: null as string | null,
+        roId: null as string | null,
+        assignedDriverUserId: null as string | null,
+        status: 'REQUESTED',
+        dispatchedAtSql: 'NULL',
+      },
+      {
+        passengerName: 'Elena Vance',
+        passengerPhone: '+14155550142',
+        direction: 'PICK_UP',
+        pickupAddress: '1450 Grant Ave, Novato, CA',
+        dropoffAddress: shopAddressLabel,
+        windowStartSql: `now() + interval '2 hours'`,
+        windowEndSql: `now() + interval '2 hours 30 minutes'`,
+        customerId: customerAId,
+        roId: roAId,
+        assignedDriverUserId: advisorAId,
+        status: 'ASSIGNED',
+        dispatchedAtSql: `now() - interval '10 minutes'`,
+      },
+    ];
+
+    const shuttleRequestIds: string[] = [];
+    for (const ride of shuttleSpecs) {
+      const existingRide = await client.query<{ id: string }>(
+        `SELECT id FROM public.shuttle_requests
+         WHERE shop_id = $1 AND passenger_name = $2 AND direction = $3
+         LIMIT 1`,
+        [shopAId, ride.passengerName, ride.direction],
+      );
+      if (existingRide.rows[0]) {
+        shuttleRequestIds.push(existingRide.rows[0].id);
+      } else {
+        const insertedRide = await client.query<{ id: string }>(
+          `INSERT INTO public.shuttle_requests (
+             shop_id, ro_id, customer_id, passenger_name, passenger_phone, direction,
+             pickup_address, dropoff_address, scheduled_window_start, scheduled_window_end,
+             passenger_count, needs_child_seat, assigned_driver_user_id, status,
+             dispatched_at, created_by_user_id
+           ) VALUES (
+             $1, $2, $3, $4, $5, $6,
+             $7, $8, ${ride.windowStartSql}, ${ride.windowEndSql},
+             1, false, $9, $10, ${ride.dispatchedAtSql}, $11
+           ) RETURNING id`,
+          [
+            shopAId,
+            ride.roId,
+            ride.customerId,
+            ride.passengerName,
+            ride.passengerPhone,
+            ride.direction,
+            ride.pickupAddress,
+            ride.dropoffAddress,
+            ride.assignedDriverUserId,
+            ride.status,
+            advisorAId,
+          ],
+        );
+        shuttleRequestIds.push(insertedRide.rows[0]!.id);
+      }
+    }
+
+    if (isPool) {
+      await client.query('COMMIT');
+    }
+
+    return {
+      kioskDropoffIds: dropoffRows.rows.map((r) => r.id),
+      loanerVehicleIds: loanerRows.rows.map((r) => r.id),
+      loanerAgreementId,
+      shuttleRequestIds,
     };
   } catch (err) {
     if (isPool) {

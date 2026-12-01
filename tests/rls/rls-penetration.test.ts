@@ -4,6 +4,7 @@ import {
   seedV114RepairCatalogs,
   seedV120FleetDemo,
   seedV121WarrantyCoreDemo,
+  seedV122KioskLoanerDemo,
   withTenantTx,
 } from '@openmechanic/db';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -1651,6 +1652,359 @@ describe('Stage 2A Cross-Tenant RLS Penetration & Least-Privilege Role Enforceme
              shop_id, sublet_po_number, ro_id, vendor_id, category, description
            ) VALUES ($1, 'SUB-NULL-1', $2, $3, 'TOWING', 'Null Tenant Probe')`,
           [shopAId, v121Demo.roId, vendorAId],
+        ),
+      ).rejects.toMatchObject({ code: '42501' });
+      await nullShopClient.query('ROLLBACK');
+    } finally {
+      nullShopClient.release();
+    }
+  });
+
+  it('enforces V1.22 ENABLE + FORCE RLS, om_portal denial + resolve_shop_kiosk_slug RPC, Shop A/B isolation, and 22P02-safe portal_guest/NULL/empty fail-closed RLS', async () => {
+    const { shopAId, shopBId, advisorAId, advisorBId, customerAId, customerBId, shopBRoId } = pg.seed;
+    await pg.adminPool.query(
+      `UPDATE public.shops SET public_slug = 'genuine-motors', after_hours_kiosk_enabled = true WHERE id = $1`,
+      [shopAId],
+    );
+    const v122Demo = await seedV122KioskLoanerDemo(pg.adminPool, pg.seed);
+
+    const v122Tables = [
+      'kiosk_dropoffs',
+      'loaner_vehicles',
+      'loaner_agreements',
+      'shuttle_requests',
+    ] as const;
+
+    const rlsMeta = await pg.adminPool.query<{
+      relname: string;
+      relrowsecurity: boolean;
+      relforcerowsecurity: boolean;
+    }>(
+      `SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity
+       FROM pg_class c
+       JOIN pg_namespace n ON n.oid = c.relnamespace
+       WHERE n.nspname = 'public'
+         AND c.relname = ANY($1::text[])
+       ORDER BY c.relname`,
+      [v122Tables],
+    );
+    expect(rlsMeta.rows).toHaveLength(4);
+    for (const row of rlsMeta.rows) {
+      expect(row.relrowsecurity, `${row.relname} must ENABLE RLS`).toBe(true);
+      expect(row.relforcerowsecurity, `${row.relname} must FORCE RLS`).toBe(true);
+    }
+
+    const seededDropoffId = v122Demo.kioskDropoffIds[0]!;
+    const seededLoanerId = v122Demo.loanerVehicleIds[0]!;
+    const seededAvailableLoanerId = v122Demo.loanerVehicleIds[1]!;
+    const seededAgreementId = v122Demo.loanerAgreementId!;
+    const seededShuttleId = v122Demo.shuttleRequestIds[0]!;
+
+    // Seed a Shop B loaner vehicle so cross-tenant FK checks don't mask RLS 42501 on loaner_agreements
+    const shopBLoanerId = (
+      await withTenantTx(pg.appPool, shopBId, advisorBId, async (client) => {
+        return client.query<{ id: string }>(
+          `INSERT INTO loaner_vehicles (
+             shop_id, unit_number, year, make, model, license_plate,
+             insurance_expires_date, registration_expires_date
+           ) VALUES (
+             $1, 'LNR-B01', 2024, 'Honda', 'Civic', 'SB-LNR1',
+             (CURRENT_DATE + interval '180 days')::date, (CURRENT_DATE + interval '180 days')::date
+           ) RETURNING id`,
+          [shopBId],
+        );
+      })
+    ).rows[0]!.id;
+
+    // 1. om_portal has zero direct SELECT / INSERT / UPDATE / DELETE privileges (42501) on all 4 V1.22 tables
+    for (const tbl of v122Tables) {
+      await expect(pg.portalPool.query(`SELECT count(*) FROM ${tbl}`)).rejects.toMatchObject({
+        code: '42501',
+      });
+      await expect(
+        pg.portalPool.query(`UPDATE ${tbl} SET updated_at = now() WHERE shop_id = $1`, [shopAId]),
+      ).rejects.toMatchObject({ code: '42501' });
+      await expect(
+        pg.portalPool.query(`DELETE FROM ${tbl} WHERE shop_id = $1`, [shopAId]),
+      ).rejects.toMatchObject({ code: '42501' });
+    }
+    await expect(
+      pg.portalPool.query(
+        `INSERT INTO kiosk_dropoffs (
+           shop_id, key_tag_code, customer_name, customer_phone, vehicle_make, vehicle_model, concern_summary
+         ) VALUES ($1, 'KD-PORTAL', 'Portal Probe', '+14155550100', 'Honda', 'Civic', 'Oil change')`,
+        [shopAId],
+      ),
+    ).rejects.toMatchObject({ code: '42501' });
+    await expect(
+      pg.portalPool.query(
+        `INSERT INTO loaner_vehicles (
+           shop_id, unit_number, year, make, model, license_plate,
+           insurance_expires_date, registration_expires_date
+         ) VALUES ($1, 'LNR-P1', 2024, 'Toyota', 'Corolla', 'P123', CURRENT_DATE + 90, CURRENT_DATE + 90)`,
+        [shopAId],
+      ),
+    ).rejects.toMatchObject({ code: '42501' });
+    await expect(
+      pg.portalPool.query(
+        `INSERT INTO loaner_agreements (
+           shop_id, agreement_number, loaner_vehicle_id, customer_id,
+           driver_license_number, driver_license_state, driver_license_expires_date,
+           customer_insurance_carrier, customer_insurance_policy_no, customer_insurance_expires_date,
+           due_back_at, odometer_out, fuel_out_pct
+         ) VALUES (
+           $1, 'LA-PORTAL', $2, $3,
+           'D12345', 'CA', CURRENT_DATE + 365,
+           'Geico', 'POL-1', CURRENT_DATE + 180,
+           now() + interval '1 day', 1000, 100
+         )`,
+        [shopAId, seededAvailableLoanerId, customerAId],
+      ),
+    ).rejects.toMatchObject({ code: '42501' });
+    await expect(
+      pg.portalPool.query(
+        `INSERT INTO shuttle_requests (
+           shop_id, passenger_name, passenger_phone, direction,
+           pickup_address, dropoff_address, scheduled_window_start, scheduled_window_end
+         ) VALUES (
+           $1, 'Portal Rider', '+14155550101', 'DROP_OFF',
+           'Shop', '123 Main St', now(), now() + interval '30 minutes'
+         )`,
+        [shopAId],
+      ),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    // 2. resolve_shop_kiosk_slug('genuine-motors') succeeds via om_portal and leaks zero PII/cost fields
+    const rpcRes = await pg.portalPool.query<Record<string, unknown>>(
+      `SELECT * FROM public.resolve_shop_kiosk_slug('genuine-motors')`,
+    );
+    expect(rpcRes.rows).toHaveLength(1);
+    const rpcRow = rpcRes.rows[0]!;
+    expect(rpcRow['shop_id']).toBe(shopAId);
+    expect(rpcRow['public_slug']).toBe('genuine-motors');
+    expect(rpcRow['kiosk_enabled']).toBe(true);
+    expect(Number(rpcRow['pending_dropoff_count'])).toBeGreaterThanOrEqual(2);
+    const rpcKeys = Object.keys(rpcRow);
+    for (const forbidden of [
+      'customer_name',
+      'customer_phone',
+      'customer_email',
+      'driver_license_number',
+      'daily_rate_cents',
+      'total_charge_cents',
+      'vin',
+      'license_plate',
+      'source_ip',
+    ]) {
+      expect(rpcKeys).not.toContain(forbidden);
+    }
+    expect(JSON.stringify(rpcRow)).not.toContain('Jordan Morales');
+    expect(JSON.stringify(rpcRow)).not.toContain('4155550188');
+
+    const unknownRpc = await pg.portalPool.query(
+      `SELECT * FROM public.resolve_shop_kiosk_slug('non-existent-kiosk-slug')`,
+    );
+    expect(unknownRpc.rows).toHaveLength(0);
+
+    // 3. Shop B sees 0 Shop A rows across all 4 tables, and cross-tenant UPDATE/DELETE affects 0 rows
+    await withTenantTx(pg.appPool, shopBId, advisorBId, async (client) => {
+      for (const tbl of v122Tables) {
+        const res = await client.query(`SELECT id FROM ${tbl} WHERE shop_id = $1`, [shopAId]);
+        expect(res.rows, `Shop B must see 0 Shop A rows in ${tbl}`).toHaveLength(0);
+      }
+
+      const updKd = await client.query(
+        `UPDATE kiosk_dropoffs SET status = 'CANCELLED' WHERE id = $1`,
+        [seededDropoffId],
+      );
+      expect(updKd.rowCount).toBe(0);
+
+      const updLv = await client.query(
+        `UPDATE loaner_vehicles SET status = 'MAINTENANCE' WHERE id = $1`,
+        [seededLoanerId],
+      );
+      expect(updLv.rowCount).toBe(0);
+
+      const updLa = await client.query(
+        `UPDATE loaner_agreements SET status = 'CANCELLED' WHERE id = $1`,
+        [seededAgreementId],
+      );
+      expect(updLa.rowCount).toBe(0);
+
+      const updSr = await client.query(
+        `UPDATE shuttle_requests SET status = 'CANCELLED' WHERE id = $1`,
+        [seededShuttleId],
+      );
+      expect(updSr.rowCount).toBe(0);
+
+      for (const tbl of v122Tables) {
+        const del = await client.query(`DELETE FROM ${tbl} WHERE shop_id = $1`, [shopAId]);
+        expect(del.rowCount, `Shop B DELETE on ${tbl} must affect 0 Shop A rows`).toBe(0);
+      }
+    });
+
+    // 4. Cross-tenant INSERT & UPDATE targeting Shop B from Shop A fail closed with 42501 across all 4 tables
+    await expect(
+      withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+        await client.query(
+          `INSERT INTO kiosk_dropoffs (
+             shop_id, key_tag_code, customer_name, customer_phone, vehicle_make, vehicle_model, concern_summary
+           ) VALUES ($1, 'KD-CROSS', 'Cross', '+14155550199', 'Subaru', 'Outback', 'Cross check')`,
+          [shopBId],
+        );
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    await expect(
+      withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+        await client.query(
+          `INSERT INTO loaner_vehicles (
+             shop_id, unit_number, year, make, model, license_plate,
+             insurance_expires_date, registration_expires_date
+           ) VALUES ($1, 'LNR-X1', 2024, 'Ford', 'Escape', 'X123', CURRENT_DATE + 90, CURRENT_DATE + 90)`,
+          [shopBId],
+        );
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    await expect(
+      withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+        await client.query(
+          `INSERT INTO loaner_agreements (
+             shop_id, agreement_number, loaner_vehicle_id, ro_id, customer_id,
+             driver_license_number, driver_license_state, driver_license_expires_date,
+             customer_insurance_carrier, customer_insurance_policy_no, customer_insurance_expires_date,
+             due_back_at, odometer_out, fuel_out_pct
+           ) VALUES (
+             $1, 'LA-CROSS', $2, $3, $4,
+             'D99999', 'NY', CURRENT_DATE + 365,
+             'Allstate', 'ALL-1', CURRENT_DATE + 180,
+             now() + interval '1 day', 500, 100
+           )`,
+          [shopBId, shopBLoanerId, shopBRoId, customerBId],
+        );
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    await expect(
+      withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+        await client.query(
+          `INSERT INTO shuttle_requests (
+             shop_id, passenger_name, passenger_phone, direction,
+             pickup_address, dropoff_address, scheduled_window_start, scheduled_window_end
+           ) VALUES (
+             $1, 'Cross Rider', '+14155550122', 'PICK_UP',
+             'Home', 'Shop', now(), now() + interval '30 minutes'
+           )`,
+          [shopBId],
+        );
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    await expect(
+      withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+        await client.query(`UPDATE kiosk_dropoffs SET shop_id = $1 WHERE id = $2`, [
+          shopBId,
+          seededDropoffId,
+        ]);
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    await expect(
+      withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+        await client.query(`UPDATE loaner_vehicles SET shop_id = $1 WHERE id = $2`, [
+          shopBId,
+          seededLoanerId,
+        ]);
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    await expect(
+      withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+        await client.query(`UPDATE loaner_agreements SET shop_id = $1 WHERE id = $2`, [
+          shopBId,
+          seededAgreementId,
+        ]);
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    await expect(
+      withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+        await client.query(`UPDATE shuttle_requests SET shop_id = $1 WHERE id = $2`, [
+          shopBId,
+          seededShuttleId,
+        ]);
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    // 5. 'portal_guest' actor & NULL/empty app.current_shop_id never raise 22P02 and fail closed
+    const guestCounts = await withTenantTx(pg.appPool, shopAId, 'portal_guest', async (client) => {
+      const k = await client.query('SELECT id FROM kiosk_dropoffs');
+      const v = await client.query('SELECT id FROM loaner_vehicles');
+      const a = await client.query('SELECT id FROM loaner_agreements');
+      const s = await client.query('SELECT id FROM shuttle_requests');
+      return {
+        kiosk: k.rows.length,
+        vehicles: v.rows.length,
+        agreements: a.rows.length,
+        shuttles: s.rows.length,
+      };
+    });
+    expect(guestCounts.kiosk).toBeGreaterThanOrEqual(2);
+    expect(guestCounts.vehicles).toBeGreaterThanOrEqual(2);
+    expect(guestCounts.agreements).toBeGreaterThanOrEqual(1);
+    expect(guestCounts.shuttles).toBeGreaterThanOrEqual(2);
+
+    await expect(
+      withTenantTx(pg.appPool, shopAId, 'portal_guest', async (client) => {
+        await client.query(
+          `INSERT INTO kiosk_dropoffs (
+             shop_id, key_tag_code, customer_name, customer_phone, vehicle_make, vehicle_model, concern_summary
+           ) VALUES ($1, 'KD-G-CROSS', 'Guest Cross', '+14155550133', 'Mazda', 'CX-5', 'Check brakes')`,
+          [shopBId],
+        );
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    const emptyShopClient = await pg.appPool.connect();
+    try {
+      await emptyShopClient.query('BEGIN');
+      await emptyShopClient.query("SELECT set_config('app.current_shop_id', '', true)");
+      await emptyShopClient.query("SELECT set_config('app.current_user_id', '', true)");
+      for (const tbl of v122Tables) {
+        const res = await emptyShopClient.query(`SELECT id FROM ${tbl}`);
+        expect(res.rows, `Empty shop_id must return 0 rows on ${tbl}`).toHaveLength(0);
+      }
+      await expect(
+        emptyShopClient.query(
+          `INSERT INTO kiosk_dropoffs (
+             shop_id, key_tag_code, customer_name, customer_phone, vehicle_make, vehicle_model, concern_summary
+           ) VALUES ($1, 'KD-EMPTY', 'Empty Tenant', '+14155550144', 'Toyota', 'Camry', 'No tenant')`,
+          [shopAId],
+        ),
+      ).rejects.toMatchObject({ code: '42501' });
+      await emptyShopClient.query('ROLLBACK');
+    } finally {
+      emptyShopClient.release();
+    }
+
+    const nullShopClient = await pg.appPool.connect();
+    try {
+      await nullShopClient.query('BEGIN');
+      for (const tbl of v122Tables) {
+        const res = await nullShopClient.query(`SELECT id FROM ${tbl}`);
+        expect(res.rows, `NULL shop_id must return 0 rows on ${tbl}`).toHaveLength(0);
+      }
+      await expect(
+        nullShopClient.query(
+          `INSERT INTO shuttle_requests (
+             shop_id, passenger_name, passenger_phone, direction,
+             pickup_address, dropoff_address, scheduled_window_start, scheduled_window_end
+           ) VALUES (
+             $1, 'Null Tenant', '+14155550155', 'DROP_OFF',
+             'Shop', 'Home', now(), now() + interval '30 minutes'
+           )`,
+          [shopAId],
         ),
       ).rejects.toMatchObject({ code: '42501' });
       await nullShopClient.query('ROLLBACK');

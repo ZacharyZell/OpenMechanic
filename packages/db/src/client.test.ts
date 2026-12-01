@@ -55,6 +55,10 @@ import {
   partsRmaClaims,
   warrantyClaims,
   subletWorkOrders,
+  kioskDropoffs,
+  loanerVehicles,
+  loanerAgreements,
+  shuttleRequests,
   US_VEHICLE_SERVICE_SPECS,
   US_MAINTENANCE_SCHEDULES,
   NHTSA_ODI_TSB_SAMPLES,
@@ -204,7 +208,11 @@ describe('Drizzle schema exports', () => {
     expect(getTableName(partsRmaClaims)).toBe('parts_rma_claims');
     expect(getTableName(warrantyClaims)).toBe('warranty_claims');
     expect(getTableName(subletWorkOrders)).toBe('sublet_work_orders');
-    expect(Object.keys(schema).length).toBeGreaterThanOrEqual(68);
+    expect(getTableName(kioskDropoffs)).toBe('kiosk_dropoffs');
+    expect(getTableName(loanerVehicles)).toBe('loaner_vehicles');
+    expect(getTableName(loanerAgreements)).toBe('loaner_agreements');
+    expect(getTableName(shuttleRequests)).toBe('shuttle_requests');
+    expect(Object.keys(schema).length).toBeGreaterThanOrEqual(72);
   });
 
   it('exposes V1.14 built-in 5 safe SVGs, 12 generic SOPs, and 12 DTC trees (DEBRAND_CLEAN)', () => {

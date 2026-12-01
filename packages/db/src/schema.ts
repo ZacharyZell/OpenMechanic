@@ -1823,3 +1823,154 @@ export const userRoleOnboarding = pgTable(
     primaryKey({ columns: [table.shopId, table.userId, table.roleCode] }),
   ],
 );
+
+// ============================================================================
+// 25. V1.18 Weekly Payroll Engine, Pay Plans & Period Lines
+// ============================================================================
+
+export const shopPayrollSettings = pgTable('shop_payroll_settings', {
+  shopId: uuid('shop_id')
+    .primaryKey()
+    .references(() => shops.id, { onDelete: 'cascade' }),
+  cadence: text('cadence').notNull().default('WEEKLY'),
+  weekStartDay: smallint('week_start_day').notNull().default(1),
+  biweeklyAnchorDate: date('biweekly_anchor_date'),
+  overtimeThresholdMinutes: integer('overtime_threshold_minutes').notNull().default(2400),
+  overtimeMultiplierBps: integer('overtime_multiplier_bps').notNull().default(15000),
+  ca2262Enabled: boolean('ca_226_2_enabled').notNull().default(true),
+  minimumWageCents: bigint('minimum_wage_cents', { mode: 'bigint' }).notNull().default(1650n),
+  flagAttributionMode: text('flag_attribution_mode').notNull().default('FLAG_ON_COMPLETE'),
+  defaultExportProvider: text('default_export_provider').notNull().default('GUSTO'),
+  adpCompanyCode: text('adp_company_code'),
+  adpBatchId: text('adp_batch_id'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const employeePayPlans = pgTable('employee_pay_plans', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id, { onDelete: 'cascade' }),
+  userId: uuid('user_id')
+    .notNull()
+    .references(() => users.id, { onDelete: 'cascade' }),
+  payPlanType: text('pay_plan_type').notNull(),
+  hourlyRateCents: bigint('hourly_rate_cents', { mode: 'bigint' }).notNull().default(0n),
+  flatRateCents: bigint('flat_rate_cents', { mode: 'bigint' }).notNull().default(0n),
+  nonProductiveRateCents: bigint('non_productive_rate_cents', { mode: 'bigint' })
+    .notNull()
+    .default(0n),
+  guaranteeHoursHundredths: integer('guarantee_hours_hundredths').notNull().default(0),
+  guaranteeFloorCents: bigint('guarantee_floor_cents', { mode: 'bigint' }).notNull().default(0n),
+  periodSalaryCents: bigint('period_salary_cents', { mode: 'bigint' }).notNull().default(0n),
+  efficiencyTiersJsonb: jsonb('efficiency_tiers_jsonb').notNull().default([]),
+  commissionBasis: text('commission_basis'),
+  commissionScope: text('commission_scope').notNull().default('ADVISOR_OWN_ROS'),
+  commissionRateBps: integer('commission_rate_bps').notNull().default(0),
+  commissionTiersJsonb: jsonb('commission_tiers_jsonb').notNull().default([]),
+  minGpGateBps: integer('min_gp_gate_bps').notNull().default(0),
+  periodDrawCents: bigint('period_draw_cents', { mode: 'bigint' }).notNull().default(0n),
+  payrollExternalId: text('payroll_external_id'),
+  effectiveFrom: date('effective_from').notNull().defaultNow(),
+  isActive: boolean('is_active').notNull().default(true),
+  notes: text('notes'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const payrollPeriods = pgTable('payroll_periods', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id, { onDelete: 'cascade' }),
+  cadence: text('cadence').notNull(),
+  periodStart: date('period_start').notNull(),
+  periodEnd: date('period_end').notNull(),
+  periodStartAt: timestamp('period_start_at', { withTimezone: true }).notNull(),
+  periodEndAt: timestamp('period_end_at', { withTimezone: true }).notNull(),
+  status: text('status').notNull().default('DRAFT'),
+  employeeCount: integer('employee_count').notNull().default(0),
+  totalFlaggedHours: numeric('total_flagged_hours', { precision: 10, scale: 2 })
+    .notNull()
+    .default('0.00'),
+  totalClockedMinutes: integer('total_clocked_minutes').notNull().default(0),
+  totalGrossCents: bigint('total_gross_cents', { mode: 'bigint' }).notNull().default(0n),
+  payrollDisclaimer: text('payroll_disclaimer').notNull(),
+  approvedByUserId: uuid('approved_by_user_id').references(() => users.id, {
+    onDelete: 'restrict',
+  }),
+  approvedAt: timestamp('approved_at', { withTimezone: true }),
+  lockedByUserId: uuid('locked_by_user_id').references(() => users.id, {
+    onDelete: 'restrict',
+  }),
+  lockedAt: timestamp('locked_at', { withTimezone: true }),
+  voidedByUserId: uuid('voided_by_user_id').references(() => users.id, {
+    onDelete: 'restrict',
+  }),
+  voidedAt: timestamp('voided_at', { withTimezone: true }),
+  voidReason: text('void_reason'),
+  lastExportedAt: timestamp('last_exported_at', { withTimezone: true }),
+  lastExportProvider: text('last_export_provider'),
+  createdByUserId: uuid('created_by_user_id')
+    .notNull()
+    .references(() => users.id, { onDelete: 'restrict' }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const payrollPeriodLines = pgTable('payroll_period_lines', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id, { onDelete: 'cascade' }),
+  payrollPeriodId: uuid('payroll_period_id')
+    .notNull()
+    .references(() => payrollPeriods.id, { onDelete: 'cascade' }),
+  userId: uuid('user_id')
+    .notNull()
+    .references(() => users.id, { onDelete: 'restrict' }),
+  status: text('status').notNull().default('DRAFT'),
+  employeeName: text('employee_name').notNull(),
+  employeeEmail: text('employee_email').notNull(),
+  roleCode: text('role_code').notNull(),
+  payrollExternalId: text('payroll_external_id'),
+  payPlanType: text('pay_plan_type').notNull(),
+  planSnapshotJsonb: jsonb('plan_snapshot_jsonb').notNull().default({}),
+  billedHours: numeric('billed_hours', { precision: 10, scale: 2 }).notNull().default('0.00'),
+  flaggedHours: numeric('flagged_hours', { precision: 10, scale: 2 }).notNull().default('0.00'),
+  productiveMinutes: integer('productive_minutes').notNull().default(0),
+  nonProductiveMinutes: integer('non_productive_minutes').notNull().default(0),
+  restBreakMinutes: integer('rest_break_minutes').notNull().default(0),
+  unpaidMealMinutes: integer('unpaid_meal_minutes').notNull().default(0),
+  regularMinutes: integer('regular_minutes').notNull().default(0),
+  overtimeMinutes: integer('overtime_minutes').notNull().default(0),
+  efficiencyBps: integer('efficiency_bps').notNull().default(0),
+  pieceEarningsCents: bigint('piece_earnings_cents', { mode: 'bigint' }).notNull().default(0n),
+  hourlyEarningsCents: bigint('hourly_earnings_cents', { mode: 'bigint' }).notNull().default(0n),
+  overtimeEarningsCents: bigint('overtime_earnings_cents', { mode: 'bigint' }).notNull().default(0n),
+  guaranteeTopupCents: bigint('guarantee_topup_cents', { mode: 'bigint' }).notNull().default(0n),
+  efficiencyBonusCents: bigint('efficiency_bonus_cents', { mode: 'bigint' }).notNull().default(0n),
+  salaryCents: bigint('salary_cents', { mode: 'bigint' }).notNull().default(0n),
+  commissionBasisCents: bigint('commission_basis_cents', { mode: 'bigint' }).notNull().default(0n),
+  realizedGpBps: integer('realized_gp_bps').notNull().default(0),
+  commissionCents: bigint('commission_cents', { mode: 'bigint' }).notNull().default(0n),
+  drawTopupCents: bigint('draw_topup_cents', { mode: 'bigint' }).notNull().default(0n),
+  nonProductivePayCents: bigint('non_productive_pay_cents', { mode: 'bigint' })
+    .notNull()
+    .default(0n),
+  restBreakPayCents: bigint('rest_break_pay_cents', { mode: 'bigint' }).notNull().default(0n),
+  adjustmentCents: bigint('adjustment_cents', { mode: 'bigint' }).notNull().default(0n),
+  adjustmentHours: numeric('adjustment_hours', { precision: 8, scale: 2 })
+    .notNull()
+    .default('0.00'),
+  adjustmentReason: text('adjustment_reason'),
+  adjustedByUserId: uuid('adjusted_by_user_id').references(() => users.id, {
+    onDelete: 'restrict',
+  }),
+  adjustedAt: timestamp('adjusted_at', { withTimezone: true }),
+  grossPayCents: bigint('gross_pay_cents', { mode: 'bigint' }).notNull().default(0n),
+  jobBreakdownJsonb: jsonb('job_breakdown_jsonb').notNull().default([]),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});

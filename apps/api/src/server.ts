@@ -35,6 +35,7 @@ import { registerManualsRoutes } from './routes/manuals.js';
 import { registerMarketplaceRoutes } from './routes/marketplace.js';
 import { registerOnboardingRoutes } from './routes/onboarding.js';
 import { registerPartsRoutes } from './routes/parts.js';
+import { registerPayrollRoutes } from './routes/payroll.js';
 import { registerPortalRoutes } from './routes/portal.js';
 import { registerPrintRoutes } from './routes/print.js';
 import { registerRepairInfoRoutes } from './routes/repair-info.js';
@@ -256,6 +257,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<{
   registerRepairOrderRoutes(app, ctx);
   registerDviMediaRoutes(app, ctx);
   registerPartsRoutes(app, ctx);
+  registerPayrollRoutes(app, ctx);
   registerBayTimecardRoutes(app, ctx);
   registerPortalRoutes(app, ctx);
   registerInvoicesExportsRoutes(app, ctx);

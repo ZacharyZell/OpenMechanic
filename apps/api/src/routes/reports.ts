@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import type { RoleCode } from '@openmechanic/contracts';
 import {
   BPS_SCALE,
+  calculateEfficiencyBps,
   calculatePartsGpBps,
   hoursToHundredths,
   mulDivHalfUp,
@@ -10,6 +11,7 @@ import {
 import { requireAuth, requireRoles } from '../auth.js';
 import { runTenantTx, type AppContext } from '../db.js';
 import { toBigInt, toSafeNumber } from '../financial-service.js';
+import { escapeCsvCellRfc4180 } from '../lib/csv.js';
 
 const PAYROLL_DISCLAIMER =
   'OpenMechanic tracks technician productivity (flagged_hours) and job/break clock punches (clocked_minutes, non_productive_minutes) separately from customer billed_hours. It does NOT calculate statutory piece-rate wages, overtime regular-rate adjustments, or CA Labor Code § 226.2 rest-break pay; export this CSV to your payroll provider (Gusto/ADP).';
@@ -29,12 +31,7 @@ function parseDateRange(query: { from?: string; to?: string }): {
 }
 
 function escapeCsvCell(val: unknown): string {
-  const raw = val === null || val === undefined ? '' : String(val);
-  const str = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
-  if (str.includes(',') || str.includes('"') || str.includes('\n') || str.includes('\r')) {
-    return `"${str.replace(/"/g, '""')}"`;
-  }
-  return str;
+  return escapeCsvCellRfc4180(val);
 }
 
 export function registerReportsRoutes(app: FastifyInstance, ctx: AppContext): void {
@@ -312,10 +309,8 @@ export function registerReportsRoutes(app: FastifyInstance, ctx: AppContext): vo
         const billedHours = Number(billedHundredths) / 100;
 
         // Efficiency = (flagged_hours * 60) / clocked_minutes * 100
-        const efficiencyPct =
-          clockedMinutes > 0
-            ? Number(mulDivHalfUp(flaggedHundredths * 60n, 10n, BigInt(clockedMinutes))) / 100
-            : 0;
+        const effBps = calculateEfficiencyBps(flaggedHundredths, BigInt(clockedMinutes));
+        const efficiencyPct = Number(effBps) / 100;
 
         return {
           tech_user_id: u.id,
@@ -345,10 +340,24 @@ export function registerReportsRoutes(app: FastifyInstance, ctx: AppContext): vo
 
   app.get('/v1/reports/payroll', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
+    requireRoles(session, ['OWNER', 'MANAGER', 'BOOKKEEPER', 'SERVICE_ADVISOR']);
     const { fromIso, toIso } = parseDateRange(request.query as { from?: string; to?: string });
+    const canViewPayRates =
+      session.roleCode === 'OWNER' ||
+      session.roleCode === 'MANAGER' ||
+      session.roleCode === 'BOOKKEEPER';
 
     const report = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
-      return computePayrollReport(client, session.shopId, fromIso, toIso);
+      const full = await computePayrollReport(client, session.shopId, fromIso, toIso);
+      if (canViewPayRates) return full;
+      return {
+        ...full,
+        technicians: full.technicians.map((t) => ({
+          ...t,
+          hourly_base_rate_cents: null,
+          flat_rate_cents: null,
+        })),
+      };
     });
 
     return reply.send(report);
@@ -411,15 +420,20 @@ export function registerReportsRoutes(app: FastifyInstance, ctx: AppContext): vo
         }
       }
 
-      const technicians = payroll.technicians.map((t) => {
+      const visibleTechs =
+        session.roleCode === 'TECH'
+          ? payroll.technicians.filter((t) => t.tech_user_id === session.userId)
+          : payroll.technicians;
+
+      const technicians = visibleTechs.map((t) => {
         const flaggedHundredths = hoursToHundredths(t.flagged_hours.toFixed(2));
         const active = activeByTech.get(t.tech_user_id) ?? null;
         const activeMinutes = active ? Math.max(1, Math.floor(active.elapsed_seconds / 60)) : 0;
         const totalClockedMinutes = t.clocked_minutes + activeMinutes;
-        const efficiencyBpsBig =
-          totalClockedMinutes > 0
-            ? mulDivHalfUp(flaggedHundredths * 60n, 100n, BigInt(totalClockedMinutes))
-            : 0n;
+        const efficiencyBpsBig = calculateEfficiencyBps(
+          flaggedHundredths,
+          BigInt(totalClockedMinutes),
+        );
         const efficiencyBps = Number(efficiencyBpsBig);
 
         return {
@@ -450,6 +464,7 @@ export function registerReportsRoutes(app: FastifyInstance, ctx: AppContext): vo
 
   app.get('/v1/reports/payroll.csv', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
+    requireRoles(session, ['OWNER', 'MANAGER', 'BOOKKEEPER', 'SERVICE_ADVISOR']);
     const { fromIso, toIso } = parseDateRange(request.query as { from?: string; to?: string });
 
     const report = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {

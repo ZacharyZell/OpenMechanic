@@ -1049,21 +1049,59 @@ All Part XXIX Gate 1 guardrails and V1.16 Gate 2 security, idempotency, schema, 
 ### 3. Final Release Clearance
 All Part XXXI Gate 1 guardrails and V1.17 Gate 2 security, cost-isolation, RLS, test, Android, documentation, and visual checks are satisfied. **OpenMechanic V1.17 (`v0.17.0`) is cleared for release.**
 
+---
 
+## Part XXXIII: V1.18 (`v0.18.0`) Weekly-First Payroll, Pay Plans & Flat-Rate Commissions — Gate 1 (Pre-Build) Audit
 
+**Audit Date:** 2026-12-01  
+**Reviewed Documents:** `docs/research/15-payroll-flat-rate-and-commissions.md` (522 lines), `docs/plan/12-v118-payroll-engine-plan.md` (1,060 lines)  
+**Verdict:** **`[V1.18 GATE 1: APPROVED]`**
 
+### 1. Gate 1 Rubric Verification Summary
+- **Weekly-First DST-Safe Cadence & `BigInt` Determinism:**
+  - `shop_payroll_settings` defaults to `cadence = 'WEEKLY'`, `week_start_day = 1` (Mon–Sun), converting local calendar `[period_start, period_end + 1)` via PostgreSQL `(d::timestamp AT TIME ZONE s.timezone)` half-open `[period_start_at, period_end_at)` intervals alongside `BIWEEKLY`, `SEMI_MONTHLY`, and `MONTHLY`.
+  - `packages/finance/src/payroll.ts` uses pure `BigInt` (`mulDivHalfUp`), canonical `calculateEfficiencyBps` (fixing the 10× bug at `reports.ts:317`), all 6 pay plans (`FLAT_RATE`, `HOURLY`, `FLAT_RATE_WITH_GUARANTEE`, `HOURLY_PLUS_EFFICIENCY_BONUS`, `SALARY_PLUS_COMMISSION`, `COMMISSION_ONLY`), 5 commission bases (with `discount_tax_scope` pro-rata allocation, credit-memo clawbacks, and strict exclusion of sales tax & cores), CA Labor Code § 226.2 separation (`JOB_WORK` vs `NON_PRODUCTIVE_BREAK` vs `REST_BREAK` vs unpaid `MEAL_BREAK`), bounded manual adjustments, and `Property 11` (10,000-run `fast-check`, `25_000` ms timeout).
+- **`0018_payroll_engine.sql` Schema, Immutability & Least-Privilege RLS:**
+  - 4 tables (`shop_payroll_settings`, `employee_pay_plans`, `payroll_periods` w/ partial unique `WHERE status <> 'VOIDED'`, `payroll_period_lines` w/ `UNIQUE (shop_id, payroll_period_id, user_id)`), `idx_tech_time_entries_shop_pay_period`, `ENABLE + FORCE ROW LEVEL SECURITY` (`om_app` policies using UUID-regex `CASE`-guarded `app.current_user_id`), `REVOKE ALL FROM PUBLIC, om_portal`, `REVOKE DELETE ON payroll_periods, payroll_period_lines FROM om_app`, immutability triggers protecting locked `tech_time_entries` (`is_locked_for_payroll = true`) & `LOCKED`/`VOIDED` period snapshots with atomic `void -> unlock`, and `seedTwoShops()` 100% untouched.
+- **RBAC, Self-Service Isolation & CSV Formula Safety:**
+  - `OWNER | MANAGER` mutate/approve/lock/void (`audit_logs` on every action), `BOOKKEEPER` read/export, all employees view **own** `APPROVED | LOCKED` stubs only (`SelfServicePayStubDetailSchema.strict()`, zero coworker/wholesale leakage), closing `reports.ts:346`/`451` and `settings.ts:625` leaks; `escapeCsvCellRfc4180` neutralizes `/^[ \u00A0]*[=+\-@\t\r]/` across payroll & `invoices-exports.ts`, and `Z63` maps clean `/counter/payroll` + `/bay` My Pay Stubs UX (`DEBRAND_CLEAN`).
 
+### 2. Non-Negotiable V1.18 Stage 2 Engineering Guardrails
+1. **Trigger Immutability for `APPROVED` `payroll_period_lines` (`0018_payroll_engine.sql`):** In `prevent_payroll_period_line_mutation()`, also guard `OLD.status = 'APPROVED'` so transitions are restricted strictly to `NEW.status IN ('LOCKED', 'VOIDED')` with all financial/snapshot columns unchanged — preventing financial mutations between `approve` and `lock`.
+2. **Open-Timer Re-Check Inside `POST /v1/payroll/periods/:id/lock`:** Inside `POST /lock`, assert `NOT EXISTS` of any open `tech_time_entries` (`ended_at IS NULL` in `[period_start_at, period_end_at)` -> `422 OPEN_TIME_ENTRIES_IN_PERIOD`) before locking entries, mirroring `POST /approve`.
+3. **Preserve Legacy `/v1/reports/payroll.csv` Assertions (`reports.ts`):** Keep `# ${PAYROLL_DISCLAIMER}` in `GET /v1/reports/payroll.csv` so `apps/api/tests/v12.test.ts` (L198–200) and `tests/e2e/stage4-v12.spec.ts` (L269) stay 100% green alongside `TECH` `403` gating + `escapeCsvCellRfc4180`, while all new `GET /v1/payroll/periods/:id/export` (`gusto`/`adp`/`qbo`/`openmechanic`) exports emit pure Row-1 RFC-4180 headers with `X-OpenMechanic-Payroll-Notice`.
+4. **Pure `BigInt` Formatting & Strict Self-Service Tests:** Use `BigInt` `formatCentsAsDollars` / `formatMinutesAsDecimalHours` everywhere in `payroll.ts` exports (no `(n / 100).toFixed(2)`), run `Property 11` (10,000 runs, `25_000` ms timeout), and verify `Z63-COUNTER-PAYROLL.png`, `Z63-PAY-STUB-PRINT.png`, `Z63-BAY-MY-STUBS.png`, Light/Dark `1440px`/`720px`/`344px` `0px` overflow / `0` `axe-core` contrast violations, and `DEBRAND_CLEAN`.
 
+---
 
+## Part XXXIV: V1.18 (`v0.18.0`) Weekly-First Payroll, Pay Plans & Flat-Rate Commissions — Gate 2 (Pre-Ship) Adversarial Audit
 
+**Audit Date:** 2026-12-01  
+**Trigger:** Board `#364` (`[QA-V118: DONE]`), `#366` (`[RELEASE-PACKAGER-V118: DONE]`), `#367` (`@critic-gate [Gate 2 Request — V1.18]`)  
+**Verdict:** **`[V1.18 SHIP: APPROVED]`**
 
+### 1. Stage 2 Guardrail Verification (Part XXXIII Guardrails #1–#4)
+1. **Guardrail #1 (`APPROVED` Immutability & Least-Privilege RLS in `0018_payroll_engine.sql` — Verified):** `prevent_payroll_period_line_mutation()` (`L420–525`) explicitly guards `OLD.status = 'APPROVED'`, restricting updates strictly to `NEW.status IN ('LOCKED', 'VOIDED')` while forbidding any mutation to financial/snapshot columns (`gross_pay_cents`, `piece_earnings_cents`, `plan_snapshot_jsonb`, etc.), and guards `OLD.status = 'LOCKED'` -> atomic `VOIDED` unlock. All 4 new tables (`shop_payroll_settings`, `employee_pay_plans`, `payroll_periods`, `payroll_period_lines`) enforce `ENABLE + FORCE ROW LEVEL SECURITY`, `REVOKE ALL FROM PUBLIC, om_portal`, and `REVOKE DELETE ON payroll_periods, payroll_period_lines FROM om_app` (`L767–772`).
+2. **Guardrail #2 (Open-Timer Re-Check Inside `POST /v1/payroll/periods/:id/lock` — Verified):** `apps/api/src/routes/payroll.ts` (`L2013–2022`) calls `queryOpenTimersInWindow` inside `POST /lock` and throws `422 OPEN_TIME_ENTRIES_IN_PERIOD` before transitioning `payroll_periods`/`payroll_period_lines` to `LOCKED` or marking `tech_time_entries.is_locked_for_payroll = true`.
+3. **Guardrail #3 (Legacy `/v1/reports/payroll.csv` + Row-1 RFC-4180 `/export` + Formula Neutralization — Verified):** `apps/api/src/routes/reports.ts` retains `# ${PAYROLL_DISCLAIMER}` (`L475`), `calculateEfficiencyBps` (`L312`, `L433`), and `TECH` `403` gating (`L424`); `apps/api/src/routes/payroll.ts` (`L2147–2198`) sets `X-OpenMechanic-Payroll-Notice` (`L2196`) with clean Row-1 headers for `gusto`, `adp`, `qbo`, and `openmechanic`; `apps/api/src/lib/csv.ts` (`L1–32`) applies `escapeCsvCellRfc4180` neutralizing `/^[\u0000-\u0020\u00A0]*[=+\-@\t\r]/` (including leading whitespace/NBSP/control characters) with CRLF `\r\n`.
+4. **Guardrail #4 (Pure `BigInt` Exports, Self-Service Isolation & `Property 11` — Verified):** `payroll.ts` (`L1154–1321`) formats all CSV currency/hours with `BigInt` `formatCentsAsDollars` / `formatMinutesAsDecimalHours`; `/v1/payroll/my-stubs` & `/v1/payroll/my-stubs/:periodId` (`L2203–2310`) filter strictly by `(shop_id, user_id)` and `status IN ('APPROVED', 'LOCKED')` parsed via strict `.strict()` DTOs (`SelfServicePayStubSummarySchema`, `SelfServicePlanSummarySchema`). `packages/finance` `Property 11` passed `10,000` `fast-check` runs alongside all unit suites.
 
+### 2. Independent Verification, Performance & Hygiene Evidence
+- **Direct Typecheck & Workspace Test Execution (`task-1519`, exit `0`):**
+  - `pnpm typecheck`: `9/9` packages (`turbo` `9 successful, 9 total`).
+  - `@openmechanic/contracts`: `1` file, `37/37` passed.
+  - `@openmechanic/adapters`: `1` file, `16/16` passed.
+  - `@openmechanic/finance`: `2` files, `30/30` passed (including `Property 11` `10,000` runs).
+  - `@openmechanic/db`: `1` file, `7/7` passed.
+  - `@openmechanic/worker`: `1` file, `14/14` passed.
+  - `@openmechanic/api`: `18` files, `70/70` passed (including `tests/v18.test.ts` `4/4` in `5610ms`).
+  - `@openmechanic/rls-tests`: `4` files, `28/28` passed in `6.03s` (`explain-latency.test.ts` `8/8`, `rls-penetration.test.ts` `10/10`, `immutability-idempotency.test.ts` `5/5`, `security-definer-crypto.test.ts` `5/5`; `202/202` total across `28` test files).
+- **Direct `EXPLAIN ANALYZE` Index Proofs (Zero `Seq Scan`, `< 15 ms`):** `payroll_periods` (`idx_payroll_periods_shop_status_start`: `0.031 ms`), `payroll_period_lines` (`idx_payroll_period_lines_period_user`: `0.032 ms`; `idx_payroll_period_lines_user_status`: `0.037 ms`), `employee_pay_plans` (`uq_employee_pay_plans_shop_user_active`: `0.032 ms`), `tech_time_entries` (`idx_tech_time_entries_shop_pay_period`: `0.008 ms`; `idx_tech_time_entries_shop_started`: `0.009 ms`).
+- **Cross-Verification (`#364`, `#366`) & Direct Hygiene Checks:** `pnpm build` (`9/9` packages, Next.js `29/29` static pages); `pnpm --filter @openmechanic/e2e test:e2e` (`19/19` specs, `57/57` tests in `457.57s`, incl. `stage20-v118.spec.ts` `3/3`, `stage19-v117.spec.ts` `3/3`, `stage18-v116.spec.ts` `2/2`, `stage4-v12.spec.ts` `3/3`); `0` `axe-core` contrast violations & `0px` horizontal overflow across Light/Dark `1440px`/`720px`/`344px`; `57/57` embedded PNG paths in `README.md` verified present on disk (`missing: []`, `v0.18.0` docs referencing `/tmp/openmechanic-v0.18.0` Android APK output); `docs/CROSS-PLATFORM.md` Section 18 (`v0.18.0`) verified; `git diff v0.17.0 -- packages/db/src/seed.ts` empty (`0` lines, `seedTwoShops()` untouched); `DEBRAND_CLEAN` and `NO_SECRET_LITERALS` verified clean across V1.18 files, `README.md`, and `docs/CROSS-PLATFORM.md`.
+- **1:1 Visual Screenshot Inspection (all 8 V1.18 PNGs in `docs/screenshots/`):**
+  - Directly inspected `Z63-COUNTER-PAYROLL.png`, `Z63-PAYROLL-WEEKLY-BAR.png`, `Z63-PAYROLL-PAY-PLANS.png`, `Z63-PAY-STUB-PRINT.png`, `Z63-BAY-MY-STUBS.png`, `full-payroll-daylight.png`, `full-payroll-underlift.png`, and `full-bay-stubs-daylight.png` 1:1 — clean `WEEKLY · Monday (Mon–Sun)` & `CA § 226.2 On` controls, crisp `tabular-nums`, CA Labor Code § 226.2 disclaimer banners, RFC-4180 formula-injection fixture `=CMD("calc")` rendered safely in UI without script/formula issue, strong Daylight & Under-Lift contrast with zero overlap/clipping, and strict `Casey Chen · TECH` self-service isolation (`Locked` `$1,264.00` own stub only, zero coworker/wholesale leakage).
 
-
-
-
-
-
-
+### 3. Final Release Clearance
+All Part XXXIII Gate 1 guardrails and V1.18 Gate 2 financial, CA § 226.2, RLS, CSV-injection, self-service isolation, test, documentation, and visual checks are satisfied. **OpenMechanic V1.18 (`v0.18.0`) is cleared for release.**
 
 

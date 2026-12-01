@@ -21,6 +21,7 @@ import {
   type DbLineItemRow,
 } from '../financial-service.js';
 import { consumeRoPartStockAtInvoice } from '../inventory-service.js';
+import { escapeCsvCellRfc4180 } from '../lib/csv.js';
 import { triggerAutoSyncOnFinalize } from '../qbo-service.js';
 import { harvestConfirmedFixesForRo } from '../repair-info-harvester.js';
 
@@ -44,11 +45,7 @@ const VoidInvoiceBodySchema = z.object({
 });
 
 function escapeCsvCell(val: unknown): string {
-  const str = val === null || val === undefined ? '' : String(val);
-  if (str.includes(',') || str.includes('"') || str.includes('\n')) {
-    return `"${str.replace(/"/g, '""')}"`;
-  }
-  return str;
+  return escapeCsvCellRfc4180(val);
 }
 
 function formatIifDate(dateInput: string | Date): string {

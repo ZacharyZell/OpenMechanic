@@ -5,6 +5,7 @@ import type {
   AccountingSyncStatus,
   AddConfirmedFixToRoBody,
   AdjustInventoryBody,
+  AdjustPayrollPeriodLineBody,
   ApplyRoPromoBody,
   AseCertificationCode,
   CommercialComponentLocationEntry,
@@ -14,14 +15,34 @@ import type {
   CommercialHydrateResponse,
   CommercialProcedureEntry,
   CommercialWiringDiagramEntry,
+  CommissionBasis,
+  CommissionScope,
+  CommissionTier,
   ConfirmedFixDto,
   CreateConfirmedFixBody,
+  CreatePayrollPeriodBody,
   CreateRepairProcedureBody,
   CreateWiringDiagramBody,
   DtcBranchNode,
   DtcDiagnosticTreeDto,
   DtcTestType,
+  EfficiencyBonusMode,
+  EfficiencyTier,
+  EmployeePayPlan,
+  FlagAttributionMode,
   ImportFsmProcedureBody,
+  PayPlanType,
+  PayrollCadence,
+  PayrollExportFormat,
+  PayrollExportProvider,
+  PayrollOpenTimerItem,
+  PayrollPeriod,
+  PayrollPeriodDetailResponse,
+  PayrollPeriodLine,
+  PayrollPeriodLineJobBreakdown,
+  PayrollPeriodPreset,
+  PayrollPeriodReadiness,
+  PayrollPeriodStatus,
   ProcedureCaution,
   ProcedureStep,
   ProcedureSystemCategory,
@@ -35,7 +56,17 @@ import type {
   QboSyncSettingsDto,
   QboTokenHealth,
   RepairInfoSourceType,
+  SelfServiceMyStubsResponse,
+  SelfServicePayStubDetail,
+  SelfServicePayStubSummary,
+  SelfServicePlanSummary,
+  SelfServiceStubJobLine,
+  ShopPayrollSettings,
   UpdateQboSyncSettingsBody,
+  UpdateShopPayrollSettingsBody,
+  UpsertEmployeePayPlanItem,
+  UpsertEmployeePayPlansBody,
+  VoidPayrollPeriodBody,
   ApplyStarterPacksRequest,
   ApplyStarterPacksResponse,
   OnboardingSignalsDto,
@@ -245,7 +276,38 @@ export type {
   AccountingSyncRecordDto,
   AccountingSyncStatus,
   AdjustInventoryBody,
+  AdjustPayrollPeriodLineBody,
   ApplyRoPromoBody,
+  CommissionBasis,
+  CommissionScope,
+  CommissionTier,
+  CreatePayrollPeriodBody,
+  EfficiencyBonusMode,
+  EfficiencyTier,
+  EmployeePayPlan,
+  FlagAttributionMode,
+  PayPlanType,
+  PayrollCadence,
+  PayrollExportFormat,
+  PayrollExportProvider,
+  PayrollOpenTimerItem,
+  PayrollPeriod,
+  PayrollPeriodDetailResponse,
+  PayrollPeriodLine,
+  PayrollPeriodLineJobBreakdown,
+  PayrollPeriodPreset,
+  PayrollPeriodReadiness,
+  PayrollPeriodStatus,
+  SelfServiceMyStubsResponse,
+  SelfServicePayStubDetail,
+  SelfServicePayStubSummary,
+  SelfServicePlanSummary,
+  SelfServiceStubJobLine,
+  ShopPayrollSettings,
+  UpdateShopPayrollSettingsBody,
+  UpsertEmployeePayPlanItem,
+  UpsertEmployeePayPlansBody,
+  VoidPayrollPeriodBody,
   CollectTerminalPaymentBody,
   CommitCycleCountBody,
   CreateTerminalPaymentIntentBody,
@@ -736,6 +798,8 @@ export interface TechTimecardResponse {
   summary: {
     clocked_minutes: number;
     non_productive_minutes: number;
+    rest_break_minutes?: number;
+    unpaid_meal_minutes?: number;
     flagged_hours: number;
     billed_hours: number;
   };
@@ -2339,7 +2403,11 @@ export const bayApi = {
       '/v1/tech/timers/start',
       { method: 'POST', body: input },
     ),
-  pauseTimer: (input?: { entry_id?: string }) =>
+  pauseTimer: (input?: {
+    entry_id?: string;
+    break_kind?: 'NON_PRODUCTIVE_BREAK' | 'REST_BREAK' | 'MEAL_BREAK';
+    start_break?: boolean;
+  }) =>
     apiFetch<{ pausedTimer: TechTimeEntry | null }>(
       '/v1/tech/timers/pause',
       { method: 'POST', body: input ?? {} },
@@ -4275,6 +4343,109 @@ export const roleOnboardingApi = {
     }),
 };
 
+export interface ShopPayrollSettingsResponse extends ShopPayrollSettings {
+  timezone?: string;
+  payroll_disclaimer?: string;
+  payrollDisclaimer?: string;
+}
+
+export interface PayrollTeamPlanMember {
+  user_id: string;
+  full_name?: string;
+  name?: string;
+  employee_name?: string;
+  email?: string;
+  employee_email?: string;
+  role_code: RoleCode;
+  hourly_base_rate_cents?: number;
+  flat_rate_cents?: number;
+  plan?: EmployeePayPlan | null;
+  pay_plan_type?: PayPlanType;
+  hourly_rate_cents?: number;
+  non_productive_rate_cents?: number;
+  guarantee_hours_hundredths?: number;
+  guarantee_floor_cents?: number;
+  period_salary_cents?: number;
+  efficiency_tiers?: EfficiencyTier[];
+  commission_basis?: CommissionBasis | null;
+  commission_scope?: CommissionScope;
+  commission_rate_bps?: number;
+  commission_tiers?: CommissionTier[];
+  min_gp_gate_bps?: number;
+  period_draw_cents?: number;
+  payroll_external_id?: string | null;
+  effective_from?: string | null;
+  is_active?: boolean;
+  notes?: string | null;
+}
+
+export const payrollApi = {
+  getSettings: () =>
+    apiFetch<ShopPayrollSettingsResponse | { settings: ShopPayrollSettings; timezone?: string }>(
+      '/v1/payroll/settings',
+    ),
+  updateSettings: (body: UpdateShopPayrollSettingsBody) =>
+    apiFetch<ShopPayrollSettingsResponse | { settings: ShopPayrollSettings; timezone?: string }>(
+      '/v1/payroll/settings',
+      { method: 'PUT', body },
+    ),
+  listPayPlans: () =>
+    apiFetch<
+      | { plans?: PayrollTeamPlanMember[]; members?: PayrollTeamPlanMember[] }
+      | PayrollTeamPlanMember[]
+    >('/v1/payroll/pay-plans'),
+  upsertPayPlan: (body: UpsertEmployeePayPlansBody) =>
+    apiFetch<{ plans?: EmployeePayPlan[]; plan?: EmployeePayPlan }>(
+      '/v1/payroll/pay-plans',
+      { method: 'PUT', body },
+    ),
+  listPeriods: () =>
+    apiFetch<{ periods: PayrollPeriod[] } | PayrollPeriod[]>('/v1/payroll/periods'),
+  createPeriod: (body: CreatePayrollPeriodBody) =>
+    apiFetch<PayrollPeriodDetailResponse | { period: PayrollPeriod } | PayrollPeriod>(
+      '/v1/payroll/periods',
+      { method: 'POST', body },
+    ),
+  getPeriod: (periodId: string) =>
+    apiFetch<PayrollPeriodDetailResponse>(
+      `/v1/payroll/periods/${encodeURIComponent(periodId)}`,
+    ),
+  adjustLine: (
+    periodId: string,
+    lineId: string,
+    body: AdjustPayrollPeriodLineBody,
+  ) =>
+    apiFetch<{ line: PayrollPeriodLine; period?: PayrollPeriod }>(
+      `/v1/payroll/periods/${encodeURIComponent(periodId)}/lines/${encodeURIComponent(lineId)}`,
+      { method: 'PATCH', body },
+    ),
+  approvePeriod: (periodId: string) =>
+    apiFetch<{ period: PayrollPeriod; lines?: PayrollPeriodLine[] }>(
+      `/v1/payroll/periods/${encodeURIComponent(periodId)}/approve`,
+      { method: 'POST', body: {} },
+    ),
+  lockPeriod: (periodId: string) =>
+    apiFetch<{ period: PayrollPeriod; lines?: PayrollPeriodLine[] }>(
+      `/v1/payroll/periods/${encodeURIComponent(periodId)}/lock`,
+      { method: 'POST', body: {} },
+    ),
+  voidPeriod: (periodId: string, body: VoidPayrollPeriodBody) =>
+    apiFetch<{ period: PayrollPeriod; lines?: PayrollPeriodLine[] }>(
+      `/v1/payroll/periods/${encodeURIComponent(periodId)}/void`,
+      { method: 'POST', body },
+    ),
+  getExportUrl: (periodId: string, format: PayrollExportFormat = 'openmechanic') =>
+    buildApiUrl(
+      `/v1/payroll/periods/${encodeURIComponent(periodId)}/export?format=${encodeURIComponent(format)}`,
+    ),
+  listMyStubs: () =>
+    apiFetch<SelfServiceMyStubsResponse>('/v1/payroll/my-stubs'),
+  getMyStub: (periodId: string) =>
+    apiFetch<SelfServicePayStubDetail>(
+      `/v1/payroll/my-stubs/${encodeURIComponent(periodId)}`,
+    ),
+};
+
 export const bootstrapStatus = setupApi.bootstrapStatus;
 export const bootstrapShop = setupApi.bootstrapShop;
 export const createShop = setupApi.createShop;
@@ -4332,4 +4503,5 @@ export const apiClient = {
   repairInfo: repairInfoApi,
   onboarding: onboardingApi,
   roleOnboarding: roleOnboardingApi,
+  payroll: payrollApi,
 };

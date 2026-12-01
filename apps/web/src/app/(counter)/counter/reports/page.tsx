@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import {
   AlertTriangle,
+  ArrowUpRight,
   Award,
   BarChart3,
   Building2,
@@ -541,16 +542,26 @@ export default function ReportsPage() {
             <Clock className="h-4 w-4 text-[var(--accent-primary)]" aria-hidden="true" />
             <CardTitle>Technician Productivity &amp; Timecard Export</CardTitle>
           </div>
-          <Button
-            type="button"
-            variant="primary"
-            size="compact"
-            onClick={() => void handleExportPayrollCsv()}
-            leftIcon={<FileDown className="h-3.5 w-3.5" aria-hidden="true" />}
-            data-testid="export-payroll-csv-btn"
-          >
-            Export Payroll CSV
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              href="/counter/payroll"
+              data-testid="reports-open-payroll-link"
+              className="min-h-[32px] px-3 py-1 rounded-md border border-[var(--border-strong)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-surface-alt)] text-xs font-semibold text-[var(--text-primary)] inline-flex items-center gap-1.5"
+            >
+              <span>Open Weekly Payroll</span>
+              <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+            </Link>
+            <Button
+              type="button"
+              variant="primary"
+              size="compact"
+              onClick={() => void handleExportPayrollCsv()}
+              leftIcon={<FileDown className="h-3.5 w-3.5" aria-hidden="true" />}
+              data-testid="export-payroll-csv-btn"
+            >
+              Export Payroll CSV
+            </Button>
+          </div>
         </CardHeader>
 
         {payrollDisclaimer && (

@@ -41,6 +41,10 @@ import {
   qboSyncSettings,
   shopOnboardingState,
   userRoleOnboarding,
+  shopPayrollSettings,
+  employeePayPlans,
+  payrollPeriods,
+  payrollPeriodLines,
   US_VEHICLE_SERVICE_SPECS,
   US_MAINTENANCE_SCHEDULES,
   NHTSA_ODI_TSB_SAMPLES,
@@ -176,7 +180,11 @@ describe('Drizzle schema exports', () => {
     expect(getTableName(qboSyncSettings)).toBe('qbo_sync_settings');
     expect(getTableName(shopOnboardingState)).toBe('shop_onboarding_state');
     expect(getTableName(userRoleOnboarding)).toBe('user_role_onboarding');
-    expect(Object.keys(schema).length).toBeGreaterThanOrEqual(54);
+    expect(getTableName(shopPayrollSettings)).toBe('shop_payroll_settings');
+    expect(getTableName(employeePayPlans)).toBe('employee_pay_plans');
+    expect(getTableName(payrollPeriods)).toBe('payroll_periods');
+    expect(getTableName(payrollPeriodLines)).toBe('payroll_period_lines');
+    expect(Object.keys(schema).length).toBeGreaterThanOrEqual(58);
   });
 
   it('exposes V1.14 built-in 5 safe SVGs, 12 generic SOPs, and 12 DTC trees (DEBRAND_CLEAN)', () => {

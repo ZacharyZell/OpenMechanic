@@ -272,8 +272,8 @@ describe('Stage 2A Cross-Tenant RLS Penetration & Least-Privilege Role Enforceme
       );
     });
 
-    // om_app DELETE revoked on protected financial/audit/movement tables
-    for (const tbl of ['audit_logs', 'authorization_events', 'invoices', 'ro_revisions', 'credit_memos', 'payments', 'refunds', 'inventory_movements']) {
+    // om_app DELETE revoked on protected financial/audit/movement/payroll tables
+    for (const tbl of ['audit_logs', 'authorization_events', 'invoices', 'ro_revisions', 'credit_memos', 'payments', 'refunds', 'inventory_movements', 'payroll_periods', 'payroll_period_lines']) {
       await expect(
         withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
           await client.query(`DELETE FROM ${tbl} WHERE id = $1`, [randomUUID()]);
@@ -323,6 +323,10 @@ describe('Stage 2A Cross-Tenant RLS Penetration & Least-Privilege Role Enforceme
       'qbo_sync_settings',
       'shop_onboarding_state',
       'user_role_onboarding',
+      'shop_payroll_settings',
+      'employee_pay_plans',
+      'payroll_periods',
+      'payroll_period_lines',
     ]) {
       await expect(pg.portalPool.query(`SELECT count(*) FROM ${tbl}`)).rejects.toMatchObject({
         code: '42501',
@@ -703,6 +707,268 @@ describe('Stage 2A Cross-Tenant RLS Penetration & Least-Privilege Role Enforceme
     // 4. om_portal has zero direct SELECT/INSERT privileges on user_role_onboarding (42501)
     await expect(
       pg.portalPool.query('SELECT count(*) FROM user_role_onboarding'),
+    ).rejects.toMatchObject({ code: '42501' });
+  });
+
+  it('enforces V1.18 0018_payroll_engine.sql om_portal 42501, Shop B cross-tenant isolation across all 4 tables, self-service user isolation, and portal_guest 22P02-safe fail-closed RLS', async () => {
+    const { shopAId, shopBId, multiShopOwnerId, advisorAId, techAId, advisorBId } = pg.seed;
+
+    // 1. Seed all 4 payroll tables in Shop A as Shop A OWNER
+    const seeded = await withTenantTx(pg.appPool, shopAId, multiShopOwnerId, async (client) => {
+      await client.query(
+        `INSERT INTO shop_payroll_settings (shop_id, cadence, week_start_day)
+         VALUES ($1, 'WEEKLY', 1)
+         ON CONFLICT (shop_id) DO UPDATE SET cadence = EXCLUDED.cadence`,
+        [shopAId],
+      );
+
+      await client.query(
+        `INSERT INTO employee_pay_plans (shop_id, user_id, pay_plan_type, flat_rate_cents)
+         VALUES ($1, $2, 'FLAT_RATE', 4500), ($1, $3, 'SALARY_PLUS_COMMISSION', 0)`,
+        [shopAId, techAId, advisorAId],
+      );
+
+      const draftPeriodId = (
+        await client.query<{ id: string }>(
+          `INSERT INTO payroll_periods (
+             shop_id, cadence, period_start, period_end, period_start_at, period_end_at,
+             status, employee_count, total_gross_cents, payroll_disclaimer, created_by_user_id
+           ) VALUES (
+             $1, 'WEEKLY', '2026-11-16', '2026-11-22', '2026-11-16T08:00:00Z', '2026-11-23T08:00:00Z',
+             'DRAFT', 2, 100000, 'CA Labor Code 226.2 informational summary.', $2
+           ) RETURNING id`,
+          [shopAId, multiShopOwnerId],
+        )
+      ).rows[0]!.id;
+
+      const approvedPeriodId = (
+        await client.query<{ id: string }>(
+          `INSERT INTO payroll_periods (
+             shop_id, cadence, period_start, period_end, period_start_at, period_end_at,
+             status, employee_count, total_gross_cents, payroll_disclaimer, created_by_user_id, approved_by_user_id, approved_at
+           ) VALUES (
+             $1, 'WEEKLY', '2026-11-23', '2026-11-29', '2026-11-23T08:00:00Z', '2026-11-30T08:00:00Z',
+             'APPROVED', 2, 200000, 'CA Labor Code 226.2 informational summary.', $2, $2, now()
+           ) RETURNING id`,
+          [shopAId, multiShopOwnerId],
+        )
+      ).rows[0]!.id;
+
+      const voidedPeriodId = (
+        await client.query<{ id: string }>(
+          `INSERT INTO payroll_periods (
+             shop_id, cadence, period_start, period_end, period_start_at, period_end_at,
+             status, employee_count, total_gross_cents, payroll_disclaimer, created_by_user_id, voided_by_user_id, voided_at, void_reason
+           ) VALUES (
+             $1, 'WEEKLY', '2026-11-09', '2026-11-15', '2026-11-09T08:00:00Z', '2026-11-16T08:00:00Z',
+             'VOIDED', 1, 50000, 'CA Labor Code 226.2 informational summary.', $2, $2, now(), 'Superseded test run'
+           ) RETURNING id`,
+          [shopAId, multiShopOwnerId],
+        )
+      ).rows[0]!.id;
+
+      await client.query(
+        `INSERT INTO payroll_period_lines (
+           shop_id, payroll_period_id, user_id, status, employee_name, employee_email, role_code, pay_plan_type, gross_pay_cents
+         ) VALUES
+           ($1, $2, $4, 'DRAFT', 'Tech A', 'tech@shopa.local', 'TECH', 'FLAT_RATE', 45000),
+           ($1, $3, $4, 'APPROVED', 'Tech A', 'tech@shopa.local', 'TECH', 'FLAT_RATE', 90000),
+           ($1, $3, $5, 'APPROVED', 'Advisor A', 'advisor@shopa.local', 'SERVICE_ADVISOR', 'SALARY_PLUS_COMMISSION', 110000),
+           ($1, $6, $4, 'VOIDED', 'Tech A', 'tech@shopa.local', 'TECH', 'FLAT_RATE', 50000)`,
+        [shopAId, draftPeriodId, approvedPeriodId, techAId, advisorAId, voidedPeriodId],
+      );
+
+      return { draftPeriodId, approvedPeriodId, voidedPeriodId };
+    });
+
+    // 2. om_portal has 0 privileges (42501) on all 4 V1.18 payroll tables
+    for (const tbl of [
+      'shop_payroll_settings',
+      'employee_pay_plans',
+      'payroll_periods',
+      'payroll_period_lines',
+    ]) {
+      await expect(pg.portalPool.query(`SELECT count(*) FROM ${tbl}`)).rejects.toMatchObject({
+        code: '42501',
+      });
+    }
+    await expect(
+      pg.portalPool.query(
+        `INSERT INTO shop_payroll_settings (shop_id) VALUES ($1)`,
+        [shopAId],
+      ),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    // 3. Shop B cross-tenant isolation across all 4 tables (0 rows visible & 42501 on cross-tenant INSERT/UPDATE)
+    await withTenantTx(pg.appPool, shopBId, multiShopOwnerId, async (client) => {
+      for (const tbl of [
+        'shop_payroll_settings',
+        'employee_pay_plans',
+        'payroll_periods',
+        'payroll_period_lines',
+      ]) {
+        const res = await client.query(`SELECT shop_id FROM ${tbl} WHERE shop_id = $1`, [shopAId]);
+        expect(res.rows, `Shop B must see 0 Shop A rows in ${tbl}`).toHaveLength(0);
+      }
+    });
+
+    // Cross-tenant INSERT targeting Shop B from Shop A OWNER tx fails with 42501 across all 4 tables
+    await expect(
+      withTenantTx(pg.appPool, shopAId, multiShopOwnerId, async (client) => {
+        await client.query(`INSERT INTO shop_payroll_settings (shop_id) VALUES ($1)`, [shopBId]);
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    await expect(
+      withTenantTx(pg.appPool, shopAId, multiShopOwnerId, async (client) => {
+        await client.query(
+          `INSERT INTO employee_pay_plans (shop_id, user_id, pay_plan_type) VALUES ($1, $2, 'HOURLY')`,
+          [shopBId, advisorBId],
+        );
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    await expect(
+      withTenantTx(pg.appPool, shopAId, multiShopOwnerId, async (client) => {
+        await client.query(
+          `INSERT INTO payroll_periods (
+             shop_id, cadence, period_start, period_end, period_start_at, period_end_at,
+             payroll_disclaimer, created_by_user_id
+           ) VALUES ($1, 'WEEKLY', '2026-11-23', '2026-11-29', '2026-11-23T08:00:00Z', '2026-11-30T08:00:00Z', 'd', $2)`,
+          [shopBId, multiShopOwnerId],
+        );
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    await expect(
+      withTenantTx(pg.appPool, shopAId, multiShopOwnerId, async (client) => {
+        await client.query(
+          `INSERT INTO payroll_period_lines (
+             shop_id, payroll_period_id, user_id, employee_name, employee_email, role_code, pay_plan_type
+           ) VALUES ($1, $2, $3, 'Intruder', 'x@shopb.local', 'TECH', 'HOURLY')`,
+          [shopBId, seeded.approvedPeriodId, advisorBId],
+        );
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    // Cross-tenant UPDATE attempting to rewrite Shop A shop_id to Shop B fails with 42501 across all 4 tables
+    await expect(
+      withTenantTx(pg.appPool, shopAId, multiShopOwnerId, async (client) => {
+        await client.query(`UPDATE shop_payroll_settings SET shop_id = $1 WHERE shop_id = $2`, [
+          shopBId,
+          shopAId,
+        ]);
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    await expect(
+      withTenantTx(pg.appPool, shopAId, multiShopOwnerId, async (client) => {
+        await client.query(`UPDATE employee_pay_plans SET shop_id = $1 WHERE user_id = $2`, [
+          shopBId,
+          techAId,
+        ]);
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    await expect(
+      withTenantTx(pg.appPool, shopAId, multiShopOwnerId, async (client) => {
+        await client.query(`UPDATE payroll_periods SET shop_id = $1 WHERE id = $2`, [
+          shopBId,
+          seeded.draftPeriodId,
+        ]);
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    await expect(
+      withTenantTx(pg.appPool, shopAId, multiShopOwnerId, async (client) => {
+        await client.query(
+          `UPDATE payroll_period_lines SET shop_id = $1 WHERE payroll_period_id = $2 AND user_id = $3`,
+          [shopBId, seeded.draftPeriodId, techAId],
+        );
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    // 4. Self-service user isolation: TECH sees ONLY own APPROVED|LOCKED lines & own plan (0 DRAFT/VOIDED, 0 coworker lines)
+    await withTenantTx(pg.appPool, shopAId, techAId, async (client) => {
+      const settingsRows = await client.query('SELECT shop_id FROM shop_payroll_settings');
+      expect(settingsRows.rows).toHaveLength(0);
+
+      const planRows = await client.query<{ user_id: string }>('SELECT user_id FROM employee_pay_plans');
+      expect(planRows.rows).toEqual([{ user_id: techAId }]);
+
+      const visibleLines = await client.query<{
+        payroll_period_id: string;
+        user_id: string;
+        status: string;
+      }>('SELECT payroll_period_id, user_id, status FROM payroll_period_lines');
+      expect(visibleLines.rows).toEqual([
+        { payroll_period_id: seeded.approvedPeriodId, user_id: techAId, status: 'APPROVED' },
+      ]);
+    });
+
+    // Non-manager roles (TECH / SERVICE_ADVISOR) receive 42501 on writes to all 4 payroll tables
+    for (const actorId of [techAId, advisorAId]) {
+      await expect(
+        withTenantTx(pg.appPool, shopAId, actorId, async (client) => {
+          await client.query(`INSERT INTO shop_payroll_settings (shop_id) VALUES ($1)`, [shopAId]);
+        }),
+      ).rejects.toMatchObject({ code: '42501' });
+
+      await expect(
+        withTenantTx(pg.appPool, shopAId, actorId, async (client) => {
+          await client.query(
+            `INSERT INTO employee_pay_plans (shop_id, user_id, pay_plan_type) VALUES ($1, $2, 'HOURLY')`,
+            [shopAId, actorId],
+          );
+        }),
+      ).rejects.toMatchObject({ code: '42501' });
+
+      await expect(
+        withTenantTx(pg.appPool, shopAId, actorId, async (client) => {
+          await client.query(
+            `INSERT INTO payroll_periods (
+               shop_id, cadence, period_start, period_end, period_start_at, period_end_at,
+               payroll_disclaimer, created_by_user_id
+             ) VALUES ($1, 'WEEKLY', '2026-12-07', '2026-12-13', '2026-12-07T08:00:00Z', '2026-12-14T08:00:00Z', 'd', $2)`,
+            [shopAId, actorId],
+          );
+        }),
+      ).rejects.toMatchObject({ code: '42501' });
+
+      await expect(
+        withTenantTx(pg.appPool, shopAId, actorId, async (client) => {
+          await client.query(
+            `INSERT INTO payroll_period_lines (
+               shop_id, payroll_period_id, user_id, employee_name, employee_email, role_code, pay_plan_type
+             ) VALUES ($1, $2, $3, 'Tamper', 't@shopa.local', 'TECH', 'HOURLY')`,
+            [shopAId, seeded.draftPeriodId, actorId],
+          );
+        }),
+      ).rejects.toMatchObject({ code: '42501' });
+    }
+
+    // 5. Non-UUID actor ('portal_guest') fails closed cleanly without raising 22P02
+    const guestChecks = await withTenantTx(pg.appPool, shopAId, 'portal_guest', async (client) => {
+      const settingsRes = await client.query('SELECT shop_id FROM shop_payroll_settings');
+      const plansRes = await client.query('SELECT id FROM employee_pay_plans');
+      const linesRes = await client.query('SELECT id FROM payroll_period_lines');
+      return {
+        settings: settingsRes.rows.length,
+        plans: plansRes.rows.length,
+        lines: linesRes.rows.length,
+      };
+    });
+    expect(guestChecks).toEqual({ settings: 0, plans: 0, lines: 0 });
+
+    await expect(
+      withTenantTx(pg.appPool, shopAId, 'portal_guest', async (client) => {
+        await client.query(
+          `INSERT INTO payroll_period_lines (
+             shop_id, payroll_period_id, user_id, employee_name, employee_email, role_code, pay_plan_type
+           ) VALUES ($1, $2, $3, 'Guest', 'guest@shopa.local', 'TECH', 'HOURLY')`,
+          [shopAId, seeded.draftPeriodId, techAId],
+        );
+      }),
     ).rejects.toMatchObject({ code: '42501' });
   });
 });

@@ -635,11 +635,18 @@ export function registerSettingsRoutes(app: FastifyInstance, ctx: AppContext): v
          ORDER BY u.full_name ASC`,
         [session.shopId],
       );
-      return res.rows.map((u) => ({
-        ...u,
-        hourly_base_rate_cents: toSafeNumber(u.hourly_base_rate_cents),
-        flat_rate_cents: toSafeNumber(u.flat_rate_cents),
-      }));
+      const canViewAllPayRates =
+        session.roleCode === 'OWNER' ||
+        session.roleCode === 'MANAGER' ||
+        session.roleCode === 'BOOKKEEPER';
+      return res.rows.map((u) => {
+        const canSeeRates = canViewAllPayRates || u.id === session.userId;
+        return {
+          ...u,
+          hourly_base_rate_cents: canSeeRates ? toSafeNumber(u.hourly_base_rate_cents) : null,
+          flat_rate_cents: canSeeRates ? toSafeNumber(u.flat_rate_cents) : null,
+        };
+      });
     });
     return reply.send({ team });
   });

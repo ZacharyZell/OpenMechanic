@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { ApiError, requireAuth } from '../auth.js';
+import { appendAuditLog, ApiError, requireAuth } from '../auth.js';
 import { runTenantTx, type AppContext } from '../db.js';
 import { toSafeNumber } from '../financial-service.js';
 
@@ -11,6 +11,10 @@ const StartTimerBodySchema = z.object({
 
 const PauseTimerBodySchema = z.object({
   start_break: z.boolean().optional().default(false),
+  break_kind: z
+    .enum(['NON_PRODUCTIVE_BREAK', 'REST_BREAK', 'MEAL_BREAK'])
+    .optional()
+    .default('NON_PRODUCTIVE_BREAK'),
   override_reason: z.string().trim().nullable().optional(),
 });
 
@@ -19,8 +23,17 @@ const FlagCompleteBodySchema = z.object({
   override_reason: z.string().trim().nullable().optional(),
 });
 
+const PatchTimeEntryBodySchema = z
+  .object({
+    clocked_minutes: z.number().int().min(0).max(14400).optional(),
+    flagged_hours: z.number().finite().min(0).max(500).optional(),
+    ended_at: z.string().datetime().nullable().optional(),
+    override_reason: z.string().trim().max(500).nullable().optional(),
+  })
+  .strict();
+
 const PAYROLL_DISCLAIMER =
-  'OpenMechanic tracks technician job punches (clocked_minutes), non-productive breaks, and flat-rate productivity (flagged_hours) separately from customer billed_hours. It does NOT perform statutory payroll withholding or piece-rate regular-rate calculations (e.g., FLSA / CA Labor Code § 226.2); export these figures to your payroll provider.';
+  'OpenMechanic tracks technician job punches (clocked_minutes), non-productive breaks, rest breaks, and flat-rate productivity (flagged_hours) separately from customer billed_hours. It does NOT perform statutory payroll withholding or piece-rate regular-rate calculations (e.g., FLSA / CA Labor Code § 226.2); export these figures to your payroll provider.';
 
 export function registerBayTimecardRoutes(app: FastifyInstance, ctx: AppContext): void {
   app.get('/v1/bay/queue', async (request, reply) => {
@@ -147,6 +160,23 @@ export function registerBayTimecardRoutes(app: FastifyInstance, ctx: AppContext)
         throw new ApiError(404, 'JOB_NOT_FOUND', 'Job not found on this RO');
       }
 
+      const lockedOpenRes = await client.query<{ id: string }>(
+        `SELECT id FROM tech_time_entries
+         WHERE tech_user_id = $1
+           AND ended_at IS NULL
+           AND is_locked_for_payroll = true
+           AND entry_kind IN ('JOB_WORK', 'NON_PRODUCTIVE_BREAK', 'REST_BREAK', 'MEAL_BREAK')
+         LIMIT 1`,
+        [session.userId],
+      );
+      if (lockedOpenRes.rows[0]) {
+        throw new ApiError(
+          409,
+          'PAYROLL_ENTRY_LOCKED',
+          'Active time entry is locked to a finalized payroll period; void the payroll period before modifying',
+        );
+      }
+
       // Single-active-job mutex: atomically pause any active JOB_WORK entry before starting the next job
       const pausedRes = await client.query(
         `UPDATE tech_time_entries
@@ -155,12 +185,12 @@ export function registerBayTimecardRoutes(app: FastifyInstance, ctx: AppContext)
                1,
                FLOOR(EXTRACT(EPOCH FROM (now() - started_at)) / 60)::integer
              )
-         WHERE tech_user_id = $1 AND ended_at IS NULL AND entry_kind = 'JOB_WORK'
+         WHERE tech_user_id = $1 AND ended_at IS NULL AND entry_kind = 'JOB_WORK' AND is_locked_for_payroll = false
          RETURNING *`,
         [session.userId],
       );
 
-      // Also close any open NON_PRODUCTIVE_BREAK entry
+      // Also close any open break entries (non-productive, rest break, or meal break)
       await client.query(
         `UPDATE tech_time_entries
          SET ended_at = now(),
@@ -168,7 +198,10 @@ export function registerBayTimecardRoutes(app: FastifyInstance, ctx: AppContext)
                1,
                FLOOR(EXTRACT(EPOCH FROM (now() - started_at)) / 60)::integer
              )
-         WHERE tech_user_id = $1 AND ended_at IS NULL AND entry_kind = 'NON_PRODUCTIVE_BREAK'`,
+         WHERE tech_user_id = $1
+           AND ended_at IS NULL
+           AND is_locked_for_payroll = false
+           AND entry_kind IN ('NON_PRODUCTIVE_BREAK', 'REST_BREAK', 'MEAL_BREAK')`,
         [session.userId],
       );
 
@@ -209,6 +242,20 @@ export function registerBayTimecardRoutes(app: FastifyInstance, ctx: AppContext)
     const body = PauseTimerBodySchema.parse(request.body ?? {});
 
     const out = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const lockedJobRes = await client.query<{ id: string }>(
+        `SELECT id FROM tech_time_entries
+         WHERE tech_user_id = $1 AND ended_at IS NULL AND entry_kind = 'JOB_WORK' AND is_locked_for_payroll = true
+         LIMIT 1`,
+        [session.userId],
+      );
+      if (lockedJobRes.rows[0]) {
+        throw new ApiError(
+          409,
+          'PAYROLL_ENTRY_LOCKED',
+          'Time entry is locked to a finalized payroll period; void the payroll period before modifying',
+        );
+      }
+
       const pausedRes = await client.query(
         `UPDATE tech_time_entries
          SET ended_at = now(),
@@ -217,19 +264,25 @@ export function registerBayTimecardRoutes(app: FastifyInstance, ctx: AppContext)
                FLOOR(EXTRACT(EPOCH FROM (now() - started_at)) / 60)::integer
              ),
              override_reason = COALESCE($2, override_reason)
-         WHERE tech_user_id = $1 AND ended_at IS NULL AND entry_kind = 'JOB_WORK'
+         WHERE tech_user_id = $1 AND ended_at IS NULL AND entry_kind = 'JOB_WORK' AND is_locked_for_payroll = false
          RETURNING *`,
         [session.userId, body.override_reason ?? null],
       );
 
       let breakEntry = null;
       if (body.start_break) {
+        const defaultReason =
+          body.break_kind === 'REST_BREAK'
+            ? 'CA § 226.2 paid rest break'
+            : body.break_kind === 'MEAL_BREAK'
+              ? 'Unpaid meal period'
+              : 'Shop break / non-productive wait';
         const brkRes = await client.query(
           `INSERT INTO tech_time_entries (
              shop_id, tech_user_id, entry_kind, started_at, override_reason
-           ) VALUES ($1, $2, 'NON_PRODUCTIVE_BREAK', now(), $3)
+           ) VALUES ($1, $2, $3, now(), $4)
            RETURNING *`,
-          [session.shopId, session.userId, body.override_reason ?? 'Shop break / non-productive wait'],
+          [session.shopId, session.userId, body.break_kind, body.override_reason ?? defaultReason],
         );
         breakEntry = brkRes.rows[0]!;
       }
@@ -353,6 +406,8 @@ export function registerBayTimecardRoutes(app: FastifyInstance, ctx: AppContext)
 
       let clockedMinutes = 0;
       let nonProductiveMinutes = 0;
+      let restBreakMinutes = 0;
+      let unpaidMealMinutes = 0;
       let flaggedHoursHundredths = 0;
 
       for (const e of entriesRes.rows) {
@@ -360,6 +415,10 @@ export function registerBayTimecardRoutes(app: FastifyInstance, ctx: AppContext)
           clockedMinutes += toSafeNumber(e.clocked_minutes);
         } else if (e.entry_kind === 'NON_PRODUCTIVE_BREAK') {
           nonProductiveMinutes += toSafeNumber(e.clocked_minutes);
+        } else if (e.entry_kind === 'REST_BREAK') {
+          restBreakMinutes += toSafeNumber(e.clocked_minutes);
+        } else if (e.entry_kind === 'MEAL_BREAK') {
+          unpaidMealMinutes += toSafeNumber(e.clocked_minutes);
         } else if (e.entry_kind === 'FLAT_RATE_FLAG' || e.entry_kind === 'FLAG_ADJUSTMENT') {
           flaggedHoursHundredths += Math.round(Number(e.flagged_hours) * 100);
         }
@@ -380,6 +439,8 @@ export function registerBayTimecardRoutes(app: FastifyInstance, ctx: AppContext)
         tech_user_id: session.userId,
         clocked_minutes: clockedMinutes,
         non_productive_minutes: nonProductiveMinutes,
+        rest_break_minutes: restBreakMinutes,
+        unpaid_meal_minutes: unpaidMealMinutes,
         flagged_hours: flaggedHours,
         billed_hours: billedHours,
         payroll_disclaimer: PAYROLL_DISCLAIMER,
@@ -387,6 +448,8 @@ export function registerBayTimecardRoutes(app: FastifyInstance, ctx: AppContext)
         summary: {
           clocked_minutes: clockedMinutes,
           non_productive_minutes: nonProductiveMinutes,
+          rest_break_minutes: restBreakMinutes,
+          unpaid_meal_minutes: unpaidMealMinutes,
           flagged_hours: flaggedHours,
           billed_hours: billedHours,
         },
@@ -395,5 +458,108 @@ export function registerBayTimecardRoutes(app: FastifyInstance, ctx: AppContext)
     });
 
     return reply.send(summary);
+  });
+
+  app.patch('/v1/tech/time-entries/:entryId', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+    const { entryId } = request.params as { entryId: string };
+    const body = PatchTimeEntryBodySchema.parse(request.body ?? {});
+
+    const updated = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const existingRes = await client.query<{
+        id: string;
+        tech_user_id: string;
+        is_locked_for_payroll: boolean;
+        pay_period_id: string | null;
+        clocked_minutes: number;
+        flagged_hours: string;
+        ended_at: string | null;
+        override_reason: string | null;
+      }>(
+        `SELECT id, tech_user_id, is_locked_for_payroll, pay_period_id,
+                clocked_minutes, flagged_hours, ended_at, override_reason
+         FROM tech_time_entries
+         WHERE id = $1
+         FOR UPDATE`,
+        [entryId],
+      );
+      const existing = existingRes.rows[0];
+      if (!existing) {
+        throw new ApiError(404, 'TIME_ENTRY_NOT_FOUND', 'Time entry not found');
+      }
+
+      const canManageShop = session.roleCode === 'OWNER' || session.roleCode === 'MANAGER';
+      if (!canManageShop && existing.tech_user_id !== session.userId) {
+        throw new ApiError(403, 'FORBIDDEN', 'Only owners/managers can edit another technician time entry');
+      }
+
+      if (existing.is_locked_for_payroll) {
+        throw new ApiError(
+          409,
+          'PAYROLL_ENTRY_LOCKED',
+          'Time entry is locked to a finalized payroll period; void the payroll period before editing',
+          { pay_period_id: existing.pay_period_id },
+        );
+      }
+
+      const nextClocked = body.clocked_minutes ?? existing.clocked_minutes;
+      const nextFlagged =
+        body.flagged_hours !== undefined ? body.flagged_hours.toFixed(2) : existing.flagged_hours;
+      const hasEndedAt = body.ended_at !== undefined;
+      const nextOverride =
+        body.override_reason !== undefined ? body.override_reason : existing.override_reason;
+
+      try {
+        const updRes = await client.query(
+          `UPDATE tech_time_entries
+           SET clocked_minutes = $2,
+               flagged_hours = $3,
+               ended_at = CASE WHEN $4::boolean THEN $5::timestamptz ELSE ended_at END,
+               override_reason = $6
+           WHERE id = $1
+           RETURNING *`,
+          [entryId, nextClocked, nextFlagged, hasEndedAt, body.ended_at ?? null, nextOverride],
+        );
+
+        await appendAuditLog(client, {
+          shopId: session.shopId,
+          actorUserId: session.userId,
+          actorRole: session.roleCode,
+          entityType: 'tech_time_entry',
+          entityId: entryId,
+          action: 'UPDATE_TECH_TIME_ENTRY',
+          before: {
+            clocked_minutes: existing.clocked_minutes,
+            flagged_hours: Number(existing.flagged_hours),
+            ended_at: existing.ended_at,
+          },
+          after: {
+            clocked_minutes: nextClocked,
+            flagged_hours: Number(nextFlagged),
+            ended_at: hasEndedAt ? body.ended_at : existing.ended_at,
+          },
+          ipAddress: request.ip,
+        });
+
+        const row = updRes.rows[0]!;
+        return {
+          ...row,
+          clocked_minutes: toSafeNumber(row.clocked_minutes),
+          flagged_hours: Number(row.flagged_hours),
+        };
+      } catch (err) {
+        const pgErr = err as { code?: string; message?: string };
+        if (pgErr.code === 'P0001' || (pgErr.message && pgErr.message.includes('payroll-locked'))) {
+          throw new ApiError(
+            409,
+            'PAYROLL_ENTRY_LOCKED',
+            'Time entry is locked to a finalized payroll period; void the payroll period before editing',
+          );
+        }
+        throw err;
+      }
+    });
+
+    return reply.send({ entry: updated });
   });
 }

@@ -33,6 +33,19 @@ import {
   evaluatePoSlaStatus,
   expandCoreUnitsForLine,
   hoursToHundredths,
+  calculateEfficiencyBps,
+  selectHighestEfficiencyTier,
+  resolveCommissionRateBps,
+  allocateDiscountToBuckets,
+  calculateCommissionMetrics,
+  calculateCa2262BreakPay,
+  calculateEmployeePayrollLine,
+  assertPayrollLineInvariants,
+  formatCentsAsDollars,
+  formatMinutesAsDecimalHours,
+  formatHundredthsAsDecimal,
+  MAX_MANUAL_ADJUSTMENT_CENTS,
+  MAX_MANUAL_ADJUSTMENT_HOURS_HUNDREDTHS,
   isRoRevisionSnapshotFrozen,
   mulDivHalfUp,
   qtyToMicro,
@@ -851,6 +864,279 @@ describe('@openmechanic/finance', () => {
         nextReservedMicro: 0n,
         unreservedConsumedMicro: 10_000n,
       });
+    });
+  });
+
+  describe('V1.18 Weekly-First Payroll, CA § 226.2 & Commission Math', () => {
+    it('computes canonical efficiency bps (1.00 flagged hr / 60 mins = 10_000n) and selects highest tier', () => {
+      expect(calculateEfficiencyBps(100n, 60n)).toBe(10_000n);
+      expect(calculateEfficiencyBps(250n, 120n)).toBe(12_500n);
+      expect(calculateEfficiencyBps(100n, 0n)).toBe(0n);
+
+      const tiers = [
+        {
+          minEfficiencyBps: 10_000n,
+          bonusMode: 'FLAT_AMOUNT' as const,
+          bonusPerFlaggedHourCents: 0n,
+          flatBonusCents: 5000n,
+          minClockedMinutes: 600n,
+        },
+        {
+          minEfficiencyBps: 12_000n,
+          bonusMode: 'PER_FLAGGED_HOUR_EXCESS' as const,
+          bonusPerFlaggedHourCents: 400n,
+          flatBonusCents: 0n,
+          minClockedMinutes: 1200n,
+        },
+      ];
+
+      // 30.00 flagged hrs (3000n) in 1200 productive mins (20.00 hrs) => 150.00% (15000 bps).
+      // Threshold at 120% over 1200 mins = 24.00 hrs (2400n). Excess = 6.00 hrs -> 6 * $4.00 = $24.00 (2400n).
+      const hit = selectHighestEfficiencyTier(tiers, 15_000n, 1200n, 1200n, 3000n);
+      expect(hit.selectedTier?.minEfficiencyBps).toBe(12_000n);
+      expect(hit.efficiencyBonusCents).toBe(2400n);
+
+      const allFlagged = selectHighestEfficiencyTier(
+        [
+          {
+            minEfficiencyBps: 11_000n,
+            bonusMode: 'PER_FLAGGED_HOUR_ALL',
+            bonusPerFlaggedHourCents: 300n,
+            flatBonusCents: 0n,
+            minClockedMinutes: 0n,
+          },
+        ],
+        12_000n,
+        600n,
+        600n,
+        1200n,
+      );
+      expect(allFlagged.efficiencyBonusCents).toBe(3600n);
+    });
+
+    it('allocates discounts across buckets without penny loss and supports all 5 commission bases + GP gate', () => {
+      const proRata = allocateDiscountToBuckets(100n, 'PRO_RATA_BY_SUBTOTAL', {
+        partsCents: 10_000n,
+        laborCents: 10_000n,
+        otherCents: 10_000n,
+      });
+      expect(
+        proRata.partsReductionCents + proRata.laborReductionCents + proRata.otherReductionCents,
+      ).toBe(100n);
+
+      const lines = [
+        { lineType: 'LABOR', extendedPriceCents: 100_000n, costCents: 0n },
+        { lineType: 'PART', extendedPriceCents: 50_000n, costCents: 25_000n },
+        { lineType: 'CORE_DEPOSIT', extendedPriceCents: 5_000n, costCents: 5_000n }, // excluded
+        { lineType: 'PART', extendedPriceCents: 99_999n, isDeclinedJob: true }, // excluded
+        { lineType: 'DISCOUNT', extendedPriceCents: -10_000n, discountTaxScope: 'PARTS_ONLY' as const },
+      ];
+
+      // Parts net = 50_000 - 10_000 = 40_000; parts cost = 25_000 => parts GP = 15_000.
+      // Total net = 100_000 + 40_000 = 140_000; cost = 25_000 => GP = 115_000 => gpBps = 8214.
+      const totalGpRes = calculateCommissionMetrics({
+        basis: 'TOTAL_GROSS_PROFIT',
+        scope: 'ADVISOR_OWN_ROS',
+        baseRateBps: 500n,
+        tiers: [
+          { minGpBps: 5000n, rateBps: 700n },
+          { minGpBps: 8000n, rateBps: 1000n },
+        ],
+        minGpGateBps: 4500n,
+        lines,
+        creditMemos: [{ laborCreditCents: 5_000n }], // net labor -> 95_000, total net -> 135_000
+      });
+      expect(totalGpRes.partsRevenueCents).toBe(40_000n);
+      expect(totalGpRes.laborRevenueCents).toBe(95_000n);
+      expect(totalGpRes.totalRevenueCents).toBe(135_000n);
+      expect(totalGpRes.basisCents).toBe(110_000n); // 135_000 - 25_000
+      expect(totalGpRes.effectiveRateBps).toBe(1000n);
+      expect(totalGpRes.commissionCents).toBe(11_000n);
+
+      // GP Gate protection returns 0n commission when realized GP < minGpGateBps
+      expect(resolveCommissionRateBps(800n, [], 3999n, 4000n)).toBe(0n);
+
+      const partsGp = calculateCommissionMetrics({
+        basis: 'PARTS_GROSS_PROFIT',
+        scope: 'SHOP_WIDE',
+        baseRateBps: 500n,
+        tiers: [],
+        minGpGateBps: 0n,
+        lines,
+      });
+      expect(partsGp.basisCents).toBe(15_000n);
+      expect(partsGp.commissionCents).toBe(750n);
+    });
+
+    it('computes CA § 226.2 break pay and all 6 employee pay plans with bounded manual adjustments', () => {
+      // 1. FLAT_RATE with CA § 226.2: 40.00 hrs * $38/hr = $1,520.00 (152_000n) in 2000 productive mins ($45.60/hr avg)
+      //    Rest break: 60 mins @ $45.60/hr = 4560n. Non-prod: 120 mins @ max($10, $16.50) = 3300n. Unpaid meal: 150 mins -> $0.
+      const flat = calculateEmployeePayrollLine({
+        payPlanType: 'FLAT_RATE',
+        rawFlaggedHoursHundredths: 4000n,
+        productiveMinutes: 2000n,
+        nonProductiveMinutes: 120n,
+        restBreakMinutes: 60n,
+        unpaidMealMinutes: 150n,
+        flatRateCents: 3800n,
+        nonProductiveRateCents: 1000n,
+        ca2262Enabled: true,
+        minimumWageCents: 1650n,
+      });
+      expect(flat.pieceEarningsCents).toBe(152_000n);
+      expect(flat.restBreakPayCents).toBe(4560n);
+      expect(flat.nonProductivePayCents).toBe(3300n);
+      expect(flat.paidClockedMinutes).toBe(2180n); // unpaidMealMinutes excluded
+      expect(flat.grossPayCents).toBe(159_860n);
+
+      // 2. FLAT_RATE_WITH_GUARANTEE
+      const guaranteed = calculateEmployeePayrollLine({
+        payPlanType: 'FLAT_RATE_WITH_GUARANTEE',
+        rawFlaggedHoursHundredths: 1000n,
+        productiveMinutes: 1200n,
+        nonProductiveMinutes: 0n,
+        restBreakMinutes: 0n,
+        unpaidMealMinutes: 0n,
+        flatRateCents: 3500n,
+        guaranteeFloorCents: 100_000n,
+        ca2262Enabled: false,
+      });
+      expect(guaranteed.pieceEarningsCents).toBe(35_000n);
+      expect(guaranteed.guaranteeTopupCents).toBe(65_000n);
+      expect(guaranteed.grossPayCents).toBe(100_000n);
+
+      // 3. HOURLY with overtime
+      const hourly = calculateEmployeePayrollLine({
+        payPlanType: 'HOURLY',
+        rawFlaggedHoursHundredths: 0n,
+        productiveMinutes: 2400n,
+        nonProductiveMinutes: 120n,
+        restBreakMinutes: 120n,
+        unpaidMealMinutes: 300n, // unpaid!
+        hourlyRateCents: 3000n,
+        overtimeThresholdMinutes: 2400n,
+        overtimeMultiplierBps: 15_000n,
+      });
+      expect(hourly.regularMinutes).toBe(2400n);
+      expect(hourly.overtimeMinutes).toBe(240n); // 4 hrs OT
+      expect(hourly.hourlyEarningsCents).toBe(120_000n);
+      expect(hourly.overtimeEarningsCents).toBe(18_000n);
+      expect(hourly.grossPayCents).toBe(138_000n);
+
+      // 4. HOURLY_PLUS_EFFICIENCY_BONUS
+      const hourlyBonus = calculateEmployeePayrollLine({
+        payPlanType: 'HOURLY_PLUS_EFFICIENCY_BONUS',
+        rawFlaggedHoursHundredths: 3000n,
+        productiveMinutes: 1200n,
+        nonProductiveMinutes: 0n,
+        restBreakMinutes: 0n,
+        unpaidMealMinutes: 0n,
+        hourlyRateCents: 2500n,
+        efficiencyTiers: [
+          {
+            minEfficiencyBps: 12_000n,
+            bonusMode: 'FLAT_AMOUNT',
+            bonusPerFlaggedHourCents: 0n,
+            flatBonusCents: 15_000n,
+            minClockedMinutes: 600n,
+          },
+        ],
+      });
+      expect(hourlyBonus.hourlyEarningsCents).toBe(50_000n);
+      expect(hourlyBonus.efficiencyBonusCents).toBe(15_000n);
+      expect(hourlyBonus.grossPayCents).toBe(65_000n);
+
+      // 5. SALARY_PLUS_COMMISSION
+      const salComm = calculateEmployeePayrollLine({
+        payPlanType: 'SALARY_PLUS_COMMISSION',
+        rawFlaggedHoursHundredths: 0n,
+        productiveMinutes: 2400n,
+        nonProductiveMinutes: 0n,
+        restBreakMinutes: 0n,
+        unpaidMealMinutes: 0n,
+        periodSalaryCents: 110_000n,
+        commissionMetrics: { basisCents: 500_000n, realizedGpBps: 6000n, commissionCents: 25_000n },
+      });
+      expect(salComm.salaryCents).toBe(110_000n);
+      expect(salComm.commissionCents).toBe(25_000n);
+      expect(salComm.grossPayCents).toBe(135_000n);
+
+      // 6. COMMISSION_ONLY with draw top-up
+      const commOnly = calculateEmployeePayrollLine({
+        payPlanType: 'COMMISSION_ONLY',
+        rawFlaggedHoursHundredths: 0n,
+        productiveMinutes: 2400n,
+        nonProductiveMinutes: 0n,
+        restBreakMinutes: 0n,
+        unpaidMealMinutes: 0n,
+        periodDrawCents: 80_000n,
+        commissionMetrics: { basisCents: 200_000n, realizedGpBps: 5000n, commissionCents: 30_000n },
+      });
+      expect(commOnly.drawTopupCents).toBe(50_000n);
+      expect(commOnly.grossPayCents).toBe(80_000n);
+
+      // CA § 226.2 zero-productive-minutes fallback uses minimum wage
+      const minWageRest = calculateCa2262BreakPay({
+        ca2262Enabled: true,
+        payPlanType: 'FLAT_RATE',
+        pieceEarningsCents: 0n,
+        productiveMinutes: 0n,
+        nonProductiveMinutes: 60n,
+        restBreakMinutes: 30n,
+        unpaidMealMinutes: 0n,
+        planNonProductiveRateCents: 0n,
+        minimumWageCents: 1650n,
+      });
+      expect(minWageRest.restBreakPayCents).toBe(825n);
+      expect(minWageRest.nonProductivePayCents).toBe(1650n);
+
+      // Manual adjustment validation & bounds
+      expect(() =>
+        calculateEmployeePayrollLine({
+          payPlanType: 'HOURLY',
+          rawFlaggedHoursHundredths: 0n,
+          productiveMinutes: 60n,
+          nonProductiveMinutes: 0n,
+          restBreakMinutes: 0n,
+          unpaidMealMinutes: 0n,
+          adjustmentCents: MAX_MANUAL_ADJUSTMENT_CENTS + 1n,
+          adjustmentReason: 'Too huge',
+        }),
+      ).toThrow(FinanceMathError);
+
+      expect(() =>
+        calculateEmployeePayrollLine({
+          payPlanType: 'HOURLY',
+          rawFlaggedHoursHundredths: 0n,
+          productiveMinutes: 60n,
+          nonProductiveMinutes: 0n,
+          restBreakMinutes: 0n,
+          unpaidMealMinutes: 0n,
+          adjustmentHoursHundredths: MAX_MANUAL_ADJUSTMENT_HOURS_HUNDREDTHS + 1n,
+          adjustmentReason: 'Too many hours',
+        }),
+      ).toThrow(FinanceMathError);
+
+      expect(() =>
+        calculateEmployeePayrollLine({
+          payPlanType: 'HOURLY',
+          rawFlaggedHoursHundredths: 0n,
+          productiveMinutes: 60n,
+          nonProductiveMinutes: 0n,
+          restBreakMinutes: 0n,
+          unpaidMealMinutes: 0n,
+          adjustmentCents: 500n,
+          adjustmentReason: '   ',
+        }),
+      ).toThrow(FinanceMathError);
+
+      assertPayrollLineInvariants(flat);
+
+      // Pure BigInt formatters
+      expect(formatCentsAsDollars(12345n)).toBe('123.45');
+      expect(formatCentsAsDollars(-50n)).toBe('-0.50');
+      expect(formatHundredthsAsDecimal(0n)).toBe('0.00');
+      expect(formatMinutesAsDecimalHours(90n)).toBe('1.50');
     });
   });
 });

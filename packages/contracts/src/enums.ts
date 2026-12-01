@@ -321,6 +321,8 @@ export const TechTimeEntryKindValues = [
   'SHIFT_CLOCK',
   'JOB_WORK',
   'NON_PRODUCTIVE_BREAK',
+  'REST_BREAK',
+  'MEAL_BREAK',
   'FLAT_RATE_FLAG',
   'FLAG_ADJUSTMENT',
 ] as const;

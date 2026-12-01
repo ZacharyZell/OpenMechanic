@@ -62,6 +62,22 @@ import {
   UpdateRoleOnboardingRequestSchema,
   isStepValidForRole,
   UpsertScheduleExceptionBodySchema,
+  PAYROLL_STATUTORY_DISCLAIMER,
+  PayrollCadenceValues,
+  PayPlanTypeValues,
+  CommissionBasisValues,
+  TechTimeEntryKindSchema,
+  TechTimeEntryKindValues,
+  ShopPayrollSettingsSchema,
+  UpdateShopPayrollSettingsBodySchema,
+  UpsertEmployeePayPlansBodySchema,
+  CreatePayrollPeriodBodySchema,
+  AdjustPayrollPeriodLineBodySchema,
+  VoidPayrollPeriodBodySchema,
+  SelfServiceStubJobLineSchema,
+  SelfServicePayStubSummarySchema,
+  SelfServicePayStubDetailSchema,
+  SelfServiceMyStubsResponseSchema,
   buildApprovalCopyPayload,
   buildSmsShareUri,
   buildVirtualDiagnosisDisclaimer,
@@ -1687,6 +1703,205 @@ describe('@openmechanic/contracts', () => {
           preferences: { ...okDriver.preferences, phone: '555-0100' },
         }),
       ).toThrow();
+    });
+  });
+
+  describe('V1.18 Weekly-First Payroll, Pay Plans & Self-Service Stub Strict Contracts', () => {
+    it('includes REST_BREAK and MEAL_BREAK in TechTimeEntryKindValues and defaults cadence to WEEKLY', () => {
+      expect(TechTimeEntryKindValues).toContain('REST_BREAK');
+      expect(TechTimeEntryKindValues).toContain('MEAL_BREAK');
+      expect(TechTimeEntryKindSchema.parse('REST_BREAK')).toBe('REST_BREAK');
+      expect(TechTimeEntryKindSchema.parse('MEAL_BREAK')).toBe('MEAL_BREAK');
+
+      expect(PayrollCadenceValues).toEqual(['WEEKLY', 'BIWEEKLY', 'SEMI_MONTHLY', 'MONTHLY']);
+      expect(PayPlanTypeValues).toHaveLength(6);
+      expect(CommissionBasisValues).toHaveLength(5);
+
+      const settings = ShopPayrollSettingsSchema.parse({ shop_id: SHOP_ID });
+      expect(settings.cadence).toBe('WEEKLY');
+      expect(settings.week_start_day).toBe(1);
+      expect(settings.overtime_threshold_minutes).toBe(2400);
+      expect(settings.ca_226_2_enabled).toBe(true);
+      expect(PAYROLL_STATUTORY_DISCLAIMER).toContain('226.2');
+
+      expect(() =>
+        UpdateShopPayrollSettingsBodySchema.parse({
+          cadence: 'WEEKLY',
+          week_start_day: 7,
+        }),
+      ).toThrow();
+      expect(() =>
+        UpdateShopPayrollSettingsBodySchema.parse({
+          cadence: 'WEEKLY',
+          extraField: true,
+        }),
+      ).toThrow();
+    });
+
+    it('validates pay plan arrays, bounded period presets/dates, adjustments, and void reasons', () => {
+      const plans = UpsertEmployeePayPlansBodySchema.parse({
+        plans: [
+          {
+            user_id: RO_ID,
+            pay_plan_type: 'FLAT_RATE_WITH_GUARANTEE',
+            flat_rate_cents: 3800,
+            guarantee_hours_hundredths: 3200,
+            efficiency_tiers: [
+              {
+                min_efficiency_bps: 11000,
+                bonus_mode: 'PER_FLAGGED_HOUR_EXCESS',
+                bonus_per_flagged_hour_cents: 400,
+                flat_bonus_cents: 0,
+                min_clocked_minutes: 1200,
+              },
+            ],
+          },
+        ],
+      });
+      expect(Array.isArray(plans) ? plans.length : 'plans' in plans ? plans.plans.length : 1).toBe(1);
+
+      expect(CreatePayrollPeriodBodySchema.parse({ preset: 'THIS_WEEK' })).toEqual({
+        preset: 'THIS_WEEK',
+      });
+      expect(() =>
+        CreatePayrollPeriodBodySchema.parse({
+          period_start: '2026-12-10',
+          period_end: '2026-12-01',
+        }),
+      ).toThrow();
+      expect(() =>
+        CreatePayrollPeriodBodySchema.parse({
+          period_start: '2026-01-01',
+          period_end: '2026-06-01',
+        }),
+      ).toThrow();
+
+      expect(
+        AdjustPayrollPeriodLineBodySchema.parse({
+          adjustment_cents: 2500,
+          adjustment_hours: 1.5,
+          adjustment_reason: 'Manager diagnostic correction',
+        }).adjustment_cents,
+      ).toBe(2500);
+
+      expect(() =>
+        AdjustPayrollPeriodLineBodySchema.parse({
+          adjustment_cents: 5_000_001,
+          adjustment_hours: 0,
+          adjustment_reason: 'Too large',
+        }),
+      ).toThrow();
+      expect(() =>
+        AdjustPayrollPeriodLineBodySchema.parse({
+          adjustment_cents: 100,
+          adjustment_hours: 200.01,
+          adjustment_reason: 'Too many hours',
+        }),
+      ).toThrow();
+      expect(() =>
+        AdjustPayrollPeriodLineBodySchema.parse({
+          adjustment_cents: 100,
+          adjustment_hours: 0,
+          adjustment_reason: '   ',
+        }),
+      ).toThrow();
+      expect(() => VoidPayrollPeriodBodySchema.parse({ void_reason: ' ' })).toThrow();
+    });
+
+    it('rejects sensitive wholesale cost, vendor, customer PII, and DRAFT/VOIDED status in self-service stub DTOs', () => {
+      const validJob = SelfServiceStubJobLineSchema.parse({
+        ro_number: 1004,
+        vehicle_label: '2021 Ford F-150',
+        job_title: 'Front Brake Pad & Rotor Replacement',
+        completed_at: '2026-11-30T18:00:00.000Z',
+        flagged_hours: 2.5,
+        line_earnings_cents: 9500,
+        override_reason: null,
+      });
+      expect(validJob.flagged_hours).toBe(2.5);
+
+      for (const forbidden of [
+        { unit_cost_cents: 1200 },
+        { core_cost_cents: 500 },
+        { unit_price_cents: 8900 },
+        { parts_gp_bps: 5200 },
+        { vendor_id: VENDOR_ID },
+        { customer_phone: '555-0199' },
+        { customer_email: 'owner@example.com' },
+      ]) {
+        expect(() => SelfServiceStubJobLineSchema.parse({ ...validJob, ...forbidden })).toThrow();
+      }
+
+      const validSummary = SelfServicePayStubSummarySchema.parse({
+        id: JOB_ID,
+        payroll_period_id: REV_ID,
+        cadence: 'WEEKLY',
+        period_start: '2026-11-23',
+        period_end: '2026-11-29',
+        status: 'LOCKED',
+        pay_plan_type: 'FLAT_RATE',
+        flagged_hours: 42.5,
+        productive_minutes: 2100,
+        non_productive_minutes: 90,
+        rest_break_minutes: 60,
+        unpaid_meal_minutes: 150,
+        efficiency_bps: 12143,
+        gross_pay_cents: 165_250,
+        locked_at: '2026-11-30T20:00:00.000Z',
+      });
+
+      expect(() =>
+        SelfServicePayStubSummarySchema.parse({ ...validSummary, status: 'DRAFT' }),
+      ).toThrow();
+      expect(() =>
+        SelfServicePayStubSummarySchema.parse({ ...validSummary, coworker_id: OTHER_SHOP_ID }),
+      ).toThrow();
+
+      const validDetail = SelfServicePayStubDetailSchema.parse({
+        ...validSummary,
+        employee_name: 'Alex Tech',
+        role_code: 'TECH',
+        regular_minutes: 2250,
+        overtime_minutes: 0,
+        piece_earnings_cents: 161_500,
+        hourly_earnings_cents: 0,
+        overtime_earnings_cents: 0,
+        guarantee_topup_cents: 0,
+        efficiency_bonus_cents: 0,
+        salary_cents: 0,
+        commission_basis_cents: 0,
+        commission_cents: 0,
+        draw_topup_cents: 0,
+        non_productive_pay_cents: 2475,
+        rest_break_pay_cents: 1275,
+        adjustment_cents: 0,
+        adjustment_hours: 0,
+        adjustment_reason: null,
+        plan_summary: {
+          pay_plan_type: 'FLAT_RATE',
+          hourly_rate_cents: 0,
+          flat_rate_cents: 3800,
+          non_productive_rate_cents: 1650,
+          guarantee_hours_hundredths: 0,
+          guarantee_floor_cents: 0,
+          period_salary_cents: 0,
+          commission_basis: null,
+          commission_rate_bps: 0,
+          period_draw_cents: 0,
+        },
+        job_breakdown: [validJob],
+        payroll_disclaimer: PAYROLL_STATUTORY_DISCLAIMER,
+        payrollDisclaimer: PAYROLL_STATUTORY_DISCLAIMER,
+      });
+      expect(validDetail.gross_pay_cents).toBe(165_250);
+
+      expect(
+        SelfServiceMyStubsResponseSchema.parse({
+          stubs: [validSummary],
+          payroll_disclaimer: PAYROLL_STATUTORY_DISCLAIMER,
+          payrollDisclaimer: PAYROLL_STATUTORY_DISCLAIMER,
+        }).stubs,
+      ).toHaveLength(1);
     });
   });
 });

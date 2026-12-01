@@ -450,4 +450,244 @@ describe('Stage 2A Immutability Triggers, Partial Uniqueness & DB Idempotency', 
       /strictly append-only/,
     );
   });
+
+  it('enforces V1.18 REVOKE DELETE, APPROVED/LOCKED/VOIDED line immutability, locked tech_time_entries triggers, and atomic LOCKED -> VOIDED unlock', async () => {
+    const { shopAId, multiShopOwnerId, techAId, shopARoIds } = pg.seed;
+    const roId = shopARoIds[6]!;
+
+    // 1. Seed a DRAFT payroll period, one line for techAId, and one closed tech_time_entries row inside the window
+    const setup = await withTenantTx(pg.appPool, shopAId, multiShopOwnerId, async (client) => {
+      const periodId = (
+        await client.query<{ id: string }>(
+          `INSERT INTO payroll_periods (
+             shop_id, cadence, period_start, period_end, period_start_at, period_end_at,
+             status, employee_count, total_flagged_hours, total_clocked_minutes, total_gross_cents,
+             payroll_disclaimer, created_by_user_id
+           ) VALUES (
+             $1, 'WEEKLY', '2026-10-05', '2026-10-11', '2026-10-05T07:00:00Z', '2026-10-12T07:00:00Z',
+             'DRAFT', 1, 4.00, 240, 18000, 'CA Labor Code 226.2 summary.', $2
+           ) RETURNING id`,
+          [shopAId, multiShopOwnerId],
+        )
+      ).rows[0]!.id;
+
+      const lineId = (
+        await client.query<{ id: string }>(
+          `INSERT INTO payroll_period_lines (
+             shop_id, payroll_period_id, user_id, status, employee_name, employee_email,
+             role_code, pay_plan_type, flagged_hours, productive_minutes, piece_earnings_cents, gross_pay_cents
+           ) VALUES (
+             $1, $2, $3, 'DRAFT', 'Tech A', 'tech@shopa.local',
+             'TECH', 'FLAT_RATE', 4.00, 240, 18000, 18000
+           ) RETURNING id`,
+          [shopAId, periodId, techAId],
+        )
+      ).rows[0]!.id;
+
+      const timeEntryId = (
+        await client.query<{ id: string }>(
+          `INSERT INTO tech_time_entries (
+             shop_id, tech_user_id, entry_kind, ro_id, started_at, ended_at, clocked_minutes, flagged_hours
+           ) VALUES (
+             $1, $2, 'JOB_WORK', $3, '2026-10-06T16:00:00Z', '2026-10-06T20:00:00Z', 240, 0.00
+           ) RETURNING id`,
+          [shopAId, techAId, roId],
+        )
+      ).rows[0]!.id;
+
+      return { periodId, lineId, timeEntryId };
+    });
+
+    // 2. REVOKE DELETE on payroll_periods and payroll_period_lines blocks DELETE for om_app (42501)
+    for (const [tbl, id] of [
+      ['payroll_periods', setup.periodId],
+      ['payroll_period_lines', setup.lineId],
+    ] as const) {
+      await expect(
+        withTenantTx(pg.appPool, shopAId, multiShopOwnerId, async (client) => {
+          await client.query(`DELETE FROM ${tbl} WHERE id = $1`, [id]);
+        }),
+      ).rejects.toMatchObject({ code: '42501' });
+    }
+
+    // Even adminPool (table owner) cannot DELETE payroll_periods
+    await expect(
+      pg.adminPool.query('DELETE FROM payroll_periods WHERE id = $1', [setup.periodId]),
+    ).rejects.toThrow(/payroll_periods cannot be deleted/);
+
+    // Duplicate non-VOIDED period for same (shop_id, period_start, period_end) fails with 23505
+    await expect(
+      withTenantTx(pg.appPool, shopAId, multiShopOwnerId, async (client) => {
+        await client.query(
+          `INSERT INTO payroll_periods (
+             shop_id, cadence, period_start, period_end, period_start_at, period_end_at,
+             payroll_disclaimer, created_by_user_id
+           ) VALUES (
+             $1, 'WEEKLY', '2026-10-05', '2026-10-11', '2026-10-05T07:00:00Z', '2026-10-12T07:00:00Z',
+             'Duplicate', $2
+           )`,
+          [shopAId, multiShopOwnerId],
+        );
+      }),
+    ).rejects.toMatchObject({ code: '23505' });
+
+    // 3. Approve period & line -> APPROVED line blocks financial/snapshot edits and DELETE (even for table owner)
+    await withTenantTx(pg.appPool, shopAId, multiShopOwnerId, async (client) => {
+      await client.query(
+        `UPDATE payroll_periods SET status = 'APPROVED', approved_by_user_id = $2, approved_at = now() WHERE id = $1`,
+        [setup.periodId, multiShopOwnerId],
+      );
+      await client.query(
+        `UPDATE payroll_period_lines SET status = 'APPROVED' WHERE id = $1`,
+        [setup.lineId],
+      );
+    });
+
+    await expect(
+      withTenantTx(pg.appPool, shopAId, multiShopOwnerId, async (client) => {
+        await client.query(
+          `UPDATE payroll_period_lines SET gross_pay_cents = 99999 WHERE id = $1`,
+          [setup.lineId],
+        );
+      }),
+    ).rejects.toThrow(/Cannot mutate financial or snapshot columns on APPROVED payroll_period_lines/);
+
+    await expect(
+      pg.adminPool.query('DELETE FROM payroll_period_lines WHERE id = $1', [setup.lineId]),
+    ).rejects.toThrow(/Cannot delete APPROVED payroll_period_lines/);
+
+    // 4. Lock period, lock line, and stamp tech_time_entries (is_locked_for_payroll = true)
+    await withTenantTx(pg.appPool, shopAId, multiShopOwnerId, async (client) => {
+      await client.query(
+        `UPDATE payroll_periods SET status = 'LOCKED', locked_by_user_id = $2, locked_at = now() WHERE id = $1`,
+        [setup.periodId, multiShopOwnerId],
+      );
+      await client.query(
+        `UPDATE payroll_period_lines SET status = 'LOCKED' WHERE id = $1`,
+        [setup.lineId],
+      );
+      await client.query(
+        `UPDATE tech_time_entries
+         SET is_locked_for_payroll = true, pay_period_id = $2
+         WHERE id = $1`,
+        [setup.timeEntryId, setup.periodId],
+      );
+    });
+
+    // LOCKED line blocks financial edits, status rollback (LOCKED -> APPROVED), and DELETE
+    await expect(
+      withTenantTx(pg.appPool, shopAId, multiShopOwnerId, async (client) => {
+        await client.query(
+          `UPDATE payroll_period_lines SET adjustment_cents = 500 WHERE id = $1`,
+          [setup.lineId],
+        );
+      }),
+    ).rejects.toThrow(/Cannot mutate LOCKED payroll_period_lines/);
+
+    await expect(
+      withTenantTx(pg.appPool, shopAId, multiShopOwnerId, async (client) => {
+        await client.query(`UPDATE payroll_periods SET status = 'APPROVED' WHERE id = $1`, [
+          setup.periodId,
+        ]);
+      }),
+    ).rejects.toThrow(/Invalid payroll_periods status transition from LOCKED to APPROVED/);
+
+    await expect(
+      pg.adminPool.query('DELETE FROM payroll_period_lines WHERE id = $1', [setup.lineId]),
+    ).rejects.toThrow(/Cannot delete LOCKED payroll_period_lines/);
+
+    // Locked tech_time_entries blocks UPDATE, unlocking without VOIDED parent, and DELETE
+    await expect(
+      withTenantTx(pg.appPool, shopAId, multiShopOwnerId, async (client) => {
+        await client.query(
+          `UPDATE tech_time_entries SET clocked_minutes = 999 WHERE id = $1`,
+          [setup.timeEntryId],
+        );
+      }),
+    ).rejects.toThrow(/Cannot mutate payroll-locked tech_time_entries row/);
+
+    await expect(
+      withTenantTx(pg.appPool, shopAId, multiShopOwnerId, async (client) => {
+        await client.query(
+          `UPDATE tech_time_entries SET is_locked_for_payroll = false, pay_period_id = NULL WHERE id = $1`,
+          [setup.timeEntryId],
+        );
+      }),
+    ).rejects.toThrow(/Cannot mutate payroll-locked tech_time_entries row/);
+
+    await expect(
+      pg.adminPool.query('DELETE FROM tech_time_entries WHERE id = $1', [setup.timeEntryId]),
+    ).rejects.toThrow(/Cannot delete payroll-locked time entry/);
+
+    // Voiding without void_reason is blocked by trigger
+    await expect(
+      withTenantTx(pg.appPool, shopAId, multiShopOwnerId, async (client) => {
+        await client.query(
+          `UPDATE payroll_periods SET status = 'VOIDED', void_reason = '  ' WHERE id = $1`,
+          [setup.periodId],
+        );
+      }),
+    ).rejects.toThrow(/Voiding a payroll_period requires non-empty void_reason/);
+
+    // 5. Atomic LOCKED -> VOIDED unlocks tech_time_entries cleanly within one transaction
+    await withTenantTx(pg.appPool, shopAId, multiShopOwnerId, async (client) => {
+      await client.query(
+        `UPDATE payroll_periods
+         SET status = 'VOIDED', void_reason = 'Correction needed', voided_by_user_id = $2, voided_at = now()
+         WHERE id = $1`,
+        [setup.periodId, multiShopOwnerId],
+      );
+      await client.query(`UPDATE payroll_period_lines SET status = 'VOIDED' WHERE id = $1`, [
+        setup.lineId,
+      ]);
+      await client.query(
+        `UPDATE tech_time_entries
+         SET is_locked_for_payroll = false, pay_period_id = NULL
+         WHERE id = $1 AND pay_period_id = $2 AND is_locked_for_payroll = true`,
+        [setup.timeEntryId, setup.periodId],
+      );
+    });
+
+    // VOIDED period and line are permanently immutable
+    await expect(
+      withTenantTx(pg.appPool, shopAId, multiShopOwnerId, async (client) => {
+        await client.query(
+          `UPDATE payroll_period_lines SET gross_pay_cents = 0 WHERE id = $1`,
+          [setup.lineId],
+        );
+      }),
+    ).rejects.toThrow(/Cannot mutate VOIDED payroll_period_lines/);
+
+    await expect(
+      withTenantTx(pg.appPool, shopAId, multiShopOwnerId, async (client) => {
+        await client.query(`UPDATE payroll_periods SET void_reason = 'Tamper' WHERE id = $1`, [
+          setup.periodId,
+        ]);
+      }),
+    ).rejects.toThrow(/VOIDED payroll_periods are immutable/);
+
+    // Unlocked tech_time_entries row is editable again, and partial unique index permits re-running the same week!
+    await withTenantTx(pg.appPool, shopAId, multiShopOwnerId, async (client) => {
+      const updated = await client.query<{ clocked_minutes: number; is_locked_for_payroll: boolean }>(
+        `UPDATE tech_time_entries
+         SET clocked_minutes = 255
+         WHERE id = $1
+         RETURNING clocked_minutes, is_locked_for_payroll`,
+        [setup.timeEntryId],
+      );
+      expect(updated.rows[0]).toEqual({ clocked_minutes: 255, is_locked_for_payroll: false });
+
+      const replacement = await client.query<{ id: string }>(
+        `INSERT INTO payroll_periods (
+           shop_id, cadence, period_start, period_end, period_start_at, period_end_at,
+           payroll_disclaimer, created_by_user_id
+         ) VALUES (
+           $1, 'WEEKLY', '2026-10-05', '2026-10-11', '2026-10-05T07:00:00Z', '2026-10-12T07:00:00Z',
+           'Re-run after void', $2
+         ) RETURNING id`,
+        [shopAId, multiShopOwnerId],
+      );
+      expect(replacement.rows[0]!.id).not.toBe(setup.periodId);
+    });
+  });
 });

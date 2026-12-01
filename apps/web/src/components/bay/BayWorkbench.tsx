@@ -16,6 +16,7 @@ import {
   ScanBarcode,
   ShieldAlert,
   Tag,
+  Wallet,
   Wrench,
 } from 'lucide-react';
 import type {
@@ -41,6 +42,8 @@ import {
   type TechTimecardResponse,
 } from '@/lib/api-client';
 import { BayOnboardingBanner } from '@/components/bay/BayOnboardingBanner';
+import { BayMyStubsModal } from '@/components/bay/BayMyStubsModal';
+import { formatMinutesAsHoursBigInt } from '@/lib/payroll-format';
 
 function formatElapsed(startedAtIso: string, nowMs: number): string {
   const startMs = Date.parse(startedAtIso);
@@ -53,7 +56,7 @@ function formatElapsed(startedAtIso: string, nowMs: number): string {
 }
 
 function formatMinutesAsHours(minutes: number): string {
-  return (minutes / 60).toFixed(2);
+  return formatMinutesAsHoursBigInt(minutes);
 }
 
 function PartsReadinessPill({
@@ -163,6 +166,7 @@ export function BayWorkbench() {
   const [activeTab, setActiveTab] = useState<'queue' | 'timecard'>('queue');
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [scannerOpen, setScannerOpen] = useState(false);
+  const [myStubsOpen, setMyStubsOpen] = useState(false);
   const [vinFilter, setVinFilter] = useState<string | null>(null);
   const [scannedVehicleLabel, setScannedVehicleLabel] = useState<{
     year?: number | null;
@@ -242,12 +246,22 @@ export function BayWorkbench() {
     }
   }
 
-  async function handlePauseTimer() {
+  async function handlePauseTimer(
+    breakKind?: 'NON_PRODUCTIVE_BREAK' | 'REST_BREAK' | 'MEAL_BREAK',
+  ) {
     if (!timecard?.activeTimer) return;
-    setBusyKey('pause');
+    setBusyKey(breakKind ? `pause:${breakKind}` : 'pause');
     setErrorMsg(null);
     try {
-      await bayApi.pauseTimer({ entry_id: timecard.activeTimer.id });
+      await bayApi.pauseTimer(
+        breakKind
+          ? {
+              entry_id: timecard.activeTimer.id,
+              break_kind: breakKind,
+              start_break: true,
+            }
+          : { entry_id: timecard.activeTimer.id },
+      );
       await loadData();
     } catch (err) {
       setErrorMsg(err instanceof ApiError ? err.message : 'Failed to pause timer');
@@ -439,6 +453,24 @@ export function BayWorkbench() {
             >
               Pause Job
             </Button>
+            <Button
+              variant="secondary"
+              size="touch-lg"
+              loading={busyKey === 'pause:REST_BREAK'}
+              onClick={() => void handlePauseTimer('REST_BREAK')}
+              data-testid="bay-rest-break-btn"
+            >
+              Paid Rest Break
+            </Button>
+            <Button
+              variant="secondary"
+              size="touch-lg"
+              loading={busyKey === 'pause:MEAL_BREAK'}
+              onClick={() => void handlePauseTimer('MEAL_BREAK')}
+              data-testid="bay-meal-break-btn"
+            >
+              Unpaid Meal
+            </Button>
             {activeTimer.job_id && (
               <Button
                 variant="pass"
@@ -502,6 +534,17 @@ export function BayWorkbench() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            variant="secondary"
+            size="touch"
+            className="min-h-[48px]"
+            onClick={() => setMyStubsOpen(true)}
+            leftIcon={<Wallet className="h-4 w-4" aria-hidden="true" />}
+            data-testid="bay-my-stubs-btn"
+          >
+            My Pay Stubs
+          </Button>
           <Link
             href="/bay/onboarding"
             data-testid="bay-onboarding-launcher"
@@ -784,11 +827,18 @@ export function BayWorkbench() {
               </div>
               <div className="rounded-xl border-2 border-[var(--border-strong)] bg-[var(--bg-canvas)] p-3">
                 <div className="text-xs font-semibold text-[var(--text-muted)]">
-                  Non-Productive
+                  Non-Prod / Breaks
                 </div>
                 <div className="text-xl font-bold text-[var(--text-primary)] mt-1">
                   {summary.non_productive_minutes}m
                 </div>
+                {(typeof summary.rest_break_minutes === 'number' ||
+                  typeof summary.unpaid_meal_minutes === 'number') && (
+                  <div className="text-[11px] text-[var(--text-secondary)] mt-0.5">
+                    Rest {summary.rest_break_minutes ?? 0}m · Meal{' '}
+                    {summary.unpaid_meal_minutes ?? 0}m
+                  </div>
+                )}
               </div>
               <div className="rounded-xl border-2 border-[var(--border-strong)] bg-[var(--bg-canvas)] p-3">
                 <div className="text-xs font-semibold text-[var(--text-muted)]">
@@ -973,6 +1023,11 @@ export function BayWorkbench() {
         onClose={() => setScannerOpen(false)}
         onVinDetected={(vin) => void handleBayVinDetected(vin)}
         initialVin={vinFilter ?? ''}
+      />
+
+      <BayMyStubsModal
+        open={myStubsOpen}
+        onClose={() => setMyStubsOpen(false)}
       />
     </div>
   );

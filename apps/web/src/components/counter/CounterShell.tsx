@@ -11,6 +11,7 @@ import React, {
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import {
+  Banknote,
   BarChart3,
   BellRing,
   BookOpenCheck,
@@ -390,7 +391,9 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
               ? 'Inventory & Tires'
               : pathname.startsWith('/counter/parts')
               ? 'Parts & Orders'
-              : pathname.startsWith('/counter/reports')
+              : pathname.startsWith('/counter/payroll')
+                ? 'Weekly Payroll & Pay Plans'
+                : pathname.startsWith('/counter/reports')
                 ? 'Money & Reports'
                 : pathname.startsWith('/counter/import')
                   ? 'Import Old Data'
@@ -502,6 +505,14 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
       active: pathname.startsWith('/counter/campaigns'),
       Icon: Megaphone,
       testId: 'nav-campaigns',
+    },
+    {
+      href: '/counter/payroll',
+      label: 'Payroll',
+      shortcut: null,
+      active: pathname.startsWith('/counter/payroll'),
+      Icon: Banknote,
+      testId: 'nav-payroll',
     },
     {
       href: '/counter/reports',

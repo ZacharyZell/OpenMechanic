@@ -2,7 +2,7 @@
 
 An all-in-one, self-hostable and cloud-ready open-source **Shop Management System (SMS)**, **Bay Digital Vehicle Inspection (DVI) PWA**, **Customer Approval & Payment Portal**, and **Parts Procurement & Core-Return Ledger** for independent automotive repair shops.
 
-> **Release V1.17 (`v0.17.0`) — Universal Role-Based & Device Onboarding System (`Z62`)** — Tailors first-run quick-start checklists to every user role and device: **Role-Aware Counter Wizards** (`SERVICE_ADVISOR`, `PARTS_MANAGER`, `BOOKKEEPER` on `/counter/onboarding` backed by PG17 `0017_user_role_onboarding.sql`), **Glove-Friendly Bay Technician Quick-Start** (`/bay/onboarding` with zero wholesale cost, GP%, or secret leakage), **Zero-Login Driver Companion Quick-Start** (`/drivers/onboarding` persisted locally via `om.driver.onboarding.v1`), and **Native Android 3-Step First-Launch Device Setup Wizard** (`v1.17.0` / `versionCode 11700`, `DeviceSetupState.kt` for Server URL, Camera/Media, and Shop Staff vs. Driver mode) — building on V1.16 7-Step Shop Onboarding, V1.15 1-Click QBO OAuth, V1.14 ALLDATA Repair Info Engine, V1.13 R.O. Writer Parity, and V1.12 Automotive Data Hub.
+> **Release V1.18 (`v0.18.0`) — Weekly-First Technician Payroll, Pay Plans, Flat-Rate Commissions & CA Labor Code § 226.2 Engine (`Z63`)** — Adds **Weekly-First Technician Payroll & Commissions** (`/counter/payroll` backed by PG17 `0018_payroll_engine.sql` with `Run This Week` Mon–Sun default alongside `Biweekly`, `Semi-Monthly`, and `Monthly` cadences), **6 Configurable Employee Pay Plans** (`HOURLY`, `FLAT_RATE`, `FLAT_WITH_GUARANTEE`, `TIERED_FLAT_RATE`, `SALARY`, `SALARY_PLUS_COMMISSION` in exact `BigInt` cents), **CA Labor Code § 226.2 Non-Productive & Paid Rest-Break Separation** (with open-timer period lock guard & immutable `LOCKED` snapshots), **Gusto / ADP RUN / QuickBooks Payroll / Canonical CSV Exports** (RFC-4180 formula-injection safe), and **Bay Self-Service `My Pay Stubs` Modal** (`/bay` returning strictly the authenticated technician's own approved/locked pay stubs) — building on V1.17 Universal Role-Based Onboarding, V1.16 7-Step Shop Onboarding, V1.15 1-Click QBO OAuth, V1.14 ALLDATA Repair Info Engine, and V1.13 R.O. Writer Parity.
 
 ---
 
@@ -148,6 +148,24 @@ An all-in-one, self-hostable and cloud-ready open-source **Shop Management Syste
 | --- |
 | ![Driver Onboarding Daylight](docs/screenshots/full-driver-onboarding-daylight.png) |
 
+### Weekly-First Technician Payroll, Pay Plans & CA § 226.2 Engine (`Z63`)
+
+| Counter Weekly Payroll & Commissions (`/counter/payroll`) | Weekly-First Quick-Run Header (`Mon–Sun + CA § 226.2`) |
+| --- | --- |
+| ![Counter Weekly Payroll](docs/screenshots/Z63-COUNTER-PAYROLL.png) | ![Weekly-First Quick-Run Bar](docs/screenshots/Z63-PAYROLL-WEEKLY-BAR.png) |
+
+| Employee Pay Plans (`Flat + Guarantee`, `Salary + Comm`) | Printable CA § 226.2 Pay Stub Modal |
+| --- | --- |
+| ![Employee Pay Plans](docs/screenshots/Z63-PAYROLL-PAY-PLANS.png) | ![Printable Pay Stub](docs/screenshots/Z63-PAY-STUB-PRINT.png) |
+
+| Bay Self-Service My Pay Stubs Modal (`/bay`) | Bay Workbench with My Pay Stubs (`Daylight`) |
+| --- | --- |
+| ![Bay My Pay Stubs](docs/screenshots/Z63-BAY-MY-STUBS.png) | ![Full Bay My Stubs](docs/screenshots/full-bay-stubs-daylight.png) |
+
+| Counter Payroll Full View (`Daylight 1440px`) | Counter Payroll Full View (`Under-Lift Dark 1440px`) |
+| --- | --- |
+| ![Full Payroll Daylight](docs/screenshots/full-payroll-daylight.png) | ![Full Payroll Underlift](docs/screenshots/full-payroll-underlift.png) |
+
 ---
 
 ## Quick Start
@@ -162,7 +180,7 @@ Prerequisites for native builds: **Node.js >= 22**, **pnpm >= 10** (`pnpm@12.23.
 | **Windows 10/11 (Local)** | `powershell -ExecutionPolicy Bypass -File scripts\install-windows-app.ps1` (add `-CleanInstall` to skip demo seed for `/setup`) | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#2-windows-1011-native-app--scheduled-task) · [`package-windows-bundle.sh`](scripts/package-windows-bundle.sh) · [`uninstall-windows-app.ps1`](scripts/uninstall-windows-app.ps1) |
 | **macOS (Local)** | `pnpm install:mac-app` after `pnpm setup:mac` (or `bash scripts/setup-mac.sh --clean` for `/setup`) | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#3-macos-native-app--launchagent) · [`build-mac-dmg.sh`](scripts/build-mac-dmg.sh) · [`uninstall-mac-app.sh`](scripts/uninstall-mac-app.sh) |
 | **iOS / Android + Mobile Bay QR** | Scan offline Bay / Booking QR in **Settings -> Mobile & Bay QR** over LAN Caddy HTTPS or `tailscale serve` | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#4-ios-ipados-android-pwa-mobile-bay-qr-public-booking--tailscale-setup) |
-| **Native Android APK (`API 35`)** | `bash scripts/build-android-apk.sh --out-dir /tmp/openmechanic-v0.17.0 --apk-name OpenMechanic-android.apk` | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#17-universal-role-based--device-onboarding-system-v0170) · [`build-android-apk.sh`](scripts/build-android-apk.sh) |
+| **Native Android APK (`API 35`)** | `bash scripts/build-android-apk.sh --out-dir /tmp/openmechanic-v0.18.0 --apk-name OpenMechanic-android.apk` | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#18-weekly-first-payroll-pay-plans--ca-2262-engine-v0180) · [`build-android-apk.sh`](scripts/build-android-apk.sh) |
 
 ### Manual Local Development
 

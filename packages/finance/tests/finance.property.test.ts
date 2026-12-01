@@ -31,6 +31,11 @@ import {
   expandCoreUnitsForLine,
   mulDivHalfUp,
   validateBarCeilingOverrun,
+  assertPayrollLineInvariants,
+  calculateCa2262BreakPay,
+  calculateCommissionMetrics,
+  calculateEfficiencyBps,
+  calculateEmployeePayrollLine,
 } from '../src/index.js';
 
 describe('@openmechanic/finance property-based invariants (10,000+ cases)', () => {
@@ -685,6 +690,192 @@ describe('@openmechanic/finance property-based invariants (10,000+ cases)', () =
           });
           expect(consumed.nextOnHandMicro).toBe(0n);
           expect(consumed.nextReservedMicro).toBe(0n);
+        },
+      ),
+      { numRuns: 10000 },
+    );
+  }, 25_000);
+
+  it('Property 11: BigInt Payroll Plans, CA § 226.2, Efficiency & Commission Invariants hold across 10,000 runs', () => {
+    const payPlanArb = fc.constantFrom(
+      'FLAT_RATE' as const,
+      'HOURLY' as const,
+      'FLAT_RATE_WITH_GUARANTEE' as const,
+      'HOURLY_PLUS_EFFICIENCY_BONUS' as const,
+      'SALARY_PLUS_COMMISSION' as const,
+      'COMMISSION_ONLY' as const,
+    );
+    const basisArb = fc.constantFrom(
+      'LABOR_REVENUE' as const,
+      'PARTS_REVENUE' as const,
+      'TOTAL_REVENUE' as const,
+      'PARTS_GROSS_PROFIT' as const,
+      'TOTAL_GROSS_PROFIT' as const,
+    );
+    const scopeArb = fc.constantFrom(
+      'ADVISOR_OWN_ROS' as const,
+      'SHOP_WIDE' as const,
+      'TECH_ASSIGNED_LINES' as const,
+    );
+
+    fc.assert(
+      fc.property(
+        payPlanArb,
+        basisArb,
+        scopeArb,
+        fc.bigInt({ min: 0n, max: 12_000n }), // rawFlaggedHoursHundredths (0..120h)
+        fc.bigInt({ min: 0n, max: 5_000n }), // productiveMinutes
+        fc.bigInt({ min: 0n, max: 600n }), // nonProductiveMinutes
+        fc.bigInt({ min: 0n, max: 300n }), // restBreakMinutes
+        fc.bigInt({ min: 0n, max: 600n }), // unpaidMealMinutes
+        fc.bigInt({ min: 0n, max: 15_000n }), // hourlyRateCents
+        fc.bigInt({ min: 0n, max: 15_000n }), // flatRateCents
+        fc.bigInt({ min: 0n, max: 600_000n }), // guaranteeFloorCents
+        fc.bigInt({ min: 0n, max: 600_000n }), // periodSalaryCents
+        fc.bigInt({ min: 0n, max: 400_000n }), // periodDrawCents
+        fc.bigInt({ min: 1500n, max: 2500n }), // minimumWageCents
+        fc.bigInt({ min: 0n, max: 1_000_000n }), // laborRevCents
+        fc.bigInt({ min: 0n, max: 1_000_000n }), // partsRevCents
+        fc.bigInt({ min: 0n, max: 500_000n }), // partsCostCents
+        fc.bigInt({ min: 0n, max: 50_000n }), // discountCents
+        fc.bigInt({ min: -50_000n, max: 50_000n }), // adjustmentCents
+        fc.bigInt({ min: -2_000n, max: 2_000n }), // adjustmentHoursHundredths
+        (
+          payPlanType,
+          basis,
+          scope,
+          rawFlaggedHoursHundredths,
+          productiveMinutes,
+          nonProductiveMinutes,
+          restBreakMinutes,
+          unpaidMealMinutes,
+          hourlyRateCents,
+          flatRateCents,
+          guaranteeFloorCents,
+          periodSalaryCents,
+          periodDrawCents,
+          minimumWageCents,
+          laborRevCents,
+          partsRevCents,
+          partsCostCents,
+          discountCents,
+          adjustmentCents,
+          adjustmentHoursHundredths,
+        ) => {
+          const commissionMetrics = calculateCommissionMetrics({
+            basis,
+            scope,
+            baseRateBps: 500n,
+            tiers: [{ minGpBps: 4500n, rateBps: 750n }],
+            minGpGateBps: 2000n,
+            lines: [
+              { lineType: 'LABOR', extendedPriceCents: laborRevCents, costCents: 0n },
+              {
+                lineType: 'PART',
+                extendedPriceCents: partsRevCents,
+                costCents: partsCostCents <= partsRevCents ? partsCostCents : partsRevCents,
+              },
+              { lineType: 'CORE_DEPOSIT', extendedPriceCents: 10_000n, costCents: 10_000n },
+              {
+                lineType: 'DISCOUNT',
+                extendedPriceCents: -discountCents,
+                discountTaxScope: 'PRO_RATA_BY_SUBTOTAL',
+              },
+            ],
+          });
+
+          const commonInput = {
+            payPlanType,
+            rawFlaggedHoursHundredths,
+            productiveMinutes,
+            nonProductiveMinutes,
+            restBreakMinutes,
+            unpaidMealMinutes,
+            hourlyRateCents,
+            flatRateCents,
+            nonProductiveRateCents: minimumWageCents,
+            guaranteeFloorCents,
+            periodSalaryCents,
+            periodDrawCents,
+            overtimeThresholdMinutes: 2400n,
+            overtimeMultiplierBps: 15_000n,
+            ca2262Enabled: true,
+            minimumWageCents,
+            efficiencyTiers: [
+              {
+                minEfficiencyBps: 10_000n,
+                bonusMode: 'PER_FLAGGED_HOUR_EXCESS' as const,
+                bonusPerFlaggedHourCents: 300n,
+                flatBonusCents: 0n,
+                minClockedMinutes: 600n,
+              },
+            ],
+            commissionMetrics,
+            adjustmentCents,
+            adjustmentHoursHundredths,
+            adjustmentReason:
+              adjustmentCents !== 0n || adjustmentHoursHundredths !== 0n
+                ? 'Property test adjustment'
+                : null,
+          };
+
+          const line = calculateEmployeePayrollLine(commonInput);
+
+          // 1. Structural & non-negativity invariants
+          assertPayrollLineInvariants(line);
+
+          // 2. Guarantee floor respected
+          if (payPlanType === 'FLAT_RATE_WITH_GUARANTEE' && guaranteeFloorCents > 0n) {
+            expect(line.pieceEarningsCents + line.guaranteeTopupCents >= guaranteeFloorCents).toBe(
+              true,
+            );
+          }
+
+          // 3. Commission draw floor respected
+          if (payPlanType === 'COMMISSION_ONLY') {
+            expect(line.commissionCents + line.drawTopupCents >= periodDrawCents).toBe(true);
+          }
+
+          // 4. Hourly overtime split & unpaid meal break isolation
+          if (payPlanType === 'HOURLY') {
+            expect(line.regularMinutes + line.overtimeMinutes).toBe(line.paidClockedMinutes);
+          }
+          const withoutMeal = calculateEmployeePayrollLine({
+            ...commonInput,
+            unpaidMealMinutes: 0n,
+          });
+          expect(line.paidClockedMinutes).toBe(withoutMeal.paidClockedMinutes);
+          expect(line.grossPayCents).toBe(withoutMeal.grossPayCents);
+
+          // 5. Canonical efficiency scaling
+          expect(calculateEfficiencyBps(100n, 60n)).toBe(10_000n);
+          if (productiveMinutes > 0n) {
+            expect(
+              calculateEfficiencyBps(rawFlaggedHoursHundredths + 100n, productiveMinutes) >=
+                calculateEfficiencyBps(rawFlaggedHoursHundredths, productiveMinutes),
+            ).toBe(true);
+          }
+
+          // 6. CA § 226.2 rest break floor
+          if (
+            payPlanType === 'FLAT_RATE' ||
+            payPlanType === 'FLAT_RATE_WITH_GUARANTEE'
+          ) {
+            const ca = calculateCa2262BreakPay({
+              ca2262Enabled: true,
+              payPlanType,
+              pieceEarningsCents: line.pieceEarningsCents,
+              productiveMinutes,
+              nonProductiveMinutes,
+              restBreakMinutes,
+              unpaidMealMinutes,
+              planNonProductiveRateCents: minimumWageCents,
+              minimumWageCents,
+            });
+            expect(ca.restBreakPayCents >= mulDivHalfUp(restBreakMinutes, minimumWageCents, 60n)).toBe(
+              true,
+            );
+          }
         },
       ),
       { numRuns: 10000 },

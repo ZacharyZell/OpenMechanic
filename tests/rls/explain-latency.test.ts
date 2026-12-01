@@ -589,4 +589,208 @@ describe('Stage 2A EXPLAIN ANALYZE Composite Index & Latency Proofs (< 15 ms)', 
     }
     expect(failures).toEqual([]);
   });
+
+  it('executes V1.18 payroll_periods, payroll_period_lines, employee_pay_plans, and idx_tech_time_entries_shop_pay_period queries in < 15 ms with 0 Seq Scan', async () => {
+    const { shopAId, multiShopOwnerId, techAId, shopARoIds } = pg.seed;
+    const roId = shopARoIds[7]!;
+
+    const seeded = await withTenantTx(pg.appPool, shopAId, multiShopOwnerId, async (client) => {
+      await client.query(
+        `INSERT INTO employee_pay_plans (shop_id, user_id, pay_plan_type, flat_rate_cents)
+         VALUES ($1, $2, 'FLAT_RATE', 4500)`,
+        [shopAId, techAId],
+      );
+
+      let targetPeriodId = '';
+      for (let i = 0; i < 15; i += 1) {
+        const startDay = `2026-${String(Math.floor(i / 4) + 1).padStart(2, '0')}-${String((i % 4) * 7 + 1).padStart(2, '0')}`;
+        const endDay = `2026-${String(Math.floor(i / 4) + 1).padStart(2, '0')}-${String((i % 4) * 7 + 7).padStart(2, '0')}`;
+        const pid = (
+          await client.query<{ id: string }>(
+            `INSERT INTO payroll_periods (
+               shop_id, cadence, period_start, period_end, period_start_at, period_end_at,
+               status, employee_count, total_flagged_hours, total_clocked_minutes, total_gross_cents,
+               payroll_disclaimer, created_by_user_id
+             ) VALUES (
+               $1, 'WEEKLY', $2::date, $3::date, ($2::date)::timestamptz, (($3::date + 1))::timestamptz,
+               'LOCKED', 1, 8.00, 480, 36000, 'CA Labor Code 226.2 summary.', $4
+             ) RETURNING id`,
+            [shopAId, startDay, endDay, multiShopOwnerId],
+          )
+        ).rows[0]!.id;
+        if (i === 0) targetPeriodId = pid;
+
+        await client.query(
+          `INSERT INTO payroll_period_lines (
+             shop_id, payroll_period_id, user_id, status, employee_name, employee_email,
+             role_code, pay_plan_type, flagged_hours, productive_minutes, piece_earnings_cents, gross_pay_cents
+           ) VALUES (
+             $1, $2, $3, 'LOCKED', 'Tech A', 'tech@shopa.local',
+             'TECH', 'FLAT_RATE', 8.00, 480, 36000, 36000
+           )`,
+          [shopAId, pid, techAId],
+        );
+      }
+
+      const periodId = targetPeriodId;
+
+      await client.query(
+        `INSERT INTO tech_time_entries (
+           shop_id, tech_user_id, entry_kind, ro_id, started_at, ended_at,
+           clocked_minutes, flagged_hours, is_locked_for_payroll, pay_period_id
+         )
+         SELECT
+           $1, $2, 'JOB_WORK', $3,
+           '2026-11-24T16:00:00Z'::timestamptz + (g * interval '5 minutes'),
+           '2026-11-24T16:04:00Z'::timestamptz + (g * interval '5 minutes'),
+           4, 0.00, (g = 0), CASE WHEN g = 0 THEN $4::uuid ELSE NULL::uuid END
+         FROM generate_series(0, 29) AS g`,
+        [shopAId, techAId, roId, periodId],
+      );
+
+      return { periodId };
+    });
+
+    await pg.adminPool.query(
+      'ANALYZE employee_pay_plans, payroll_periods, payroll_period_lines, tech_time_entries',
+    );
+
+    const plans = await withTenantTx(pg.appPool, shopAId, multiShopOwnerId, async (client) => {
+      await client.query('SET LOCAL enable_seqscan = off');
+
+      const periodsByShopStatus = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, period_start, period_end, status, total_gross_cents
+           FROM payroll_periods
+           WHERE shop_id = $1 AND status = 'LOCKED'
+           ORDER BY period_start DESC
+           LIMIT 25`,
+          [shopAId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      const linesByPeriodUser = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, user_id, gross_pay_cents
+           FROM payroll_period_lines
+           WHERE shop_id = $1 AND payroll_period_id = $2`,
+          [shopAId, seeded.periodId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      const linesSelfService = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, payroll_period_id, status, gross_pay_cents, created_at
+           FROM payroll_period_lines
+           WHERE shop_id = $1 AND user_id = $2 AND status IN ('APPROVED', 'LOCKED')
+           ORDER BY created_at DESC
+           LIMIT 25`,
+          [shopAId, techAId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      const activePayPlans = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, user_id, pay_plan_type
+           FROM employee_pay_plans
+           WHERE shop_id = $1 AND is_active = true AND user_id = $2`,
+          [shopAId, techAId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      const entriesByPayPeriod = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, tech_user_id, clocked_minutes, started_at
+           FROM tech_time_entries
+           WHERE shop_id = $1 AND pay_period_id = $2`,
+          [shopAId, seeded.periodId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      const entriesByStarted = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, tech_user_id, entry_kind, clocked_minutes
+           FROM tech_time_entries
+           WHERE shop_id = $1
+             AND started_at >= '2026-11-23T08:00:00Z'::timestamptz
+             AND started_at < '2026-11-30T08:00:00Z'::timestamptz`,
+          [shopAId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      return {
+        periodsByShopStatus,
+        linesByPeriodUser,
+        linesSelfService,
+        activePayPlans,
+        entriesByPayPeriod,
+        entriesByStarted,
+      };
+    });
+
+    const failures: string[] = [];
+    for (const [label, qPlan, expectedIdxs, rel] of [
+      [
+        'payroll_periods shop+status+start',
+        plans.periodsByShopStatus,
+        ['idx_payroll_periods_shop_status_start'],
+        'payroll_periods',
+      ],
+      [
+        'payroll_period_lines period+user',
+        plans.linesByPeriodUser,
+        ['idx_payroll_period_lines_period_user', 'payroll_period_lines_shop_id_payroll_period_id_user_id_key'],
+        'payroll_period_lines',
+      ],
+      [
+        'payroll_period_lines self-service user+status',
+        plans.linesSelfService,
+        ['idx_payroll_period_lines_user_status'],
+        'payroll_period_lines',
+      ],
+      [
+        'employee_pay_plans shop+active+user',
+        plans.activePayPlans,
+        ['idx_employee_pay_plans_shop_active', 'uq_employee_pay_plans_shop_user_active'],
+        'employee_pay_plans',
+      ],
+      [
+        'tech_time_entries shop+pay_period',
+        plans.entriesByPayPeriod,
+        ['idx_tech_time_entries_shop_pay_period'],
+        'tech_time_entries',
+      ],
+      [
+        'tech_time_entries shop+started window',
+        plans.entriesByStarted,
+        ['idx_tech_time_entries_shop_started'],
+        'tech_time_entries',
+      ],
+    ] as const) {
+      const nodes = collectPlanNodes(qPlan.Plan);
+      const seqScans = nodes.filter((n) => n['Node Type'] === 'Seq Scan' && n['Relation Name'] === rel);
+      const idxScans = nodes.filter(
+        (n) =>
+          (n['Node Type'] === 'Index Scan' ||
+            n['Node Type'] === 'Index Only Scan' ||
+            n['Node Type'] === 'Bitmap Index Scan') &&
+          typeof n['Index Name'] === 'string' &&
+          (expectedIdxs as readonly string[]).includes(n['Index Name']),
+      );
+      if (seqScans.length > 0 || idxScans.length === 0) {
+        failures.push(`${label} (expected ${expectedIdxs.join(' or ')}): ${JSON.stringify(qPlan.Plan)}`);
+      }
+      expect(qPlan['Execution Time']).toBeLessThan(15);
+      console.info(
+        `[EXPLAIN ANALYZE] ${label}: ${qPlan['Execution Time'].toFixed(3)} ms via ${idxScans[0]?.['Index Name'] ?? seqScans[0]?.['Node Type']}`,
+      );
+    }
+    expect(failures).toEqual([]);
+  });
 });

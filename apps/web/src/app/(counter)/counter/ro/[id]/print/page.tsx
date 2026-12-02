@@ -6,6 +6,13 @@ import { useParams } from 'next/navigation';
 import { ArrowLeft, Printer } from 'lucide-react';
 import { Button, Card } from '@/components/ui';
 import { ApiError, apiFetch, formatCents, resolveApiAssetUrl } from '@/lib/api-client';
+import {
+  APPROVAL_STATUS_LABELS,
+  JOB_TIER_LABELS,
+  LINE_TYPE_LABELS,
+  OLD_PARTS_PREF_LABELS,
+  formatEnumDisplayLabel,
+} from '@/lib/display-labels';
 
 interface NormalizedPrintDoc {
   documentType: 'ESTIMATE' | 'FINAL_INVOICE';
@@ -322,7 +329,12 @@ export default function RoPrintPage() {
             {doc.customer.email && <div>{doc.customer.email}</div>}
             <div className="mt-1">
               <span className="font-semibold">Replaced Parts Return: </span>
-              <span className="mono-code">{doc.ro.old_parts_return_pref}</span>
+              <span>
+                {formatEnumDisplayLabel(
+                  OLD_PARTS_PREF_LABELS,
+                  doc.ro.old_parts_return_pref,
+                )}
+              </span>
             </div>
           </div>
 
@@ -391,13 +403,17 @@ export default function RoPrintPage() {
               <div className="bg-slate-100 px-3 py-2 border-b border-slate-300 flex items-center justify-between text-xs font-bold">
                 <span>
                   {job.title}
-                  {job.option_tier !== 'SINGLE' ? ` (${job.option_tier})` : ''}
+                  {job.option_tier !== 'SINGLE'
+                    ? ` (${formatEnumDisplayLabel(JOB_TIER_LABELS, job.option_tier)})`
+                    : ''}
                 </span>
-                <span className="uppercase text-[11px]">{job.approval_status}</span>
+                <span className="uppercase text-xs">
+                  {formatEnumDisplayLabel(APPROVAL_STATUS_LABELS, job.approval_status)}
+                </span>
               </div>
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
-                  <tr className="border-b border-slate-200 text-[11px] uppercase text-slate-600">
+                  <tr className="border-b border-slate-200 text-xs uppercase text-slate-600">
                     <th className="py-1.5 px-3">Type</th>
                     <th className="py-1.5 px-3">Description</th>
                     <th className="py-1.5 px-3 text-right">Qty / Hrs</th>
@@ -413,8 +429,8 @@ export default function RoPrintPage() {
                       li.line_type === 'DIAGNOSTIC_LABOR';
                     return (
                       <tr key={li.id} className="border-b border-slate-200">
-                        <td className="py-1.5 px-3 font-semibold text-[11px]">
-                          {li.line_type}
+                        <td className="py-1.5 px-3 font-semibold text-xs">
+                          {formatEnumDisplayLabel(LINE_TYPE_LABELS, li.line_type)}
                         </td>
                         <td className="py-1.5 px-3">
                           <div className="font-medium">{li.description}</div>

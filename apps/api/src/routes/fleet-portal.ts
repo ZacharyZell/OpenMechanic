@@ -8,7 +8,9 @@ import {
   FleetDotComplianceSummaryDtoSchema,
   FleetPolicyUpsertBodySchema,
   FleetPortalApprovalBodySchema,
+  FleetPortalInvoiceDetailDtoSchema,
   FleetPortalSnapshotDTOSchema,
+  formatPoPatternExample,
   MarkFleetPmServicedBodySchema,
   toFleetPortalSnapshotDTO,
   UpdateFleetPmRuleBodySchema,
@@ -808,7 +810,14 @@ async function loadFleetVehiclesWithPm(
   let dotExpiringCount = 0;
 
   const staffVehicles: Array<FleetPortalVehicleDTO & {
-    active_ro: { id: string; ro_number: number; status: string; lane: string } | null;
+    active_ro: {
+      id: string;
+      ro_number: number;
+      status: string;
+      lane: string;
+      lane_status: string;
+      status_label: string;
+    } | null;
   }> = [];
 
   for (const v of vehRes.rows) {
@@ -848,10 +857,27 @@ async function loadFleetVehiclesWithPm(
             ro_number: Number(roRow['ro_number']),
             status: String(roRow['lane_status']),
             lane: String(roRow['lane_status']),
+            lane_status: String(roRow['lane_status']),
+            status_label: 'In Shop',
           }
         : null,
     });
   }
+
+  const pmUrgencyRank = (s: FleetPmStatus): number =>
+    s === 'OVERDUE' ? 0 : s === 'DUE_SOON' ? 1 : 2;
+  const dotUrgencyRank = (s: FleetDotStatus): number =>
+    s === 'EXPIRED' ? 0 : s === 'EXPIRING_30D' ? 1 : s === 'COMPLIANT' ? 2 : 3;
+
+  staffVehicles.sort((a, b) => {
+    const pmDiff = pmUrgencyRank(a.worst_pm_status) - pmUrgencyRank(b.worst_pm_status);
+    if (pmDiff !== 0) return pmDiff;
+    const dotDiff = dotUrgencyRank(a.dot_status) - dotUrgencyRank(b.dot_status);
+    if (dotDiff !== 0) return dotDiff;
+    if (a.active_ro && !b.active_ro) return -1;
+    if (!a.active_ro && b.active_ro) return 1;
+    return (a.make ?? '').localeCompare(b.make ?? '');
+  });
 
   return {
     vehicles: staffVehicles,
@@ -2120,7 +2146,7 @@ export function registerFleetPortalRoutes(app: FastifyInstance, ctx: AppContext)
         [resolved.shop_id, resolved.customer_id],
       );
 
-      return toFleetPortalSnapshotDTO({
+      const baseSnapshot = toFleetPortalSnapshotDTO({
         shop: {
           name: String(shop['name']),
           phone: shop['phone'] ? String(shop['phone']) : null,
@@ -2175,6 +2201,28 @@ export function registerFleetPortalRoutes(app: FastifyInstance, ctx: AppContext)
           authorized_at: toIsoTimestamp(a['authorized_at']),
         })),
       });
+
+      const activeRoMap = new Map(
+        vehOut.vehicles.map((v) => [
+          v.id,
+          v.active_ro
+            ? {
+                id: v.active_ro.id,
+                ro_number: v.active_ro.ro_number,
+                lane_status: v.active_ro.lane,
+                status_label: 'In Shop',
+              }
+            : null,
+        ]),
+      );
+
+      return {
+        ...baseSnapshot,
+        vehicles: baseSnapshot.vehicles.map((v) => ({
+          ...v,
+          active_ro: activeRoMap.get(v.id) ?? null,
+        })),
+      };
     });
 
     return reply.send(FleetPortalSnapshotDTOSchema.parse(snapshot));
@@ -2446,10 +2494,14 @@ export function registerFleetPortalRoutes(app: FastifyInstance, ctx: AppContext)
         );
       }
       if (capCheck.poPresent && !capCheck.poPatternValid) {
+        const example = formatPoPatternExample(effPolicy.po_regex_pattern, 'PO-2026-01').replace(
+          /^e\.g\.,\s*/i,
+          '',
+        );
         throw new ApiError(
           422,
           'INVALID_FLEET_PO_FORMAT',
-          `PO number "${capCheck.trimmedPoNumber}" does not match required pattern ${effPolicy.po_regex_pattern}`,
+          `PO # "${capCheck.trimmedPoNumber}" does not match the required format (must look like ${example})`,
         );
       }
       if (capCheck.exceedsSpendingCap && !body.confirm_over_cap) {
@@ -2822,5 +2874,167 @@ export function registerFleetPortalRoutes(app: FastifyInstance, ctx: AppContext)
     });
 
     return reply.send(summary);
+  });
+
+  app.get('/v1/public/fleet/:token/invoices/:invoiceId', async (request, reply) => {
+    const { token, invoiceId: rawInvoiceId } = request.params as {
+      token: string;
+      invoiceId: string;
+    };
+    const invoiceId = UuidSchema.parse(rawInvoiceId);
+    const resolved = await resolveFleetPortalToken(ctx, token);
+    if (!resolved.can_view_statements) {
+      throw new ApiError(
+        403,
+        'PORTAL_PERMISSION_DENIED',
+        'This fleet portal link does not permit viewing itemized invoices',
+      );
+    }
+
+    const detail = await runTenantTx(ctx, resolved.shop_id, 'fleet_portal_guest', async (client) => {
+      const invRes = await client.query<Record<string, unknown>>(
+        `SELECT i.id AS invoice_id, i.invoice_number, i.ro_id, i.finalized_at, i.ar_due_date,
+                i.status, i.parts_subtotal_cents, i.labor_subtotal_cents,
+                i.sublet_subtotal_cents, i.fees_subtotal_cents, i.cores_subtotal_cents,
+                i.discount_cents, i.tax_cents, i.grand_total_cents,
+                i.amount_paid_cents, i.balance_due_cents,
+                ro.ro_number, ro.fleet_po_number, ro.customer_concern,
+                ro.odometer_in, ro.odometer_out,
+                v.id AS vehicle_id, v.year, v.make, v.model, v.vin, v.license_plate
+         FROM invoices i
+         JOIN repair_orders ro ON ro.id = i.ro_id AND ro.shop_id = i.shop_id
+         LEFT JOIN vehicles v ON v.id = ro.vehicle_id
+         WHERE i.id = $1
+           AND i.shop_id = $2
+           AND ro.customer_id = $3
+           AND i.status <> 'VOIDED'
+         LIMIT 1`,
+        [invoiceId, resolved.shop_id, resolved.customer_id],
+      );
+      const row = invRes.rows[0];
+      if (!row) {
+        throw new ApiError(404, 'INVOICE_NOT_FOUND', 'Fleet invoice not found');
+      }
+
+      const linesRes = await client.query<Record<string, unknown>>(
+        `SELECT li.id, li.line_type, li.part_condition, li.description, li.sku, li.brand,
+                li.qty, li.billed_hours, li.unit_price_cents, li.core_price_cents,
+                li.discount_cents, li.line_subtotal_cents, li.is_taxable, li.sort_order
+         FROM line_items li
+         JOIN jobs j ON j.id = li.job_id AND j.shop_id = li.shop_id
+         WHERE li.ro_id = $1
+           AND li.shop_id = $2
+           AND j.approval_status <> 'DECLINED'
+         ORDER BY li.sort_order ASC, li.created_at ASC`,
+        [row['ro_id'], resolved.shop_id],
+      );
+
+      const paymentsRes = await client.query<Record<string, unknown>>(
+        `SELECT id AS payment_id, invoice_id, amount_cents, tender_type,
+                auth_code, provider_payment_id, settled_at, created_at
+         FROM payments
+         WHERE invoice_id = $1 AND shop_id = $2 AND status = 'SETTLED'
+         ORDER BY COALESCE(settled_at, created_at) DESC`,
+        [invoiceId, resolved.shop_id],
+      );
+
+      const dueAnchorMs = row['ar_due_date']
+        ? Date.parse(String(row['ar_due_date']))
+        : row['finalized_at']
+          ? Date.parse(String(row['finalized_at']))
+          : Date.now();
+      const daysPastDue = Math.max(0, Math.floor((Date.now() - dueAnchorMs) / 86_400_000));
+      const vehicleLabel =
+        [row['year'], row['make'], row['model']].filter(Boolean).join(' ').trim() || null;
+
+      return FleetPortalInvoiceDetailDtoSchema.parse({
+        invoice: {
+          invoice_id: String(row['invoice_id']),
+          invoice_number: Number(row['invoice_number']),
+          ro_id: String(row['ro_id']),
+          ro_number: Number(row['ro_number']),
+          fleet_po_number: row['fleet_po_number'] ? String(row['fleet_po_number']) : null,
+          vehicle_label: vehicleLabel,
+          vin: row['vin'] ? String(row['vin']) : null,
+          license_plate: row['license_plate'] ? String(row['license_plate']) : null,
+          finalized_at: row['finalized_at'] ? toIsoTimestamp(row['finalized_at']) : null,
+          ar_due_date: row['ar_due_date']
+            ? String(
+                row['ar_due_date'] instanceof Date
+                  ? row['ar_due_date'].toISOString().slice(0, 10)
+                  : row['ar_due_date'],
+              ).slice(0, 10)
+            : null,
+          days_past_due: daysPastDue,
+          status: String(row['status']),
+          parts_subtotal_cents: safeNum(row['parts_subtotal_cents']),
+          labor_subtotal_cents: safeNum(row['labor_subtotal_cents']),
+          sublet_subtotal_cents: safeNum(row['sublet_subtotal_cents']),
+          fees_subtotal_cents: safeNum(row['fees_subtotal_cents']),
+          cores_subtotal_cents: safeNum(row['cores_subtotal_cents']),
+          discount_cents: safeNum(row['discount_cents']),
+          tax_cents: safeNum(row['tax_cents']),
+          grand_total_cents: safeNum(row['grand_total_cents']),
+          amount_paid_cents: safeNum(row['amount_paid_cents']),
+          balance_due_cents: safeNum(row['balance_due_cents']),
+        },
+        ro: {
+          id: String(row['ro_id']),
+          ro_number: Number(row['ro_number']),
+          fleet_po_number: row['fleet_po_number'] ? String(row['fleet_po_number']) : null,
+          customer_concern: row['customer_concern'] ? String(row['customer_concern']) : null,
+          odometer_in:
+            row['odometer_in'] !== null && row['odometer_in'] !== undefined
+              ? Number(row['odometer_in'])
+              : null,
+          odometer_out:
+            row['odometer_out'] !== null && row['odometer_out'] !== undefined
+              ? Number(row['odometer_out'])
+              : null,
+        },
+        vehicle: row['vehicle_id']
+          ? {
+              id: String(row['vehicle_id']),
+              year:
+                row['year'] !== null && row['year'] !== undefined ? Number(row['year']) : null,
+              make: row['make'] ? String(row['make']) : null,
+              model: row['model'] ? String(row['model']) : null,
+              vin: row['vin'] ? String(row['vin']) : null,
+              license_plate: row['license_plate'] ? String(row['license_plate']) : null,
+            }
+          : null,
+        lines: linesRes.rows.map((li) => ({
+          id: String(li['id']),
+          line_type: li['line_type'],
+          part_condition: li['part_condition'] ?? 'NONE',
+          description: String(li['description']),
+          sku: li['sku'] ? String(li['sku']) : null,
+          brand: li['brand'] ? String(li['brand']) : null,
+          qty: Number(li['qty']),
+          billed_hours: Number(li['billed_hours'] ?? 0),
+          unit_price_cents: safeNum(li['unit_price_cents']),
+          core_price_cents: safeNum(li['core_price_cents']),
+          discount_cents: safeNum(li['discount_cents']),
+          line_subtotal_cents: safeNum(li['line_subtotal_cents']),
+          is_taxable: Boolean(li['is_taxable']),
+          sort_order: Number(li['sort_order'] ?? 0),
+        })),
+        payments: paymentsRes.rows.map((p) => ({
+          payment_id: String(p['payment_id']),
+          invoice_id: String(p['invoice_id']),
+          invoice_number: Number(row['invoice_number']),
+          amount_cents: safeNum(p['amount_cents']),
+          tender_type: String(p['tender_type']),
+          reference: p['auth_code']
+            ? String(p['auth_code'])
+            : p['provider_payment_id']
+              ? String(p['provider_payment_id'])
+              : null,
+          paid_at: toIsoTimestamp(p['settled_at'] ?? p['created_at']),
+        })),
+      });
+    });
+
+    return reply.send(detail);
   });
 }

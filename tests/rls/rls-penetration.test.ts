@@ -2423,4 +2423,132 @@ describe('Stage 2A Cross-Tenant RLS Penetration & Least-Privilege Role Enforceme
       }
     }
   });
+
+  it('enforces V1.25 0025_v125_ux_hardening.sql FORCE RLS, om_portal 42501 denial, Shop A/B isolation, and 22P02-safe portal_guest/empty/NULL fail-closed RLS on kiosk_walkaround_photos', async () => {
+    const { shopAId, shopBId, advisorAId, advisorBId } = pg.seed;
+    const pngBytes = Buffer.from(
+      '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082',
+      'hex',
+    );
+
+    // 1. Verify FORCE ROW LEVEL SECURITY + 22P02-safe regex policy
+    const rlsRes = await pg.adminPool.query<{
+      relname: string;
+      relrowsecurity: boolean;
+      relforcerowsecurity: boolean;
+    }>(
+      `SELECT relname, relrowsecurity, relforcerowsecurity
+       FROM pg_class
+       WHERE relnamespace = 'public'::regnamespace
+         AND relname = 'kiosk_walkaround_photos'`,
+    );
+    expect(rlsRes.rows).toHaveLength(1);
+    expect(rlsRes.rows[0]!.relrowsecurity).toBe(true);
+    expect(rlsRes.rows[0]!.relforcerowsecurity).toBe(true);
+
+    const policyRes = await pg.adminPool.query<{
+      policyname: string;
+      qual: string;
+      with_check: string;
+    }>(
+      `SELECT policyname, qual, with_check
+       FROM pg_policies
+       WHERE schemaname = 'public' AND tablename = 'kiosk_walkaround_photos'`,
+    );
+    expect(policyRes.rows).toHaveLength(1);
+    expect(policyRes.rows[0]!.policyname).toBe('tenant_isolation');
+    expect(policyRes.rows[0]!.qual).toContain('~*');
+    expect(policyRes.rows[0]!.with_check).toContain('~*');
+
+    // 2. Insert a Shop A photo using om_app + 'portal_guest' (simulating public kiosk upload)
+    const shopAPhotoId = (
+      await withTenantTx(pg.appPool, shopAId, 'portal_guest', async (client) => {
+        return client.query<{ id: string }>(
+          `INSERT INTO public.kiosk_walkaround_photos (shop_id, mime_type, byte_size, blob_bytes)
+           VALUES ($1, 'image/png', $2, $3)
+           RETURNING id`,
+          [shopAId, pngBytes.length, pngBytes],
+        );
+      })
+    ).rows[0]!.id;
+    expect(shopAPhotoId).toBeTruthy();
+
+    // 3. om_portal gets 42501 across SELECT / INSERT / UPDATE / DELETE
+    const portalStmts = [
+      `SELECT id FROM public.kiosk_walkaround_photos LIMIT 1`,
+      `INSERT INTO public.kiosk_walkaround_photos (shop_id, mime_type, byte_size, blob_bytes) VALUES ('${shopAId}'::uuid, 'image/png', ${pngBytes.length}, '\\x89504e47'::bytea)`,
+      `UPDATE public.kiosk_walkaround_photos SET mime_type = 'image/jpeg' WHERE id = '${shopAPhotoId}'::uuid`,
+      `DELETE FROM public.kiosk_walkaround_photos WHERE id = '${shopAPhotoId}'::uuid`,
+    ];
+    for (const sql of portalStmts) {
+      await expect(pg.portalPool.query(sql)).rejects.toMatchObject({ code: '42501' });
+    }
+
+    // 4. Shop A reads its photo; Shop B sees 0 Shop A photos and cannot mutate/insert for Shop A
+    const shopARows = await withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+      return (
+        await client.query<{ id: string }>(
+          `SELECT id FROM public.kiosk_walkaround_photos WHERE id = $1`,
+          [shopAPhotoId],
+        )
+      ).rows;
+    });
+    expect(shopARows).toHaveLength(1);
+
+    await withTenantTx(pg.appPool, shopBId, advisorBId, async (client) => {
+      const readRes = await client.query<{ id: string }>(
+        `SELECT id FROM public.kiosk_walkaround_photos WHERE shop_id = $1`,
+        [shopAId],
+      );
+      expect(readRes.rows).toHaveLength(0);
+
+      const delRes = await client.query(
+        `DELETE FROM public.kiosk_walkaround_photos WHERE id = $1`,
+        [shopAPhotoId],
+      );
+      expect(delRes.rowCount).toBe(0);
+    });
+
+    await expect(
+      withTenantTx(pg.appPool, shopBId, advisorBId, async (client) => {
+        await client.query(
+          `INSERT INTO public.kiosk_walkaround_photos (shop_id, mime_type, byte_size, blob_bytes)
+           VALUES ($1, 'image/png', $2, $3)`,
+          [shopAId, pngBytes.length, pngBytes],
+        );
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    // 5. 'portal_guest', 'not-a-uuid', '', and NULL app.current_shop_id never raise 22P02 and fail closed
+    for (const badShopSetting of ['portal_guest', 'not-a-uuid', '', null] as const) {
+      const client = await pg.appPool.connect();
+      try {
+        await client.query('BEGIN');
+        if (badShopSetting === null) {
+          await client.query(`SELECT set_config('app.current_shop_id', '', true)`);
+          await client.query(`RESET app.current_shop_id`);
+        } else {
+          await client.query(`SELECT set_config('app.current_shop_id', $1, true)`, [badShopSetting]);
+        }
+        await client.query(`SELECT set_config('app.current_user_id', 'portal_guest', true)`);
+
+        const selRes = await client.query(`SELECT id FROM public.kiosk_walkaround_photos`);
+        expect(selRes.rows, `setting=${String(badShopSetting)} must return 0 rows`).toHaveLength(0);
+
+        await client.query('SAVEPOINT v125_bad_insert');
+        await expect(
+          client.query(
+            `INSERT INTO public.kiosk_walkaround_photos (shop_id, mime_type, byte_size, blob_bytes)
+             VALUES ($1, 'image/png', $2, $3)`,
+            [shopAId, pngBytes.length, pngBytes],
+          ),
+        ).rejects.toMatchObject({ code: '42501' });
+        await client.query('ROLLBACK TO SAVEPOINT v125_bad_insert');
+
+        await client.query('ROLLBACK');
+      } finally {
+        client.release();
+      }
+    }
+  });
 });

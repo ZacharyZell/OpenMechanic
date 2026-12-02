@@ -344,14 +344,14 @@ export function WholesalerPunchoutPanel({
                 </Badge>
               </div>
               {p.masked_preview && (
-                <div className="text-[11px] mono-code text-[var(--text-muted)]">
+                <div className="text-xs mono-code text-[var(--text-muted)]">
                   Key: {p.masked_preview}
                 </div>
               )}
               {!p.configured && (
                 <Link
                   href="/counter/settings?tab=byo_integrations"
-                  className="text-[11px] font-semibold text-[var(--accent-primary)] hover:underline"
+                  className="text-xs font-semibold text-[var(--accent-primary)] hover:underline"
                 >
                   Add {p.provider} BYO credentials →
                 </Link>

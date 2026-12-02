@@ -38,6 +38,10 @@ import {
 } from '@/lib/api-client';
 import { PLATE_SOURCE_LABELS, US_STATE_CODES } from '@/lib/obd-client';
 import {
+  formatUsPhoneDisplay,
+  normalizeUsPhoneToE164,
+} from '@/lib/display-labels';
+import {
   normalizeVinClient,
   validateVinCheckDigitClient,
 } from '@/components/counter/ro-types';
@@ -108,7 +112,7 @@ export default function VehicleIntakePage() {
     ? validateVinCheckDigitClient(normalizedVin)
     : false;
 
-  // Load initial customers
+  // Load initial customers (never pre-select an existing customer by default)
   useEffect(() => {
     let cancelled = false;
     intakeApi
@@ -116,9 +120,6 @@ export default function VehicleIntakePage() {
       .then((res) => {
         if (cancelled) return;
         setCustomers(res.customers);
-        if (!selectedCustomerId && res.customers[0]) {
-          setSelectedCustomerId(res.customers[0].id);
-        }
       })
       .catch(() => {
         // Ignore if not yet signed in
@@ -126,7 +127,7 @@ export default function VehicleIntakePage() {
     return () => {
       cancelled = true;
     };
-  }, [customerSearch, selectedCustomerId]);
+  }, [customerSearch]);
 
   async function handleDecodeVin(targetVin = normalizedVin) {
     if (!targetVin) return;
@@ -279,7 +280,7 @@ export default function VehicleIntakePage() {
           first_name: firstName.trim(),
           last_name: lastName.trim(),
           company_name: companyName.trim() || null,
-          phone_e164: phoneE164.trim() || null,
+          phone_e164: normalizeUsPhoneToE164(phoneE164),
           email: email.trim() || null,
           sms_opt_in: smsOptIn,
         });
@@ -457,7 +458,7 @@ export default function VehicleIntakePage() {
               className="rounded-lg border border-[var(--monitor-solid)] bg-[var(--monitor-bg)] text-[var(--monitor-fg)] p-2.5 text-xs flex flex-wrap items-center justify-between gap-2"
             >
               <span>
-                No live Plate-to-VIN provider connected yet (HTTP 428). Configure a BYO vendor key in Settings or preview with deterministic Sandbox data.
+                License plate lookup isn&apos;t connected yet. Connect a provider in Shop Settings or try Sandbox Preview below.
               </span>
               <div className="flex flex-wrap items-center gap-2">
                 <Link
@@ -713,23 +714,22 @@ export default function VehicleIntakePage() {
                   onChange={(e) => setSelectedCustomerId(e.target.value)}
                   data-testid="intake-customer-select"
                 >
-                  {customers.length === 0 ? (
-                    <option value="">No customers found — click + New Customer</option>
-                  ) : (
-                    customers.map((c) => {
-                      const label =
-                        c.company_name ||
-                        [c.first_name, c.last_name].filter(Boolean).join(' ') ||
-                        'Customer';
-                      return (
-                        <option key={c.id} value={c.id}>
-                          {label}
-                          {c.phone_e164 ? ` · ${c.phone_e164}` : ''}
-                          {c.customer_type === 'FLEET' ? ' [FLEET]' : ''}
-                        </option>
-                      );
-                    })
-                  )}
+                  <option value="">-- Choose or Create Customer --</option>
+                  {customers.map((c) => {
+                    const label =
+                      c.company_name ||
+                      [c.first_name, c.last_name].filter(Boolean).join(' ') ||
+                      'Customer';
+                    return (
+                      <option key={c.id} value={c.id}>
+                        {label}
+                        {c.phone_e164
+                          ? ` · ${formatUsPhoneDisplay(c.phone_e164)}`
+                          : ''}
+                        {c.customer_type === 'FLEET' ? ' [Fleet]' : ''}
+                      </option>
+                    );
+                  })}
                 </Select>
               </div>
             ) : (
@@ -776,7 +776,13 @@ export default function VehicleIntakePage() {
                     label="Mobile Phone (SMS)"
                     value={phoneE164}
                     onChange={(e) => setPhoneE164(e.target.value)}
-                    placeholder="+14155550199"
+                    onBlur={() => {
+                      const formatted = formatUsPhoneDisplay(phoneE164);
+                      if (formatted && phoneE164.trim()) {
+                        setPhoneE164(formatted);
+                      }
+                    }}
+                    placeholder="(415) 555-0199"
                     data-testid="new-cust-phone"
                   />
                   <Input
@@ -866,7 +872,7 @@ export default function VehicleIntakePage() {
               </div>
             )}
 
-            <p className="mt-2.5 text-[11px] text-[var(--text-muted)]">
+            <p className="mt-2.5 text-xs text-[var(--text-muted)]">
               Model-year recalls shown — verify open status by VIN at{' '}
               <a
                 href="https://www.nhtsa.gov/recalls"

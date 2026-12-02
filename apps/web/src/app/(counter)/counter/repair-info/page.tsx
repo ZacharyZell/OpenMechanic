@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import {
   AlertTriangle,
+  ArrowLeft,
   BookOpenCheck,
   CheckCircle2,
   Cpu,
@@ -58,6 +59,8 @@ import {
   normalizeDispatchCards,
   type NormalizedDispatchCard,
 } from '@/components/counter/ro-types';
+import { useCounterShell } from '@/components/counter/CounterShell';
+import { isHeavyDutyVehicleLabel } from '@/lib/display-labels';
 
 type RepairInfoTab = 'wiring' | 'procedures' | 'fixes';
 
@@ -714,14 +717,41 @@ export default function CounterRepairInfoPage() {
     );
   }, [selectedTree, currentNodeId]);
 
+  const { session } = useCounterShell();
+  const isTech = session?.activeShop.role_code === 'TECH';
   const completedStepCount = completedSteps.length;
   const totalStepCount = selectedProcedure?.steps_jsonb.length ?? 0;
+  const isHdContext = isHeavyDutyVehicleLabel(make, model);
+  const showTorqueSafetyBanner = Boolean(
+    selectedProcedure &&
+      (selectedProcedure.is_generic_sop ||
+        selectedProcedure.torque_verified_for_vehicle === false ||
+        isHdContext),
+  );
 
   return (
     <div
       data-testid="z57-z59-repair-info"
       className="flex flex-col gap-4 min-w-0 overflow-x-clip"
     >
+      {isTech && (
+        <div
+          data-testid="z70-back-to-bay-bar"
+          className="rounded-lg border-2 border-[var(--accent-solid)] bg-[var(--bg-surface)] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2"
+        >
+          <Link
+            href="/bay"
+            className="min-h-[44px] px-3.5 py-2 rounded-lg bg-[var(--accent-solid)] text-[var(--accent-solid-fg)] text-sm font-bold inline-flex items-center gap-2 hover:opacity-95"
+          >
+            <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+            <span>← Back to Bay Workbench</span>
+          </Link>
+          <span className="text-xs sm:text-sm font-medium text-[var(--text-secondary)]">
+            Shop Repair Library · Wiring, Torque &amp; Diagnostic Flowcharts
+          </span>
+        </div>
+      )}
+
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">
@@ -730,22 +760,21 @@ export default function CounterRepairInfoPage() {
               className="h-5 w-5 text-[var(--accent-primary)] shrink-0"
               aria-hidden="true"
             />
-            <span>ALLDATA-Grade Repair Info Engine</span>
+            <span>Repair Info &amp; Wiring Library</span>
           </h1>
-          <p className="text-xs text-[var(--text-secondary)]">
-            Interactive schematic tracing (<span className="mono-code">Z57</span>),
-            FSM &amp; SOP torque verification (<span className="mono-code">Z58</span>),
-            and SAE J2012 diagnostic trees &amp; Confirmed Fixes (<span className="mono-code">Z59</span>).
+          <p className="text-xs sm:text-sm text-[var(--text-secondary)]">
+            Interactive wiring diagrams, step-by-step repair checklists &amp; torque specs, and diagnostic fault trees.
           </p>
         </div>
 
         <Button
           type="button"
           variant="secondary"
-          size="compact"
+          size="md"
           loading={loading}
           onClick={() => void loadAllRepairInfo()}
-          leftIcon={<RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />}
+          leftIcon={<RefreshCw className="h-4 w-4" aria-hidden="true" />}
+          className="min-h-[44px]"
         >
           Refresh Workspace
         </Button>
@@ -762,6 +791,7 @@ export default function CounterRepairInfoPage() {
           <div className="lg:col-span-3">
             <Select
               label="Active Repair Order (Progress & Add-to-RO)"
+              touchSize
               value={selectedRoId}
               onChange={(e) => {
                 const nextId = e.target.value;
@@ -780,6 +810,7 @@ export default function CounterRepairInfoPage() {
           <div className="lg:col-span-1">
             <Input
               label="Year"
+              touchSize
               type="number"
               mono
               placeholder="2020"
@@ -791,6 +822,7 @@ export default function CounterRepairInfoPage() {
           <div className="lg:col-span-2">
             <Input
               label="Make"
+              touchSize
               placeholder="Honda"
               value={make}
               onChange={(e) => setMake(e.target.value)}
@@ -800,6 +832,7 @@ export default function CounterRepairInfoPage() {
           <div className="lg:col-span-2">
             <Input
               label="Model"
+              touchSize
               placeholder="Accord"
               value={model}
               onChange={(e) => setModel(e.target.value)}
@@ -809,6 +842,7 @@ export default function CounterRepairInfoPage() {
           <div className="lg:col-span-2">
             <Input
               label="DTC Code"
+              touchSize
               mono
               placeholder="P0420"
               value={dtcCodeFilter}
@@ -819,6 +853,7 @@ export default function CounterRepairInfoPage() {
           <div className="lg:col-span-2">
             <Input
               label="Keyword"
+              touchSize
               placeholder="Alternator, CAN, brake..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
@@ -838,10 +873,11 @@ export default function CounterRepairInfoPage() {
             role="tab"
             aria-selected={activeTab === 'wiring'}
             variant={activeTab === 'wiring' ? 'primary' : 'secondary'}
-            size="compact"
+            size="md"
             onClick={() => setActiveTab('wiring')}
-            leftIcon={<Zap className="h-3.5 w-3.5" aria-hidden="true" />}
+            leftIcon={<Zap className="h-4 w-4" aria-hidden="true" />}
             data-testid="repair-info-tab-wiring"
+            className="min-h-[44px]"
           >
             Wiring Diagrams ({wiringDiagrams.length})
           </Button>
@@ -850,10 +886,11 @@ export default function CounterRepairInfoPage() {
             role="tab"
             aria-selected={activeTab === 'procedures'}
             variant={activeTab === 'procedures' ? 'primary' : 'secondary'}
-            size="compact"
+            size="md"
             onClick={() => setActiveTab('procedures')}
-            leftIcon={<Wrench className="h-3.5 w-3.5" aria-hidden="true" />}
+            leftIcon={<Wrench className="h-4 w-4" aria-hidden="true" />}
             data-testid="repair-info-tab-procedures"
+            className="min-h-[44px]"
           >
             Repair Procedures &amp; Torque ({procedures.length})
           </Button>
@@ -862,10 +899,11 @@ export default function CounterRepairInfoPage() {
             role="tab"
             aria-selected={activeTab === 'fixes'}
             variant={activeTab === 'fixes' ? 'primary' : 'secondary'}
-            size="compact"
+            size="md"
             onClick={() => setActiveTab('fixes')}
-            leftIcon={<GitBranch className="h-3.5 w-3.5" aria-hidden="true" />}
+            leftIcon={<GitBranch className="h-4 w-4" aria-hidden="true" />}
             data-testid="repair-info-tab-fixes"
+            className="min-h-[44px]"
           >
             DTC Trees &amp; Confirmed Fixes ({confirmedFixes.length})
           </Button>
@@ -903,6 +941,7 @@ export default function CounterRepairInfoPage() {
               <div className="w-full sm:w-64">
                 <Select
                   label="System Filter"
+                  touchSize
                   value={wiringCategory}
                   onChange={(e) => setWiringCategory(e.target.value)}
                   data-testid="wiring-category-select"
@@ -913,13 +952,14 @@ export default function CounterRepairInfoPage() {
               <Button
                 type="button"
                 variant="primary"
-                size="compact"
+                size="md"
                 onClick={() => {
                   setUploadError(null);
                   setUploadOpen(true);
                 }}
-                leftIcon={<FileCode2 className="h-3.5 w-3.5" aria-hidden="true" />}
+                leftIcon={<FileCode2 className="h-4 w-4" aria-hidden="true" />}
                 data-testid="wiring-upload-open-btn"
+                className="min-h-[44px]"
               >
                 Upload Custom SVG
               </Button>
@@ -1001,6 +1041,7 @@ export default function CounterRepairInfoPage() {
           >
             <Select
               label="Procedure System"
+              touchSize
               value={procedureCategory}
               onChange={(e) => setProcedureCategory(e.target.value)}
               data-testid="procedure-category-select"
@@ -1010,10 +1051,11 @@ export default function CounterRepairInfoPage() {
             <Button
               type="button"
               variant="secondary"
-              size="compact"
+              size="md"
               onClick={() => setFsmImportOpen(true)}
-              leftIcon={<FileUp className="h-3.5 w-3.5" aria-hidden="true" />}
+              leftIcon={<FileUp className="h-4 w-4" aria-hidden="true" />}
               data-testid="fsm-import-open-btn"
+              className="min-h-[44px]"
             >
               Import from FSM Manual
             </Button>
@@ -1031,16 +1073,16 @@ export default function CounterRepairInfoPage() {
                     data-testid={`procedure-item-${proc.id}`}
                     onClick={() => setSelectedProcedureId(proc.id)}
                     className={[
-                      'w-full text-left rounded-md border p-2.5 flex flex-col gap-1 cursor-pointer transition-colors',
+                      'w-full text-left rounded-md border p-2.5 min-h-[44px] flex flex-col gap-1 cursor-pointer transition-colors',
                       selected
                         ? 'border-[var(--accent-primary)] bg-[var(--bg-surface-alt)]'
                         : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-surface-alt)]',
                     ].join(' ')}
                   >
-                    <span className="text-xs font-bold text-[var(--text-primary)]">
+                    <span className="text-[13px] font-bold text-[var(--text-primary)]">
                       {proc.title}
                     </span>
-                    <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs">
                       <Badge variant="outline" size="sm" mono>
                         {proc.system_category}
                       </Badge>
@@ -1096,15 +1138,36 @@ export default function CounterRepairInfoPage() {
                   <Button
                     type="button"
                     variant="primary"
-                    size="compact"
+                    size="md"
                     loading={busy}
                     disabled={!selectedRoId}
                     onClick={() => void handleSaveProgress()}
                     data-testid="procedure-save-progress-btn"
+                    className="min-h-[44px]"
                   >
                     Save Progress to RO
                   </Button>
                 </CardHeader>
+
+                {showTorqueSafetyBanner && (
+                  <div
+                    role="alert"
+                    data-testid="z70-torque-safety-banner"
+                    className="rounded-lg border-2 border-[var(--monitor-solid)] bg-[var(--monitor-bg)] text-[var(--monitor-fg)] px-3.5 py-2.5 flex items-start gap-2.5 text-xs sm:text-sm font-semibold"
+                  >
+                    <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
+                    <div>
+                      <div>
+                        Generic Shop Reference — Verify Vehicle-Specific Torque in OEM / ALLDATA / Mitchell 1 Before Tightening
+                      </div>
+                      {selectedProcedure?.torque_safety_warning && (
+                        <div className="text-xs font-medium mt-0.5 opacity-90">
+                          {selectedProcedure.torque_safety_warning}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
 
                 {/* Cautions & Warnings */}
                 {selectedProcedure.cautions_jsonb.length > 0 && (
@@ -1190,7 +1253,7 @@ export default function CounterRepairInfoPage() {
                             {step.instruction}
                           </p>
                           {(step.torque_key || step.tool_hint || step.verification_note) && (
-                            <div className="flex flex-wrap gap-1.5 pt-1 text-[10px]">
+                            <div className="flex flex-wrap items-center gap-1.5 pt-1 text-[13px]">
                               {step.torque_key && (
                                 <Badge variant="accent" size="sm" mono>
                                   Torque: {step.torque_key}
@@ -1202,7 +1265,7 @@ export default function CounterRepairInfoPage() {
                                 </Badge>
                               )}
                               {step.verification_note && (
-                                <span className="text-[var(--text-muted)]">
+                                <span className="text-[var(--text-secondary)]">
                                   Verify: {step.verification_note}
                                 </span>
                               )}
@@ -1266,7 +1329,7 @@ export default function CounterRepairInfoPage() {
                                     {spec.fastener}
                                   </div>
                                   {spec.sequence_note && (
-                                    <div className="text-[11px] text-[var(--text-muted)]">
+                                    <div className="text-[13px] text-[var(--text-secondary)]">
                                       {spec.sequence_note}
                                     </div>
                                   )}
@@ -1289,9 +1352,10 @@ export default function CounterRepairInfoPage() {
                                     .filter(Boolean)
                                     .join(' / ') || 'Per spec'}
                                 </td>
-                                <td className="py-2 pr-3 w-28">
+                                <td className="py-2 pr-3 w-32">
                                   <Input
                                     aria-label={`Actual torque for ${spec.fastener}`}
+                                    touchSize
                                     type="number"
                                     step="0.1"
                                     mono
@@ -1308,9 +1372,10 @@ export default function CounterRepairInfoPage() {
                                     data-testid={`torque-actual-input-${idx}`}
                                   />
                                 </td>
-                                <td className="py-2 pr-3 w-28">
+                                <td className="py-2 pr-3 w-32">
                                   <Select
                                     aria-label={`Torque unit for ${spec.fastener}`}
+                                    touchSize
                                     value={draft.unit}
                                     onChange={(e) =>
                                       setTorqueDrafts((prev) => ({
@@ -1390,6 +1455,7 @@ export default function CounterRepairInfoPage() {
 
               <Select
                 label="Select DTC Diagnostic Flow"
+                touchSize
                 value={selectedTreeId}
                 onChange={(e) => setSelectedTreeId(e.target.value)}
                 data-testid="dtc-tree-selector"
@@ -1421,7 +1487,7 @@ export default function CounterRepairInfoPage() {
                         <Button
                           type="button"
                           variant="ghost"
-                          size="compact"
+                          size="md"
                           onClick={() => {
                             setLeafConclusion(null);
                             setCurrentNodeId(
@@ -1429,6 +1495,7 @@ export default function CounterRepairInfoPage() {
                             );
                           }}
                           data-testid="dtc-branch-reset-btn"
+                          className="min-h-[44px]"
                         >
                           Reset Tree
                         </Button>
@@ -1446,18 +1513,20 @@ export default function CounterRepairInfoPage() {
                         <Button
                           type="button"
                           variant="pass"
-                          size="compact"
+                          size="md"
                           onClick={() => handleDtcBranch('PASS')}
                           data-testid="dtc-branch-pass-btn"
+                          className="min-h-[44px]"
                         >
                           Test Passed (Within Spec)
                         </Button>
                         <Button
                           type="button"
                           variant="danger"
-                          size="compact"
+                          size="md"
                           onClick={() => handleDtcBranch('FAIL')}
                           data-testid="dtc-branch-fail-btn"
+                          className="min-h-[44px]"
                         >
                           Test Failed (Out of Spec)
                         </Button>
@@ -1605,11 +1674,12 @@ export default function CounterRepairInfoPage() {
                         <Button
                           type="button"
                           variant="primary"
-                          size="compact"
+                          size="md"
                           loading={busy}
                           onClick={() => void handleAddConfirmedFixToRo(fix)}
-                          leftIcon={<Plus className="h-3.5 w-3.5" aria-hidden="true" />}
+                          leftIcon={<Plus className="h-4 w-4" aria-hidden="true" />}
                           data-testid={`confirmed-fix-add-to-ro-btn-${fix.id}`}
+                          className="min-h-[44px]"
                         >
                           Add to RO Estimate
                         </Button>
@@ -1672,6 +1742,7 @@ export default function CounterRepairInfoPage() {
                 <div className="w-40">
                   <Select
                     aria-label="Commercial Provider"
+                    touchSize
                     value={commercialProvider}
                     onChange={(e) =>
                       setCommercialProvider(
@@ -1689,27 +1760,29 @@ export default function CounterRepairInfoPage() {
                 <div className="w-44">
                   <Select
                     aria-label="Commercial Hydration Mode"
+                    touchSize
                     value={commercialMode}
                     onChange={(e) =>
                       setCommercialMode(e.target.value as CommercialHydrateMode)
                     }
                     data-testid="commercial-mode-select"
                     options={[
-                      { value: 'LIVE', label: 'LIVE (428 BYO Gate)' },
-                      { value: 'SANDBOX', label: 'SANDBOX (Preview)' },
+                      { value: 'LIVE', label: 'Live Account' },
+                      { value: 'SANDBOX', label: 'Sandbox (Preview)' },
                     ]}
                   />
                 </div>
                 <Button
                   type="button"
                   variant="primary"
-                  size="compact"
+                  size="md"
                   loading={commercialHydrating}
                   onClick={() => void handleCommercialHydrate()}
-                  leftIcon={<Search className="h-3.5 w-3.5" aria-hidden="true" />}
+                  leftIcon={<Search className="h-4 w-4" aria-hidden="true" />}
                   data-testid="commercial-hydrate-btn"
+                  className="min-h-[44px]"
                 >
-                  Hydrate Repair Data
+                  Load Shop Repair Library
                 </Button>
               </div>
             </CardHeader>
@@ -1723,8 +1796,8 @@ export default function CounterRepairInfoPage() {
                 <div className="flex items-center gap-2 min-w-0">
                   <ShieldAlert className="h-4 w-4 shrink-0" aria-hidden="true" />
                   <span>
-                    <strong>428 PARTNER_CREDENTIALS_REQUIRED:</strong>{' '}
-                    {commercial428Banner} Switch mode to SANDBOX to preview schema hydration.
+                    <strong>Repair Data Account Required:</strong>{' '}
+                    {commercial428Banner} Switch mode to Sandbox to preview sample data.
                   </span>
                 </div>
                 <Link
@@ -1755,7 +1828,7 @@ export default function CounterRepairInfoPage() {
                           {proc.estimated_hours.toFixed(2)}h
                         </Badge>
                       </div>
-                      <div className="text-[11px] text-[var(--text-secondary)]">
+                      <div className="text-xs text-[var(--text-secondary)]">
                         {proc.source} · {proc.steps.length} steps ·{' '}
                         {proc.torque_specs.length} torque specs
                       </div>
@@ -1775,7 +1848,7 @@ export default function CounterRepairInfoPage() {
                           {loc.bay_zone}
                         </Badge>
                       </div>
-                      <div className="text-[11px] text-[var(--text-secondary)]">
+                      <div className="text-xs text-[var(--text-secondary)]">
                         {loc.access_notes}
                       </div>
                     </div>

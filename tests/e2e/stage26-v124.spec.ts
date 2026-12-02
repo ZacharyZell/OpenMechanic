@@ -339,6 +339,10 @@ describe('V1.24 Real-Shop Go-Live Hardening & Production Readiness Suite (Z69)',
         });
         expect(intPutRes.status()).toBe(200);
 
+        const moreTools = page.getByTestId('sidebar-more-tools-toggle');
+        if (await moreTools.isVisible() && (await moreTools.getAttribute('aria-expanded')) === 'false') {
+          await moreTools.click();
+        }
         const navGoLive = page.getByTestId('nav-golive');
         await navGoLive.waitFor({ state: 'visible', timeout: 10_000 });
         await navGoLive.click();
@@ -347,12 +351,14 @@ describe('V1.24 Real-Shop Go-Live Hardening & Production Readiness Suite (Z69)',
         const hubRoot = page.getByTestId('z69-golive-hub');
         await hubRoot.waitFor({ state: 'visible', timeout: 15_000 });
 
-        // 2A. Verify Readiness Scorecard (score %, 0024, FORCE RLS, deep-link Fixes)
+        // 2A. Verify Readiness Scorecard (score %, 0024, FORCE RLS in tech diagnostics drawer, deep-link Fixes)
         const scorecard = page.getByTestId('z69-readiness-scorecard');
         await scorecard.waitFor({ state: 'visible', timeout: 10_000 });
         await waitForTextMatch(page.getByTestId('golive-score-pct'), /\d+%/);
         await waitForTextMatch(scorecard, /0024/);
-        await waitForTextMatch(scorecard, /FORCE RLS/);
+        const techDrawer = page.getByTestId('z70-tech-diagnostics-drawer');
+        await techDrawer.locator('summary').click();
+        await waitForTextMatch(techDrawer, /FORCE RLS/);
         const fixLink = page.getByTestId('golive-fix-link-integrations_preflight');
         await fixLink.waitFor({ state: 'visible', timeout: 10_000 });
         expect(await fixLink.getAttribute('href')).toBe('/counter/settings?tab=byo_integrations');
@@ -392,7 +398,7 @@ describe('V1.24 Real-Shop Go-Live Hardening & Production Readiness Suite (Z69)',
         expect(tamperJson.tamper_detected).toBe(true);
         expect(tamperJson.drill.status).toBe('FAILED');
         await waitForTextMatch(page.getByTestId('golive-latest-drill-status'), /FAILED/i);
-        await waitForTextMatch(page.getByTestId('golive-drill-result-banner'), /Tamper Detected/i);
+        await waitForTextMatch(page.getByTestId('golive-drill-result-banner'), /Tamper Check Triggered/i);
 
         const drillResPromise = page.waitForResponse(
           (res) =>
@@ -420,6 +426,7 @@ describe('V1.24 Real-Shop Go-Live Hardening & Production Readiness Suite (Z69)',
 
         const backupCard = page.getByTestId('z69-backup-drill');
         await waitForTextMatch(page.getByTestId('golive-latest-drill-status'), /PASSED/i);
+        await backupCard.locator('details summary').click();
         await waitForTextMatch(backupCard, /AES-256-GCM/);
         await waitForTextMatch(page.getByTestId('golive-latest-drill-sha256'), /^[0-9a-f]{64}$/);
         for (const tbl of ['customers', 'vehicles', 'repair_orders', 'invoices']) {

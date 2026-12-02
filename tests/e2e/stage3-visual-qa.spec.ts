@@ -320,7 +320,7 @@ describe('Stage 2B / Stage 3 End-to-End, Accessibility & 1:1 Visual QA', () => {
       await advisorPage.waitForURL('**/counter');
 
       // Verify Dispatch Board loads seeded ROs
-      await advisorPage.waitForSelector('text=Dispatch');
+      await advisorPage.waitForSelector('text=Cars in Shop');
 
       // Navigate to 30-Second Intake via F9 or link
       await advisorPage.goto(`${WEB_URL}/counter/intake`, { waitUntil: 'networkidle' });
@@ -473,9 +473,9 @@ describe('Stage 2B / Stage 3 End-to-End, Accessibility & 1:1 Visual QA', () => {
         expect(await switchBtns.count()).toBeGreaterThanOrEqual(2);
 
         await switchBtns.nth(0).click();
-        await bayPage.waitForSelector('text=CLOCKED IN');
+        await bayPage.waitForSelector('text=JOB RUNNING');
         const firstActiveText = await bayPage.getByTestId('z6-timecard').innerText();
-        expect(firstActiveText).toContain('CLOCKED IN');
+        expect(firstActiveText).toContain('JOB RUNNING');
 
         // Switch to second job -> atomically pauses first job
         await bayPage.locator('button[data-testid^="switch-timer-"]').first().click();

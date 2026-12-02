@@ -7,11 +7,11 @@ import {
   ArrowLeft,
   ArrowRight,
   Clock,
+  DollarSign,
   FilterX,
   KeyRound,
   LayoutGrid,
   Plus,
-  Radio,
   RefreshCw,
   Search,
   Table as TableIcon,
@@ -60,6 +60,8 @@ export default function DispatchBoardPage() {
   const [selectedLaneFilter, setSelectedLaneFilter] = useState<string>('ALL');
   const [showClosed, setShowClosed] = useState(false);
   const [viewMode, setViewMode] = useState<'kanban' | 'table'>('kanban');
+  const [openWipCents, setOpenWipCents] = useState<number | null>(null);
+  const [pendingKioskCount, setPendingKioskCount] = useState(0);
   const [sseStatus, setSseStatus] = useState<'connecting' | 'live' | 'offline'>(
     'connecting',
   );
@@ -68,12 +70,50 @@ export default function DispatchBoardPage() {
   const [dragOverLane, setDragOverLane] = useState<RoLaneStatus | null>(null);
   const [macroFilter, setMacroFilter] = useState<'ALL' | DispatchStage>('ALL');
 
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem('om_dispatch_view_mode');
+      if (saved === 'table' || saved === 'kanban') {
+        setViewMode(saved);
+      }
+    } catch {
+      // Ignore storage failures
+    }
+  }, []);
+
+  function updateViewMode(nextMode: 'kanban' | 'table') {
+    setViewMode(nextMode);
+    try {
+      localStorage.setItem('om_dispatch_view_mode', nextMode);
+    } catch {
+      // Ignore storage failures
+    }
+  }
+
   const loadDispatch = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
     setErrorMsg(null);
     try {
       const res = await apiFetch<unknown>('/v1/dispatch');
-      setCards(normalizeDispatchCards(res));
+      const normalized = normalizeDispatchCards(res);
+      setCards(normalized);
+      if (res && typeof res === 'object') {
+        const rec = res as Record<string, unknown>;
+        if (typeof rec.open_wip_cents === 'number') {
+          setOpenWipCents(rec.open_wip_cents);
+        } else {
+          setOpenWipCents(
+            normalized
+              .filter((c) => !['CLOSED', 'VOIDED'].includes(c.lane_status))
+              .reduce((sum, c) => sum + c.subtotal_cents, 0),
+          );
+        }
+        if (typeof rec.pending_kiosk_dropoffs_count === 'number') {
+          setPendingKioskCount(rec.pending_kiosk_dropoffs_count);
+        } else if (Array.isArray(rec.pending_kiosk_dropoffs)) {
+          setPendingKioskCount(rec.pending_kiosk_dropoffs.length);
+        }
+      }
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         setErrorMsg('Sign in on the home screen to view the live Dispatch Board.');
@@ -271,31 +311,61 @@ export default function DispatchBoardPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2.5 flex-wrap">
           <h1 className="text-lg sm:text-xl font-bold text-[var(--text-primary)]">
-            Dispatch &amp; Bay Board
+            Cars in Shop
           </h1>
           <Badge
             variant={sseStatus === 'live' ? 'pass' : sseStatus === 'connecting' ? 'monitor' : 'neutral'}
             size="sm"
           >
-            <Radio className="h-3 w-3" aria-hidden="true" />
+            <span
+              className={[
+                'h-2 w-2 rounded-full shrink-0',
+                sseStatus === 'live'
+                  ? 'bg-emerald-500'
+                  : sseStatus === 'connecting'
+                    ? 'bg-amber-500'
+                    : 'bg-slate-400',
+              ].join(' ')}
+              aria-hidden="true"
+            />
             <span>
               {sseStatus === 'live'
-                ? 'SSE Live'
+                ? 'Live'
                 : sseStatus === 'connecting'
-                  ? 'Connecting SSE'
-                  : 'Polling / Offline'}
+                  ? 'Connecting'
+                  : 'Offline'}
             </span>
           </Badge>
           <span className="text-xs text-[var(--text-muted)] tabular-nums">
             {filteredCards.length} RO{filteredCards.length === 1 ? '' : 's'} shown
           </span>
+          {openWipCents !== null && (
+            <span
+              data-testid="z70-open-wip-card"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-semibold text-[var(--text-primary)] tabular-nums"
+            >
+              <DollarSign className="h-3.5 w-3.5 text-[var(--accent-primary)]" aria-hidden="true" />
+              <span>Open WIP on Floor:</span>
+              <strong>{formatCents(openWipCents)}</strong>
+            </span>
+          )}
+          {pendingKioskCount > 0 && (
+            <Link
+              href="/counter/loaners?tab=kiosk"
+              data-testid="z70-night-drop-chip"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-[var(--monitor-solid)] bg-[var(--monitor-bg)] text-[var(--monitor-fg)] text-xs font-bold hover:opacity-90"
+            >
+              <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Night-Drop Keys Waiting ({pendingKioskCount})</span>
+            </Link>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <div className="inline-flex rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5">
             <button
               type="button"
-              onClick={() => setViewMode('kanban')}
+              onClick={() => updateViewMode('kanban')}
               aria-pressed={viewMode === 'kanban'}
               className={[
                 'inline-flex items-center gap-1.5 min-h-[30px] px-2.5 rounded-md text-xs font-semibold cursor-pointer',
@@ -309,7 +379,7 @@ export default function DispatchBoardPage() {
             </button>
             <button
               type="button"
-              onClick={() => setViewMode('table')}
+              onClick={() => updateViewMode('table')}
               aria-pressed={viewMode === 'table'}
               className={[
                 'inline-flex items-center gap-1.5 min-h-[30px] px-2.5 rounded-md text-xs font-semibold cursor-pointer',
@@ -331,16 +401,6 @@ export default function DispatchBoardPage() {
           >
             Refresh
           </Button>
-
-          <Link href="/counter/intake">
-            <Button
-              variant="primary"
-              size="compact"
-              leftIcon={<Plus className="h-3.5 w-3.5" aria-hidden="true" />}
-            >
-              New Intake ({intakeLabel})
-            </Button>
-          </Link>
         </div>
       </div>
 
@@ -349,13 +409,6 @@ export default function DispatchBoardPage() {
         data-testid="z34-quick-actions"
         className="grid grid-cols-2 lg:grid-cols-4 gap-2"
       >
-        <Link
-          href="/counter/intake"
-          className="min-h-[40px] px-3 py-2 rounded-lg border-2 border-[var(--accent-solid)] bg-[var(--accent-solid)] text-[var(--accent-solid-fg)] text-xs font-bold inline-flex items-center justify-center gap-1.5 hover:opacity-95"
-        >
-          <Plus className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-          <span>+ Check In a Car</span>
-        </Link>
         <Link
           href="/counter/schedule"
           className="min-h-[40px] px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)] text-xs font-bold inline-flex items-center justify-center gap-1.5 hover:bg-[var(--bg-surface-alt)]"
@@ -367,6 +420,12 @@ export default function DispatchBoardPage() {
           className="min-h-[40px] px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)] text-xs font-bold inline-flex items-center justify-center gap-1.5 hover:bg-[var(--bg-surface-alt)]"
         >
           <span>Look Up Customer</span>
+        </Link>
+        <Link
+          href="/counter/parts"
+          className="min-h-[40px] px-3 py-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)] text-xs font-bold inline-flex items-center justify-center gap-1.5 hover:bg-[var(--bg-surface-alt)]"
+        >
+          <span>Order &amp; Receive Parts</span>
         </Link>
         <Link
           href="/counter/settings?tab=bay_qr"
@@ -443,7 +502,7 @@ export default function DispatchBoardPage() {
                 <div className="text-xs font-bold text-[var(--text-primary)] truncate">
                   {item.label}
                 </div>
-                <div className="text-[11px] font-medium text-[var(--text-secondary)] truncate">
+                <div className="text-xs font-medium text-[var(--text-secondary)] truncate">
                   {item.sub}
                 </div>
               </div>
@@ -655,6 +714,11 @@ export default function DispatchBoardPage() {
 
       {/* Kanban Board View */}
       {!loading && !errorMsg && filteredCards.length > 0 && viewMode === 'kanban' && (
+        <div className="flex flex-col gap-2">
+          <div className="hidden md:flex 2xl:hidden items-center justify-between text-xs text-[var(--text-muted)] px-1">
+            <span>All 7 workflow lanes — scroll or switch to Table view anytime.</span>
+            <span className="font-semibold">Tip: drag cards or use ← → arrows</span>
+          </div>
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-7 gap-3 items-start">
           {visibleLanes.map((lane) => {
             const laneCards = filteredCards.filter((c) => c.lane_status === lane);
@@ -758,7 +822,7 @@ export default function DispatchBoardPage() {
                             {(etaSummary && etaSummary.open_po_count > 0) && (
                               <span
                                 data-testid={`dispatch-parts-eta-${card.id}`}
-                                className="text-[10px] font-semibold text-[var(--text-secondary)] truncate max-w-full"
+                                className="text-xs font-semibold text-[var(--text-secondary)] truncate max-w-full"
                               >
                                 {etaSummary.primary_branch_name ??
                                   etaSummary.primary_vendor_name ??
@@ -798,18 +862,18 @@ export default function DispatchBoardPage() {
                           </Link>
 
                           {/* Point 3: Customer + Plate/VIN + Tech/Bay */}
-                          <div className="text-[11px] text-[var(--text-secondary)] flex flex-wrap items-center justify-between gap-1">
+                          <div className="text-xs text-[var(--text-secondary)] flex flex-wrap items-center justify-between gap-1">
                             <span className="truncate font-medium">
                               {card.customer_name}
                             </span>
                             {(card.license_plate || card.vin) && (
-                              <span className="mono-code text-[10px] text-[var(--text-muted)]">
+                              <span className="mono-code text-xs text-[var(--text-muted)]">
                                 {card.license_plate ?? card.vin?.slice(-6)}
                               </span>
                             )}
                           </div>
 
-                          <div className="flex items-center justify-between gap-1.5 text-[11px] text-[var(--text-muted)]">
+                          <div className="flex items-center justify-between gap-1.5 text-xs text-[var(--text-muted)]">
                             <span className="truncate">
                               {card.bay_label ? `${card.bay_label}` : 'Unassigned Bay'}
                               {card.lead_tech_name ? ` · ${card.lead_tech_name}` : ''}
@@ -841,7 +905,7 @@ export default function DispatchBoardPage() {
                               onChange={(e) =>
                                 void handleMoveLane(card, e.target.value as RoLaneStatus)
                               }
-                              className="flex-1 min-w-0 min-h-[28px] px-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] font-medium text-[var(--text-primary)]"
+                              className="flex-1 min-w-0 min-h-[34px] px-1.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-medium text-[var(--text-primary)]"
                             >
                               {ALL_DISPATCH_LANES.map((opt) => (
                                 <option key={opt} value={opt}>
@@ -872,6 +936,7 @@ export default function DispatchBoardPage() {
               </section>
             );
           })}
+        </div>
         </div>
       )}
 

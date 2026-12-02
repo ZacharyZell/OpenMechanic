@@ -194,7 +194,8 @@ describe('OpenMechanic V1.24 Real-Shop Go-Live Hardening & Production Readiness'
     expect(res.statusCode).toBe(200);
     const body = GoLiveReadinessResponseSchema.parse(res.json());
     expect(body.shop_id).toBe(seed.shopAId);
-    expect(body.migration_head).toMatch(/^0024_/);
+    expect(body.migration_head).toMatch(/^00(2[4-9]|[3-9]\d)_/);
+    expect(body.checks.find((c) => c.key === 'database_migration_head')?.status).toBe('PASS');
     expect(body.rls_enforced_tables).toBe(6);
     expect(body.storage_backend).toBe('local');
     expect(body.storage_writable).toBe(true);

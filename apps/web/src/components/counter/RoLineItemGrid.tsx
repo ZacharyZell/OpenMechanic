@@ -15,8 +15,15 @@ import type {
   LineType,
   PartCondition,
 } from '@openmechanic/contracts';
-import { Badge, Button, Card, Input } from '@/components/ui';
+import { Badge, Button, Card, CurrencyInput, Input } from '@/components/ui';
 import { formatCents, type CannedJobSummary } from '@/lib/api-client';
+import {
+  APPROVAL_STATUS_LABELS,
+  JOB_TIER_LABELS,
+  LINE_TYPE_LABELS,
+  formatEnumDisplayLabel,
+  parseCurrencyInputToCents,
+} from '@/lib/display-labels';
 import { getLineTypeBadge, type NormalizedRoDetail } from './ro-types';
 
 type EditableCol = 'description' | 'qtyOrHours' | 'cost' | 'price' | 'tax';
@@ -133,9 +140,9 @@ export function RoLineItemGrid({
   const [newLineDesc, setNewLineDesc] = useState('');
   const [newLineSku, setNewLineSku] = useState('');
   const [newLineQtyOrHrs, setNewLineQtyOrHrs] = useState('1');
-  const [newLineCost, setNewLineCost] = useState('0.00');
+  const [newLineCostCents, setNewLineCostCents] = useState(0);
   const [newLinePrice, setNewLinePrice] = useState('');
-  const [newLineCore, setNewLineCore] = useState('0.00');
+  const [newLineCoreCents, setNewLineCoreCents] = useState(0);
 
   const filteredCannedJobs = useMemo(() => {
     const q = cannedQuery.trim().toLowerCase();
@@ -193,12 +200,14 @@ export function RoLineItemGrid({
         }
       }
     } else if (col === 'cost') {
-      const cents = Math.round(Number.parseFloat(editValue) * 100);
+      const parsed = parseCurrencyInputToCents(editValue);
+      const cents = parsed !== null ? Number(parsed) : Number.NaN;
       if (Number.isFinite(cents) && cents >= 0 && cents !== li.unit_cost_cents) {
         patch.unit_cost_cents = cents;
       }
     } else if (col === 'price') {
-      const cents = Math.round(Number.parseFloat(editValue) * 100);
+      const parsed = parseCurrencyInputToCents(editValue);
+      const cents = parsed !== null ? Number(parsed) : Number.NaN;
       if (Number.isFinite(cents) && cents >= 0 && cents !== li.unit_price_cents) {
         patch.unit_price_cents = cents;
       }
@@ -283,12 +292,14 @@ export function RoLineItemGrid({
     const isLabor =
       newLineType === 'REPAIR_LABOR' || newLineType === 'DIAGNOSTIC_LABOR';
     const numQtyOrHrs = Number.parseFloat(newLineQtyOrHrs) || 1;
-    const costCents = Math.round((Number.parseFloat(newLineCost) || 0) * 100);
-    const priceCents =
+    const costCents = Math.max(0, newLineCostCents);
+    const parsedPrice =
       newLinePrice.trim() !== ''
-        ? Math.round((Number.parseFloat(newLinePrice) || 0) * 100)
-        : undefined;
-    const coreCents = Math.round((Number.parseFloat(newLineCore) || 0) * 100);
+        ? parseCurrencyInputToCents(newLinePrice)
+        : null;
+    const priceCents =
+      parsedPrice !== null ? Number(parsedPrice) : undefined;
+    const coreCents = Math.max(0, newLineCoreCents);
 
     await onAddLineItem({
       job_id: jobId,
@@ -306,9 +317,9 @@ export function RoLineItemGrid({
     setNewLineDesc('');
     setNewLineSku('');
     setNewLineQtyOrHrs('1');
-    setNewLineCost('0.00');
+    setNewLineCostCents(0);
     setNewLinePrice('');
-    setNewLineCore('0.00');
+    setNewLineCoreCents(0);
     setAddTargetJobId(null);
   }
 
@@ -317,7 +328,7 @@ export function RoLineItemGrid({
       data-testid="z2-ro-grid"
       tabIndex={0}
       onKeyDown={handleGridKeyDown}
-      className="flex flex-col gap-3 outline-none focus-visible:outline-none"
+      className="flex flex-col gap-3 min-w-0 w-full max-w-full outline-none focus-visible:outline-none"
     >
       {/* Top Grid Controls & `/` Canned Job Combobox */}
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -343,7 +354,7 @@ export function RoLineItemGrid({
             Add Blank Job
           </Button>
         </div>
-        <span className="text-[11px] text-[var(--text-muted)]">
+        <span className="text-xs text-[var(--text-muted)]">
           Nav Mode: ↑↓←→ move · [Enter] edit · [Tab] next · [/] canned job
         </span>
       </div>
@@ -353,11 +364,11 @@ export function RoLineItemGrid({
         <Card
           density="compact"
           padding="sm"
-          className="border-2 border-[var(--focus-ring)] bg-[var(--bg-surface)]"
+          className="min-w-0 w-full max-w-full border-2 border-[var(--focus-ring)] bg-[var(--bg-surface)]"
           data-testid="canned-job-combobox"
         >
           <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-            <div className="flex-1 min-w-[200px]">
+            <div className="flex-1 min-w-0 basis-[200px]">
               <Input
                 autoFocus
                 value={cannedQuery}
@@ -367,7 +378,7 @@ export function RoLineItemGrid({
                 data-testid="canned-job-search-input"
               />
             </div>
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5 min-w-0">
               <span className="text-xs font-semibold text-[var(--text-secondary)]">
                 Option Tier:
               </span>
@@ -377,13 +388,13 @@ export function RoLineItemGrid({
                   type="button"
                   onClick={() => setCannedOptionTier(tier)}
                   className={[
-                    'px-2 py-1 rounded text-[11px] font-bold border cursor-pointer',
+                    'px-2 py-1 rounded text-xs font-bold border cursor-pointer',
                     cannedOptionTier === tier
                       ? 'bg-[var(--accent-solid)] text-[var(--accent-solid-fg)] border-[var(--accent-solid)]'
                       : 'bg-[var(--bg-canvas)] text-[var(--text-secondary)] border-[var(--border-subtle)]',
                   ].join(' ')}
                 >
-                  {tier}
+                  {formatEnumDisplayLabel(JOB_TIER_LABELS, tier)}
                 </button>
               ))}
             </div>
@@ -416,7 +427,7 @@ export function RoLineItemGrid({
                       <span className="truncate">{cj.title}</span>
                     </div>
                     {cj.customer_description && (
-                      <div className="text-[11px] text-[var(--text-muted)] truncate mt-0.5">
+                      <div className="text-xs text-[var(--text-muted)] truncate mt-0.5">
                         {cj.customer_description}
                       </div>
                     )}
@@ -433,7 +444,7 @@ export function RoLineItemGrid({
 
       {/* Add Blank Job Inline Form */}
       {showAddJob && (
-        <Card density="compact" padding="sm">
+        <Card density="compact" padding="sm" className="min-w-0 w-full max-w-full">
           <form
             onSubmit={async (e) => {
               e.preventDefault();
@@ -447,7 +458,7 @@ export function RoLineItemGrid({
             }}
             className="flex flex-wrap items-end gap-2"
           >
-            <div className="flex-1 min-w-[200px]">
+            <div className="flex-1 min-w-0 basis-[200px]">
               <Input
                 label="New Job Title"
                 value={newJobTitle}
@@ -462,10 +473,10 @@ export function RoLineItemGrid({
                 onChange={(e) => setNewJobTier(e.target.value as JobOptionTier)}
                 className="min-h-[40px] px-2.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-sm"
               >
-                <option value="SINGLE">SINGLE</option>
-                <option value="GOOD">GOOD</option>
-                <option value="BETTER">BETTER</option>
-                <option value="BEST">BEST</option>
+                <option value="SINGLE">{JOB_TIER_LABELS.SINGLE}</option>
+                <option value="GOOD">{JOB_TIER_LABELS.GOOD}</option>
+                <option value="BETTER">{JOB_TIER_LABELS.BETTER}</option>
+                <option value="BEST">{JOB_TIER_LABELS.BEST}</option>
               </select>
             </div>
             <Button type="submit" variant="primary" size="md" loading={busy}>
@@ -498,7 +509,7 @@ export function RoLineItemGrid({
               density="compact"
               padding="none"
               className={[
-                'overflow-hidden',
+                'relative min-w-0 w-full max-w-full overflow-hidden',
                 isSelectedJob
                   ? 'border-[var(--accent-primary)]'
                   : 'border-[var(--border-subtle)]',
@@ -519,7 +530,7 @@ export function RoLineItemGrid({
                       solid
                       size="sm"
                     >
-                      {job.option_tier}
+                      {formatEnumDisplayLabel(JOB_TIER_LABELS, job.option_tier)}
                     </Badge>
                   )}
                   <Badge
@@ -532,7 +543,7 @@ export function RoLineItemGrid({
                     }
                     size="sm"
                   >
-                    {job.approval_status}
+                    {formatEnumDisplayLabel(APPROVAL_STATUS_LABELS, job.approval_status)}
                   </Badge>
                   {isSelectedJob && (
                     <Badge variant="accent" size="sm">
@@ -563,10 +574,10 @@ export function RoLineItemGrid({
               </div>
 
               {/* Line Items Table */}
-              <div className="overflow-x-auto">
+              <div className="relative w-full max-w-full min-w-0 overflow-x-auto">
                 <table className="w-full text-left border-collapse text-xs">
                   <thead>
-                    <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] text-[var(--text-muted)] uppercase">
+                    <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-muted)] uppercase">
                       <th className="py-1.5 px-2.5 w-[86px]">Type</th>
                       <th className="py-1.5 px-2.5">Description</th>
                       <th className="py-1.5 px-2 text-right w-[74px]">Qty/Hrs</th>
@@ -574,7 +585,9 @@ export function RoLineItemGrid({
                       <th className="py-1.5 px-2 text-right w-[86px]">Price</th>
                       <th className="py-1.5 px-2 text-center w-[42px]">Tax</th>
                       <th className="py-1.5 px-2.5 text-right w-[92px]">Total</th>
-                      <th className="py-1.5 px-2 w-[40px]" aria-label="Actions" />
+                      <th className="relative py-1.5 px-2 w-[40px]">
+                        <span className="sr-only">Remove</span>
+                      </th>
                     </tr>
                   </thead>
                   <tbody>
@@ -668,7 +681,7 @@ export function RoLineItemGrid({
                                     {li.description}
                                   </span>
                                   {li.sku && (
-                                    <span className="mono-code text-[10px] text-[var(--text-muted)] shrink-0">
+                                    <span className="mono-code text-xs text-[var(--text-muted)] shrink-0">
                                       {li.sku}
                                     </span>
                                   )}
@@ -728,9 +741,10 @@ export function RoLineItemGrid({
                               editingCell.col === 'cost' ? (
                                 <input
                                   autoFocus
-                                  type="number"
-                                  step="0.01"
+                                  type="text"
+                                  inputMode="decimal"
                                   value={editValue}
+                                  onFocus={(e) => e.currentTarget.select()}
                                   onChange={(e) => setEditValue(e.target.value)}
                                   onBlur={() => void commitEdit(li, 'cost', 'none')}
                                   onKeyDown={(e) => {
@@ -761,9 +775,10 @@ export function RoLineItemGrid({
                               editingCell.col === 'price' ? (
                                 <input
                                   autoFocus
-                                  type="number"
-                                  step="0.01"
+                                  type="text"
+                                  inputMode="decimal"
                                   value={editValue}
+                                  onFocus={(e) => e.currentTarget.select()}
                                   onChange={(e) => setEditValue(e.target.value)}
                                   onBlur={() => void commitEdit(li, 'price', 'none')}
                                   onKeyDown={(e) => {
@@ -811,7 +826,7 @@ export function RoLineItemGrid({
                             <td className="py-1 px-2.5 text-right tabular-nums font-bold text-[var(--text-primary)] whitespace-nowrap">
                               {formatCents(li.line_subtotal_cents)}
                               {li.core_price_cents > 0 && (
-                                <div className="text-[10px] font-medium text-[var(--monitor-fg)]">
+                                <div className="text-xs font-medium text-[var(--monitor-fg)]">
                                   +{formatCents(li.core_price_cents * li.qty)} core
                                 </div>
                               )}
@@ -844,25 +859,25 @@ export function RoLineItemGrid({
                   className="p-2.5 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] grid grid-cols-2 sm:grid-cols-12 gap-2 items-end"
                 >
                   <div className="sm:col-span-2">
-                    <label className="block text-[11px] font-semibold mb-0.5">
+                    <label className="block text-xs font-semibold mb-0.5">
                       Type
                     </label>
                     <select
                       value={newLineType}
                       onChange={(e) => setNewLineType(e.target.value as LineType)}
-                      className="w-full min-h-[34px] px-2 rounded border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-xs"
+                      className="w-full min-h-[40px] px-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-xs"
                     >
-                      <option value="PART">PART</option>
-                      <option value="REPAIR_LABOR">REPAIR_LABOR</option>
-                      <option value="DIAGNOSTIC_LABOR">DIAG_LABOR</option>
-                      <option value="SUBLET">SUBLET</option>
-                      <option value="SHOP_SUPPLY">SHOP_SUPPLY</option>
-                      <option value="HAZMAT_FEE">HAZMAT_FEE</option>
-                      <option value="CORE_DEPOSIT">CORE_DEPOSIT</option>
+                      <option value="PART">{LINE_TYPE_LABELS.PART}</option>
+                      <option value="REPAIR_LABOR">{LINE_TYPE_LABELS.REPAIR_LABOR}</option>
+                      <option value="DIAGNOSTIC_LABOR">{LINE_TYPE_LABELS.DIAGNOSTIC_LABOR}</option>
+                      <option value="SUBLET">{LINE_TYPE_LABELS.SUBLET}</option>
+                      <option value="SHOP_SUPPLY">{LINE_TYPE_LABELS.SHOP_SUPPLY}</option>
+                      <option value="HAZMAT_FEE">{LINE_TYPE_LABELS.HAZMAT_FEE}</option>
+                      <option value="CORE_DEPOSIT">{LINE_TYPE_LABELS.CORE_DEPOSIT}</option>
                     </select>
                   </div>
                   <div className="col-span-2 sm:col-span-4">
-                    <label className="block text-[11px] font-semibold mb-0.5">
+                    <label className="block text-xs font-semibold mb-0.5">
                       Description
                     </label>
                     <input
@@ -870,11 +885,11 @@ export function RoLineItemGrid({
                       value={newLineDesc}
                       onChange={(e) => setNewLineDesc(e.target.value)}
                       placeholder="e.g. Reman Brake Caliper"
-                      className="w-full min-h-[34px] px-2 rounded border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-xs"
+                      className="w-full min-h-[40px] px-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-xs"
                     />
                   </div>
                   <div className="sm:col-span-1">
-                    <label className="block text-[11px] font-semibold mb-0.5">
+                    <label className="block text-xs font-semibold mb-0.5">
                       {newLineType.includes('LABOR') ? 'Hrs' : 'Qty'}
                     </label>
                     <input
@@ -883,47 +898,38 @@ export function RoLineItemGrid({
                       min="0"
                       value={newLineQtyOrHrs}
                       onChange={(e) => setNewLineQtyOrHrs(e.target.value)}
-                      className="w-full min-h-[34px] px-2 rounded border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-xs tabular-nums"
+                      className="w-full min-h-[40px] px-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-xs tabular-nums"
                     />
                   </div>
                   <div className="sm:col-span-1">
-                    <label className="block text-[11px] font-semibold mb-0.5">
-                      Cost $
-                    </label>
-                    <input
-                      type="number"
-                      step="0.01"
-                      min="0"
-                      value={newLineCost}
-                      onChange={(e) => setNewLineCost(e.target.value)}
-                      className="w-full min-h-[34px] px-2 rounded border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-xs tabular-nums"
+                    <CurrencyInput
+                      label="Cost $"
+                      valueCents={newLineCostCents}
+                      onChangeCents={setNewLineCostCents}
+                      data-testid="ro-quick-add-cost"
                     />
                   </div>
                   <div className="sm:col-span-2">
-                    <label className="block text-[11px] font-semibold mb-0.5">
-                      Price $ (auto matrix if blank)
+                    <label className="block text-xs font-semibold mb-0.5">
+                      Price $ (blank = auto)
                     </label>
                     <input
-                      type="number"
-                      step="0.01"
-                      min="0"
+                      type="text"
+                      inputMode="decimal"
                       value={newLinePrice}
+                      onFocus={(e) => e.currentTarget.select()}
                       onChange={(e) => setNewLinePrice(e.target.value)}
                       placeholder="Auto"
-                      className="w-full min-h-[34px] px-2 rounded border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-xs tabular-nums"
+                      data-testid="ro-quick-add-price"
+                      className="w-full min-h-[40px] px-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-xs tabular-nums"
                     />
                   </div>
                   <div className="sm:col-span-1">
-                    <label className="block text-[11px] font-semibold mb-0.5">
-                      Core $
-                    </label>
-                    <input
-                      type="number"
-                      step="0.01"
-                      min="0"
-                      value={newLineCore}
-                      onChange={(e) => setNewLineCore(e.target.value)}
-                      className="w-full min-h-[34px] px-2 rounded border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-xs tabular-nums"
+                    <CurrencyInput
+                      label="Core $"
+                      valueCents={newLineCoreCents}
+                      onChangeCents={setNewLineCoreCents}
+                      data-testid="ro-quick-add-core"
                     />
                   </div>
                   <div className="sm:col-span-1 flex justify-end">

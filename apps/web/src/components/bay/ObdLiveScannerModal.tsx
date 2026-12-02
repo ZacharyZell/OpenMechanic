@@ -74,8 +74,8 @@ const TRANSPORT_OPTIONS: readonly {
 }[] = [
   { value: 'ANDROID_SPP', label: 'Android Bluetooth SPP', testId: 'obd-transport-android' },
   { value: 'WEB_BLE', label: 'Web Bluetooth BLE', testId: 'obd-transport-ble' },
-  { value: 'SIMULATOR', label: 'Simulator Demo Scan', testId: 'obd-transport-simulator' },
-  { value: 'MANUAL_PASTE', label: 'Raw ELM327 Hex Import', testId: 'obd-transport-manual' },
+  { value: 'SIMULATOR', label: 'Practice / Demo Vehicle Scan', testId: 'obd-transport-simulator' },
+  { value: 'MANUAL_PASTE', label: 'Import Scan File / Hex', testId: 'obd-transport-manual' },
 ];
 
 export function ObdLiveScannerModal({
@@ -451,7 +451,7 @@ export function ObdLiveScannerModal({
         </div>
       }
     >
-      <div className="flex flex-col gap-4 min-w-0">
+      <div className="flex flex-col gap-4 min-w-0 pb-24">
         {errorMsg && (
           <div
             role="alert"
@@ -513,16 +513,16 @@ export function ObdLiveScannerModal({
           )}
 
           <div className="flex flex-col gap-2 pt-2 border-t border-[var(--border-subtle)]">
-            <div className="text-xs font-bold uppercase tracking-wide text-[var(--text-secondary)]">
+            <div className="text-[13px] font-bold uppercase tracking-wide text-[var(--text-secondary)]">
               2. Select OBD-II Transport
             </div>
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
               {TRANSPORT_OPTIONS.map((opt) => (
                 <Button
                   key={opt.value}
                   type="button"
                   size="touch"
-                  className="min-h-[48px] text-xs sm:text-sm"
+                  className="w-full min-w-0 min-h-[48px] !whitespace-normal text-left justify-start text-[13px] sm:text-sm"
                   variant={transport === opt.value ? 'primary' : 'secondary'}
                   onClick={() => setTransport(opt.value)}
                   data-testid={opt.testId}
@@ -546,17 +546,17 @@ export function ObdLiveScannerModal({
                 </Badge>
               </div>
               {!androidAvailable ? (
-                <p className="text-xs sm:text-sm text-[var(--text-secondary)]">
+                <p className="text-[13px] sm:text-sm text-[var(--text-secondary)]">
                   Native classic Bluetooth SPP RFCOMM dongles require the OpenMechanic Bay Android APK. Use{' '}
-                  <strong>Web Bluetooth BLE</strong>, <strong>Simulator Demo Scan</strong>, or{' '}
-                  <strong>Raw ELM327 Hex Import</strong> in desktop/tablet browsers.
+                  <strong>Web Bluetooth BLE</strong>, <strong>Practice / Demo Vehicle Scan</strong>, or{' '}
+                  <strong>Import Scan File / Hex</strong> in desktop/tablet browsers.
                 </p>
               ) : (
                 <div className="flex flex-col sm:flex-row sm:items-end gap-2">
-                  <div className="flex-1 flex flex-col gap-1">
+                  <div className="flex-1 min-w-0 flex flex-col gap-1">
                     <label
                       htmlFor="android-spp-device-select"
-                      className="text-xs font-semibold text-[var(--text-secondary)]"
+                      className="text-[13px] font-semibold text-[var(--text-secondary)]"
                     >
                       Paired OBD-II Adapter
                     </label>
@@ -564,7 +564,7 @@ export function ObdLiveScannerModal({
                       id="android-spp-device-select"
                       value={selectedDeviceAddr}
                       onChange={(e) => setSelectedDeviceAddr(e.target.value)}
-                      className="min-h-[48px] rounded-lg border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-sm text-[var(--text-primary)]"
+                      className="w-full min-w-0 min-h-[48px] rounded-lg border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-base md:text-sm text-[var(--text-primary)]"
                     >
                       {pairedDevices.length === 0 && (
                         <option value="">No paired Bluetooth adapters found</option>
@@ -633,30 +633,30 @@ export function ObdLiveScannerModal({
                   </Button>
                 </div>
               ) : (
-                <p className="text-xs sm:text-sm text-[var(--text-secondary)]">
+                <p className="text-[13px] sm:text-sm text-[var(--text-secondary)]">
                   Web Bluetooth requires Chrome, Edge, or Android WebView over HTTPS (`localhost`). Use{' '}
-                  <strong>Simulator Demo Scan</strong> or <strong>Raw ELM327 Hex Import</strong> here.
+                  <strong>Practice / Demo Vehicle Scan</strong> or <strong>Import Scan File / Hex</strong> here.
                 </p>
               )}
             </div>
           )}
 
           {transport === 'SIMULATOR' && (
-            <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 flex flex-col gap-3">
-              <div className="flex flex-col sm:flex-row sm:items-end gap-3">
-                <div className="flex-1 flex flex-col gap-1">
+            <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 flex flex-col gap-3 min-w-0">
+              <div className="flex flex-col sm:flex-row sm:items-end gap-3 min-w-0">
+                <div className="flex-1 min-w-0 flex flex-col gap-1">
                   <label
                     htmlFor="obd-simulator-preset-select"
-                    className="text-xs font-semibold text-[var(--text-secondary)]"
+                    className="text-[13px] font-semibold text-[var(--text-secondary)]"
                   >
-                    Deterministic SAE J1979 Simulator Scenario
+                    Practice / Demo Vehicle Scan
                   </label>
                   <select
                     id="obd-simulator-preset-select"
                     value={simulatorPreset}
                     onChange={(e) => setSimulatorPreset(e.target.value as Elm327SimulatorPreset)}
                     data-testid="obd-simulator-preset-select"
-                    className="min-h-[48px] rounded-lg border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-sm text-[var(--text-primary)]"
+                    className="w-full min-w-0 min-h-[48px] rounded-lg border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-base md:text-sm text-[var(--text-primary)]"
                   >
                     {SIMULATOR_PRESET_OPTIONS.map((opt) => (
                       <option key={opt.preset} value={opt.preset}>
@@ -669,16 +669,16 @@ export function ObdLiveScannerModal({
                   type="button"
                   variant="primary"
                   size="touch"
-                  className="min-h-[48px]"
+                  className="w-full sm:w-auto min-h-[48px] !whitespace-normal"
                   loading={scanning}
                   onClick={() => void handleRunSimulator()}
                   leftIcon={<Play className="h-4 w-4" aria-hidden="true" />}
                   data-testid="obd-run-simulator-btn"
                 >
-                  Run Simulator Scan &amp; Save
+                  Run Demo Scan &amp; Save
                 </Button>
               </div>
-              <p className="text-xs text-[var(--text-secondary)]">
+              <p className="text-[13px] text-[var(--text-secondary)]">
                 {SIMULATOR_PRESET_OPTIONS.find((o) => o.preset === simulatorPreset)?.summary}
               </p>
             </div>
@@ -690,6 +690,7 @@ export function ObdLiveScannerModal({
               className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 flex flex-col gap-2.5"
             >
               <Input
+                touchSize
                 label="Adapter / Scanner Label"
                 value={manualAdapterName}
                 onChange={(e) => setManualAdapterName(e.target.value)}
@@ -828,7 +829,7 @@ export function ObdLiveScannerModal({
               {/* Key ECU Telemetry Cards */}
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 tabular-nums">
                 <div className="rounded-xl border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] p-3">
-                  <div className="text-[11px] font-semibold text-[var(--text-muted)] flex items-center gap-1">
+                  <div className="text-[13px] font-semibold text-[var(--text-muted)] flex items-center gap-1">
                     <BatteryCharging className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>Battery (ATRV)</span>
                   </div>
@@ -841,7 +842,7 @@ export function ObdLiveScannerModal({
                 </div>
 
                 <div className="rounded-xl border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] p-3">
-                  <div className="text-[11px] font-semibold text-[var(--text-muted)] flex items-center gap-1">
+                  <div className="text-[13px] font-semibold text-[var(--text-muted)] flex items-center gap-1">
                     <Cpu className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>MIL Status</span>
                   </div>
@@ -858,7 +859,7 @@ export function ObdLiveScannerModal({
                 </div>
 
                 <div className="rounded-xl border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] p-3">
-                  <div className="text-[11px] font-semibold text-[var(--text-muted)] flex items-center gap-1">
+                  <div className="text-[13px] font-semibold text-[var(--text-muted)] flex items-center gap-1">
                     <Gauge className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>ECU Odometer</span>
                   </div>
@@ -870,10 +871,10 @@ export function ObdLiveScannerModal({
                 </div>
 
                 <div className="rounded-xl border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] p-3">
-                  <div className="text-[11px] font-semibold text-[var(--text-muted)]">
+                  <div className="text-[13px] font-semibold text-[var(--text-muted)]">
                     ECU VIN
                   </div>
-                  <div className="text-xs font-bold mono-code text-[var(--text-primary)] mt-1 break-all">
+                  <div className="text-[13px] font-bold mono-code text-[var(--text-primary)] mt-1 break-all">
                     {activeScan.ecu_vin ?? 'Not Reported'}
                   </div>
                 </div>
@@ -1106,15 +1107,15 @@ export function ObdLiveScannerModal({
                         >
                           {s.scan_phase.replace('_', ' ')}
                         </Badge>
-                        <span className="text-[11px] text-[var(--text-muted)] tabular-nums">
+                        <span className="text-[13px] text-[var(--text-muted)] tabular-nums">
                           {new Date(s.created_at).toLocaleTimeString()}
                         </span>
                       </div>
-                      <div className="text-xs font-semibold text-[var(--text-primary)] tabular-nums">
+                      <div className="text-[13px] font-semibold text-[var(--text-primary)] tabular-nums">
                         {s.dtcs.length} DTCs · {formatBatteryMv(s.battery_voltage_mv)} ·{' '}
                         {s.mil_on ? 'MIL ON' : 'MIL OFF'}
                       </div>
-                      <div className="text-[11px] text-[var(--text-secondary)] truncate">
+                      <div className="text-[13px] text-[var(--text-secondary)] truncate">
                         {s.transport_type} · {s.adapter_name || 'ELM327'}
                       </div>
                     </button>

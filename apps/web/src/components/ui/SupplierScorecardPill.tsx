@@ -80,7 +80,7 @@ export function SupplierScorecardPill({
           color: sla.fg,
           borderColor: sla.border,
         }}
-        className="inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-bold whitespace-nowrap"
+        className="inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-bold whitespace-nowrap"
       >
         <SlaIcon className="h-3 w-3 shrink-0" aria-hidden="true" />
         <span>
@@ -93,13 +93,13 @@ export function SupplierScorecardPill({
       {!compact &&
         fitmentAccuracyPct !== null &&
         fitmentAccuracyPct !== undefined && (
-          <span className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface-alt)] text-[var(--text-primary)] px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap">
+          <span className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface-alt)] text-[var(--text-primary)] px-2 py-0.5 text-xs font-semibold whitespace-nowrap">
             <span>{Math.round(fitmentAccuracyPct)}% Fitment</span>
           </span>
         )}
 
       {(distanceMiles != null || hotshotEtaMinutes != null) && (
-        <span className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap">
+        <span className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] px-2 py-0.5 text-xs font-semibold whitespace-nowrap">
           <MapPin className="h-3 w-3 shrink-0" aria-hidden="true" />
           <span>
             {distanceMiles != null ? `${distanceMiles.toFixed(1)} mi` : ''}

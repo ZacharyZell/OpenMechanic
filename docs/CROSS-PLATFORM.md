@@ -371,3 +371,18 @@ OpenMechanic V1.24 (`v0.24.0`) adds **`/counter/go-live`** (`Shop Office -> Go-L
 - **REST API Endpoints (`apps/api/src/routes/golive.ts`) & Native Android `1.24.0`:**
   - Endpoints: `GET /v1/golive/readiness`, `POST /v1/golive/backup-drill`, `POST /v1/golive/import-dry-run`, `GET /v1/golive/print-calibration/:format`
   - Android parity: Bumps `apps/android/app/build.gradle.kts` to `versionName = "1.24.0"` (`versionCode = 12400`) alongside the `/tmp/openmechanic-v0.24.0` Android APK build output.
+
+---
+
+## 25. Plain-English UX Hardening, Tech Shift Clock & HD Safety Gates (`v0.25.0`)
+
+OpenMechanic V1.25 (`v0.25.0` / `Z70`) polishes every advisor, technician, customer, and fleet workflow for everyday usability across desktop, tablet, foldable phones (`344px`–`390px`), and the native Android wrapper:
+
+- **`Simple` 9-Link Counter Navigation & `TECH` Guard:** Counter `Simple` mode highlights the 9 everyday links (`Cars in Shop`, `Appointments`, `Customers & Fleet`, `Parts & Cores`, `SMS Inbox`, `Payroll`, `Money & Reports`, `Multi-Location`, `Shop Settings`) while tucking secondary utilities inside **More Shop Tools**, and enforces strict `TECH` role route guards so technicians stay scoped to `/bay` workbench & bay tools.
+- **Technician Shift Clock-In & Meal/Rest Break Engine (`0025_v125_ux_hardening.sql`):** Technicians clock into shifts, toggle **Rest Break** / **Meal Break**, and clock out directly from `/bay` (`344px` foldable and desktop/tablet) via `POST /v1/tech/shift/clock-in`, `POST /v1/tech/shift/clock-out`, `POST /v1/tech/shift/break-start`, and `POST /v1/tech/shift/break-end`, backed by `uq_tech_time_entries_single_active_shift` (preventing concurrent active shift duplicates) and honest `Clocked hrs incomplete` badges on `/counter/reports`.
+- **Repair Info HD Torque Safety Gate (`/counter/repair-info` & `/bay`):** Procedures display a prominent **Generic Shop Reference — Verify Vehicle-Specific Torque in OEM / ALLDATA / Mitchell 1 Before Tightening** safety gate banner and electrical isolation warnings above procedural checklists.
+- **Plain-English Portals, Estimate Previews & Kiosk Photo Security (`kiosk_walkaround_photos`):**
+  - Counter `Review & Send Estimate` previews show explicit Parts/Labor/Tax/Grand Total currency lines and exact SMS text before sending; **Money & Shop Reports** surfaces **Who Owes Me Money (Unpaid Invoices / A/R)** with overdue sorting.
+  - Customer Approval (`/approve/:token`), After-Hours Kiosk (`/kiosk/[slug]`), and Fleet PO (`/fleet/[token]`) portals render crisp `390px` mobile cards with inline validation (`>= 44x44px` touch targets, `>= 16px` mobile inputs, `0` `< 12px` operational text, and `0` `@axe-core/playwright` violations across 13 Light/Dark routes).
+  - Public walkaround photo uploads (`POST /v1/public/kiosk/:slug/photos` & `GET /v1/public/kiosk/:slug/photos/:photoId`) enforce a `2 MB` cap, magic-byte PNG/JPEG/WEBP verification (blocking SVG/HTML), `X-Content-Type-Options: nosniff`, `kiosk_walkaround_photos` `ENABLE + FORCE ROW LEVEL SECURITY` (`22P02`-safe, `om_portal` isolation, `idx_kiosk_walkaround_photos_shop_created` `0.044 ms`), and rate limits.
+- **Native Android App Parity (`1.25.0` / `versionCode 12500`):** Bumps `apps/android/app/build.gradle.kts` to `versionName = "1.25.0"` (`versionCode = 12500`) alongside the `/tmp/openmechanic-v0.25.0` Android APK build pipeline (`53` Vitest files / `292` tests, `26` E2E specs / `68` tests, `46` RLS/EXPLAIN checks).

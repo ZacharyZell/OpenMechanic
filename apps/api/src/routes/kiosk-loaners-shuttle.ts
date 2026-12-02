@@ -11,10 +11,12 @@ import {
   KioskLoanersShuttleSummaryDtoSchema,
   LoanerAgreementDtoSchema,
   LoanerVehicleDtoSchema,
+  normalizeUsPhoneToE164,
   normalizeVin,
   PatchKioskDropoffStatusBodySchema,
   PatchLoanerVehicleBodySchema,
   PatchShuttleRequestStatusBodySchema,
+  PublicKioskPhotoUploadResponseSchema,
   PublicKioskReceiptDtoSchema,
   PublicKioskShopInfoDtoSchema,
   PublicKioskSubmitBodySchema,
@@ -457,7 +459,8 @@ export function registerKioskLoanersShuttleRoutes(
         throw new ApiError(400, 'UNSAFE_SIGNATURE_SVG', svgCheck.reason);
       }
 
-      const normalizedPhone = normalizeUsPhone(body.customer_phone);
+      const normalizedPhone =
+        normalizeUsPhoneToE164(body.customer_phone) ?? normalizeUsPhone(body.customer_phone);
       const normalizedVin = body.vin ? normalizeVin(body.vin) : null;
       const authorizedAt = new Date().toISOString();
 
@@ -1866,5 +1869,144 @@ export function registerKioskLoanersShuttleRoutes(
       status: shuttleReq.status,
     });
     return reply.send({ request: shuttleReq });
+  });
+
+  // --------------------------------------------------------------------------
+  // 8. Public Kiosk Walkaround Photo Upload & Secure Blob Serve
+  // --------------------------------------------------------------------------
+  const detectImageMimeByMagicBytes = (
+    buf: Buffer,
+  ): 'image/png' | 'image/jpeg' | 'image/webp' | null => {
+    if (
+      buf.length >= 8 &&
+      buf[0] === 0x89 &&
+      buf[1] === 0x50 &&
+      buf[2] === 0x4e &&
+      buf[3] === 0x47 &&
+      buf[4] === 0x0d &&
+      buf[5] === 0x0a &&
+      buf[6] === 0x1a &&
+      buf[7] === 0x0a
+    ) {
+      return 'image/png';
+    }
+    if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+      return 'image/jpeg';
+    }
+    if (
+      buf.length >= 12 &&
+      buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+      buf.subarray(8, 12).toString('ascii') === 'WEBP'
+    ) {
+      return 'image/webp';
+    }
+    return null;
+  };
+
+  app.post(
+    '/v1/public/kiosk/:slug/photos',
+    { bodyLimit: 2_500_000 },
+    async (request, reply) => {
+      const { slug } = request.params as { slug: string };
+      const rateKey = `photo:${request.ip}:${slug.trim().toLowerCase()}`;
+      const nowMs = Date.now();
+      const recent = (kioskSlidingWindow.get(rateKey) ?? []).filter(
+        (ts) => nowMs - ts < PUBLIC_KIOSK_RATE_WINDOW_MS,
+      );
+      if (recent.length >= Math.max(maxPublicKioskRequests * 2, 30)) {
+        throw new ApiError(
+          429,
+          'KIOSK_RATE_LIMITED',
+          'Too many photo uploads from this address; please try again shortly',
+        );
+      }
+      recent.push(nowMs);
+      kioskSlidingWindow.set(rateKey, recent);
+
+      const shop = await resolvePublicKioskShop(ctx, slug);
+
+      let bytes: Buffer;
+      if (Buffer.isBuffer(request.body)) {
+        bytes = request.body;
+      } else if (request.body && typeof request.body === 'object') {
+        const rec = request.body as Record<string, unknown>;
+        const rawStr =
+          typeof rec['data_base64'] === 'string'
+            ? rec['data_base64']
+            : typeof rec['data_url'] === 'string'
+              ? rec['data_url']
+              : '';
+        const cleaned = rawStr.includes(',') ? rawStr.split(',')[1] ?? '' : rawStr;
+        bytes = Buffer.from(cleaned, 'base64');
+      } else {
+        throw new ApiError(
+          400,
+          'UNSUPPORTED_IMAGE_FORMAT',
+          'Upload a PNG, JPEG, or WEBP photo',
+        );
+      }
+
+      if (bytes.length === 0) {
+        throw new ApiError(400, 'EMPTY_IMAGE', 'Photo upload cannot be empty');
+      }
+      if (bytes.length > 2_097_152) {
+        throw new ApiError(413, 'PAYLOAD_TOO_LARGE', 'Walkaround photo must be 2 MB or smaller');
+      }
+
+      const detectedMime = detectImageMimeByMagicBytes(bytes);
+      if (!detectedMime) {
+        throw new ApiError(
+          400,
+          'UNSUPPORTED_IMAGE_FORMAT',
+          'Only PNG, JPEG, and WEBP walkaround photos are allowed',
+        );
+      }
+
+      const created = await runTenantTx(ctx, shop.shop_id, 'portal_guest', async (client) => {
+        const ins = await client.query<{ id: string }>(
+          `INSERT INTO kiosk_walkaround_photos (shop_id, mime_type, byte_size, blob_bytes)
+           VALUES ($1, $2, $3, $4)
+           RETURNING id`,
+          [shop.shop_id, detectedMime, bytes.length, bytes],
+        );
+        return ins.rows[0]!;
+      });
+
+      const safeSlug = encodeURIComponent(shop.public_slug || slug);
+      const resp = PublicKioskPhotoUploadResponseSchema.parse({
+        photo_id: created.id,
+        url_or_key: `/api/v1/public/kiosk/${safeSlug}/photos/${created.id}`,
+        mime_type: detectedMime,
+        byte_size: bytes.length,
+      });
+      return reply.code(201).send(resp);
+    },
+  );
+
+  app.get('/v1/public/kiosk/:slug/photos/:photoId', async (request, reply) => {
+    const { slug, photoId } = request.params as { slug: string; photoId: string };
+    const validPhotoId = UuidSchema.parse(photoId);
+    const shop = await resolvePublicKioskShop(ctx, slug);
+
+    const row = await runTenantTx(ctx, shop.shop_id, 'portal_guest', async (client) => {
+      const res = await client.query<{ mime_type: string; blob_bytes: Buffer }>(
+        `SELECT mime_type, blob_bytes
+         FROM kiosk_walkaround_photos
+         WHERE id = $1 AND shop_id = $2
+         LIMIT 1`,
+        [validPhotoId, shop.shop_id],
+      );
+      return res.rows[0] ?? null;
+    });
+
+    if (!row) {
+      throw new ApiError(404, 'PHOTO_NOT_FOUND', 'Walkaround photo not found');
+    }
+
+    return reply
+      .header('Content-Type', row.mime_type)
+      .header('X-Content-Type-Options', 'nosniff')
+      .header('Cache-Control', 'private, max-age=3600')
+      .send(row.blob_bytes);
   });
 }

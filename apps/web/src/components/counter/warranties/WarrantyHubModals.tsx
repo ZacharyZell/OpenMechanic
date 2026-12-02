@@ -1028,7 +1028,7 @@ export function WarrantyClaimModal({
             </div>
           </div>
           <div>
-            <div className="text-[var(--text-muted)]">Warranty Payable (WARRANTY_ESC)</div>
+            <div className="text-[var(--text-muted)]">Warranty Escrow Payable</div>
             <div className="font-extrabold text-[var(--pass-fg)]">
               {formatCentsBigInt(split.warrantyPayableCents)}
             </div>
@@ -1141,7 +1141,7 @@ export function WarrantySplitPayModal({
             leftIcon={<Receipt className="h-4 w-4" aria-hidden="true" />}
             data-testid="warranty-split-pay-confirm-btn"
           >
-            Post WARRANTY_ESC Split Payment
+            Post Warranty Split Payment
           </Button>
         </div>
       }
@@ -1168,7 +1168,7 @@ export function WarrantySplitPayModal({
             </div>
           </div>
           <div>
-            <div className="text-[var(--text-muted)]">Warranty (WARRANTY_ESC)</div>
+            <div className="text-[var(--text-muted)]">Warranty Escrow</div>
             <div className="font-extrabold text-[var(--pass-fg)]">
               {formatCentsBigInt(claim.warranty_payable_cents)}
             </div>

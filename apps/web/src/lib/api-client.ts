@@ -27,6 +27,7 @@ import type {
   CsvDryRunIssue,
   CsvDryRunPreviewRow,
   CsvDryRunResponse,
+  CustomerApprovalPreviewDto,
   CommercialComponentLocationEntry,
   CommercialHydrateBody,
   CommercialHydrateKind,
@@ -337,6 +338,9 @@ import type {
   SyncSubletToRoBody,
   TaxCategory,
   TeamMemberScheduleDto,
+  TechPendingWeekSummaryDto,
+  TechShiftEntryDto,
+  TechShiftStateDto,
   TechTimeEntry,
   TenderType,
   TeardownMeta,
@@ -382,6 +386,9 @@ import type {
   RunBackupDrillResponse,
   ShipInterShopTransferBody,
   ShipInterShopTransferLineInput,
+  ShiftBreakBody,
+  ShiftBreakKind,
+  ShiftClockBody,
   ShuttleDirection,
   ShuttleRequestDto,
   ShuttleRequestStatus,
@@ -698,6 +705,13 @@ export type {
   RunBackupDrillResponse,
   ShipInterShopTransferBody,
   ShipInterShopTransferLineInput,
+  ShiftBreakBody,
+  ShiftBreakKind,
+  ShiftClockBody,
+  CustomerApprovalPreviewDto,
+  TechPendingWeekSummaryDto,
+  TechShiftEntryDto,
+  TechShiftStateDto,
   ShuttleDirection,
   ShuttleRequestDto,
   ShuttleRequestStatus,
@@ -1514,6 +1528,8 @@ export interface KpiReportResponse {
   to: string;
   ro_count: number;
   closed_invoice_count: number;
+  invoiced_revenue_cents?: number;
+  estimated_pipeline_cents?: number;
   aro_cents: number;
   parts_retail_cents: number;
   parts_cost_cents: number;
@@ -1542,6 +1558,7 @@ export interface TechPayrollSummaryRow {
   clocked_minutes: number;
   non_productive_minutes: number;
   efficiency_pct: number;
+  clocked_incomplete?: boolean;
   flat_rate_cents: number | null;
   hourly_base_rate_cents: number | null;
 }
@@ -1558,6 +1575,8 @@ export interface ArAgingRow {
   customer_name: string;
   customer_type: 'RETAIL' | 'FLEET';
   payment_terms_days: number;
+  net_terms_days?: number;
+  is_overdue?: boolean;
   fleet_credit_limit_cents: number | null;
   current_cents: number;
   days_1_30_cents: number;
@@ -2302,9 +2321,18 @@ export const dispatchApi = {
       qs.set('is_waiter', String(params.is_waiter));
     if (params?.q) qs.set('q', params.q);
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return apiFetch<{ cards: DispatchCard[]; repair_orders?: DispatchCard[] }>(
-      `/v1/dispatch${suffix}`,
-    );
+    return apiFetch<{
+      cards: DispatchCard[];
+      repair_orders?: DispatchCard[];
+      open_wip_cents?: number;
+      pending_kiosk_dropoffs_count?: number;
+      pending_kiosk_dropoffs?: Array<{
+        id: string;
+        key_tag_code: string;
+        status: string;
+        customer_name?: string;
+      }>;
+    }>(`/v1/dispatch${suffix}`);
   },
 };
 
@@ -2411,6 +2439,15 @@ export const roApi = {
       method: 'POST',
       body: input ?? {},
     }),
+  getApprovalPreview: (roId: string) =>
+    apiFetch<CustomerApprovalPreviewDto>(
+      `/v1/repair-orders/${encodeURIComponent(roId)}/approval-preview`,
+    ),
+  reissueApprovalLink: (roId: string) =>
+    apiFetch<CustomerApprovalPreviewDto>(
+      `/v1/repair-orders/${encodeURIComponent(roId)}/reissue-approval-link`,
+      { method: 'POST', body: {} },
+    ),
   recordManualAuthorization: (
     roId: string,
     input: {
@@ -2677,7 +2714,31 @@ export const bayApi = {
       `/v1/tech/jobs/${jobId}/flag-complete`,
       { method: 'POST', body: { flagged_hours: flaggedHours } },
     ),
-  getTimecard: () => apiFetch<TechTimecardResponse>('/v1/tech/timecard'),
+  getTimecard: () =>
+    apiFetch<TechTimecardResponse & Partial<TechShiftStateDto>>('/v1/tech/timecard'),
+  clockInShift: (body: ShiftClockBody = {}) =>
+    apiFetch<{ already_active: boolean; shift_entry: TechShiftEntryDto } & TechShiftStateDto>(
+      '/v1/tech/shift/clock-in',
+      { method: 'POST', body },
+    ),
+  clockOutShift: (body: ShiftClockBody = {}) =>
+    apiFetch<
+      {
+        shift_entry: TechShiftEntryDto;
+        closed_job_timers: number;
+        closed_breaks: number;
+      } & TechShiftStateDto
+    >('/v1/tech/shift/clock-out', { method: 'POST', body }),
+  startBreak: (body: ShiftBreakBody = { break_kind: 'REST_BREAK' }) =>
+    apiFetch<{ break_entry: TechShiftEntryDto } & TechShiftStateDto>(
+      '/v1/tech/shift/break-start',
+      { method: 'POST', body },
+    ),
+  endBreak: () =>
+    apiFetch<{ break_entry: TechShiftEntryDto } & TechShiftStateDto>(
+      '/v1/tech/shift/break-end',
+      { method: 'POST', body: {} },
+    ),
 };
 
 export const portalApi = {
@@ -4766,9 +4827,10 @@ export interface FleetActiveRoSummary {
   status?: string;
   lane?: string;
   lane_status?: string;
+  status_label?: string;
 }
 
-export interface FleetStaffVehicleDetail extends FleetPortalVehicleDTO {
+export interface FleetStaffVehicleDetail extends Omit<FleetPortalVehicleDTO, 'active_ro'> {
   active_ro?: FleetActiveRoSummary | null;
   active_ros?: FleetActiveRoSummary[];
 }

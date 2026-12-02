@@ -356,7 +356,7 @@ export function RoRightSplitPane({
     <Card
       density="compact"
       padding="none"
-      className="flex flex-col overflow-hidden border-[var(--border-strong)]"
+      className="flex flex-col min-w-0 w-full max-w-full overflow-hidden border-[var(--border-strong)]"
     >
       {/* Pane Tabs */}
       <div
@@ -400,7 +400,7 @@ export function RoRightSplitPane({
         {/* TAB 1: PARTS LOOKUP + MARKETPLACE (V1.7) */}
         {activeTab === 'parts' && (
           <>
-            <div className="inline-flex rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface-alt)] p-0.5 self-start">
+            <div className="inline-flex flex-wrap max-w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface-alt)] p-0.5 self-start">
               <button
                 type="button"
                 onClick={() => setPartsSubMode('marketplace')}
@@ -467,7 +467,7 @@ export function RoRightSplitPane({
               />
               {vendors.length > 0 && (
                 <div className="flex items-center gap-2">
-                  <span className="text-[11px] font-semibold text-[var(--text-muted)] shrink-0">
+                  <span className="text-xs font-semibold text-[var(--text-muted)] shrink-0">
                     PO Vendor:
                   </span>
                   <select
@@ -510,7 +510,7 @@ export function RoRightSplitPane({
                         <div className="text-xs font-bold text-[var(--text-primary)] truncate">
                           {item.description}
                         </div>
-                        <div className="text-[11px] text-[var(--text-muted)] flex flex-wrap gap-2 mt-0.5">
+                        <div className="text-xs text-[var(--text-muted)] flex flex-wrap gap-2 mt-0.5">
                           <span className="mono-code">{item.sku}</span>
                           {item.brand && <span>{item.brand}</span>}
                           {item.vendor_name && <span>{item.vendor_name}</span>}
@@ -539,7 +539,7 @@ export function RoRightSplitPane({
                     </div>
 
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[var(--border-subtle)]">
-                      <span className="tabular-nums text-[11px] text-[var(--text-secondary)]">
+                      <span className="tabular-nums text-xs text-[var(--text-secondary)]">
                         Cost {formatCents(item.unit_cost_cents)} &rarr; Matrix{' '}
                         <strong className="text-[var(--text-primary)]">
                           {formatCents(item.matrix_retail_cents)}
@@ -627,7 +627,7 @@ export function RoRightSplitPane({
                   </a>
                 ))}
               </div>
-              <p className="text-[11px] text-[var(--text-muted)] mt-1">
+              <p className="text-xs text-[var(--text-muted)] mt-1">
                 Direct launcher URLs only — zero scraping or credential proxying.
               </p>
             </div>
@@ -660,7 +660,7 @@ export function RoRightSplitPane({
                       <div className="mono-code font-bold text-[var(--urgent-fg)]">
                         {rec.campaignNumber} · {rec.component}
                       </div>
-                      <p className="text-[11px] text-[var(--text-secondary)] mt-0.5 line-clamp-3">
+                      <p className="text-xs text-[var(--text-secondary)] mt-0.5 line-clamp-3">
                         {rec.summary}
                       </p>
                     </div>
@@ -739,7 +739,7 @@ export function RoRightSplitPane({
                     type="file"
                     accept=".pdf,.txt,.md"
                     onChange={(e) => setFsmFile(e.target.files?.[0] ?? null)}
-                    className="text-[11px] text-[var(--text-secondary)]"
+                    className="text-xs text-[var(--text-secondary)]"
                   />
                   <Button
                     type="submit"
@@ -789,12 +789,12 @@ export function RoRightSplitPane({
                       <div className="font-bold text-[var(--accent-primary)] flex justify-between gap-2">
                         <span>{hit.title}</span>
                         {hit.pageNumber && (
-                          <span className="mono-code text-[10px]">
+                          <span className="mono-code text-xs">
                             p.{hit.pageNumber}
                           </span>
                         )}
                       </div>
-                      <p className="text-[11px] text-[var(--text-secondary)] mt-0.5">
+                      <p className="text-xs text-[var(--text-secondary)] mt-0.5">
                         {hit.excerpt}
                       </p>
                     </div>
@@ -807,7 +807,7 @@ export function RoRightSplitPane({
                   {fsmManuals.map((m) => (
                     <div
                       key={m.id}
-                      className="rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px]"
+                      className="rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1.5 flex items-center justify-between gap-2 text-xs"
                     >
                       <span className="truncate font-medium">
                         {m.title}
@@ -867,7 +867,7 @@ export function RoRightSplitPane({
                       </div>
 
                       {item.measurement_text && (
-                        <div className="text-[11px] font-semibold tabular-nums text-[var(--text-secondary)]">
+                        <div className="text-xs font-semibold tabular-nums text-[var(--text-secondary)]">
                           Measurement: {item.measurement_text}
                         </div>
                       )}
@@ -894,7 +894,7 @@ export function RoRightSplitPane({
                                   className="w-full h-full object-cover"
                                 />
                               ) : (
-                                <span className="w-full h-full flex items-center justify-center text-[10px] font-bold">
+                                <span className="w-full h-full flex items-center justify-center text-xs font-bold">
                                   VIDEO
                                 </span>
                               )}

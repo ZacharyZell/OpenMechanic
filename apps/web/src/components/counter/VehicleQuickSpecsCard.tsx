@@ -245,7 +245,9 @@ export function VehicleQuickSpecsCard({
           label: 'Oil & Capacity',
           value: [
             spec.oil_viscosity,
-            spec.oil_capacity_quarts !== null ? `${spec.oil_capacity_quarts} qt` : null,
+            spec.oil_capacity_quarts !== null && spec.oil_capacity_quarts !== undefined
+              ? `${String(spec.oil_capacity_quarts).replace(/\s*qt$/i, '').trim()} qt`
+              : null,
           ]
             .filter(Boolean)
             .join(' · '),
@@ -309,9 +311,9 @@ export function VehicleQuickSpecsCard({
         density={compact ? 'compact' : 'touch'}
         padding="md"
         data-testid="z42-vehicle-quick-specs"
-        className="flex flex-col gap-3"
+        className="flex flex-col gap-3 min-w-0 w-full max-w-full"
       >
-        <CardHeader className="mb-0">
+        <CardHeader className="mb-0 flex-wrap">
           <div className="flex items-center gap-2 min-w-0">
             <Gauge
               className="h-4 w-4 text-[var(--accent-primary)] shrink-0"
@@ -322,12 +324,12 @@ export function VehicleQuickSpecsCard({
               {make && model ? ` · ${year ?? ''} ${make} ${model}`.trim() : ''}
             </CardTitle>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2">
             {make && model && (
               <Link
                 href={`/counter/data-hub?make=${encodeURIComponent(make)}&model=${encodeURIComponent(model)}${year ? `&year=${year}` : ''}${engine ? `&engine=${encodeURIComponent(engine)}` : ''}`}
                 data-testid="quick-spec-data-hub-link"
-                className="inline-flex items-center gap-1 min-h-[30px] px-2.5 rounded-md border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-xs font-semibold text-[var(--accent-primary)] hover:bg-[var(--bg-surface-alt)]"
+                className="inline-flex items-center gap-1 min-h-[44px] px-3 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[13px] font-semibold text-[var(--accent-primary)] hover:bg-[var(--bg-surface-alt)]"
               >
                 <Database className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>Data Hub</span>
@@ -336,7 +338,8 @@ export function VehicleQuickSpecsCard({
             <Button
               type="button"
               variant="secondary"
-              size="compact"
+              size="md"
+              className="min-h-[44px]"
               onClick={openEditor}
               leftIcon={
                 spec ? (
@@ -353,11 +356,11 @@ export function VehicleQuickSpecsCard({
         </CardHeader>
 
         {loading ? (
-          <div className="text-xs text-[var(--text-muted)] py-2">
+          <div className="text-[13px] text-[var(--text-muted)] py-2">
             Looking up fluid capacities &amp; torque specs...
           </div>
         ) : metricChips.length === 0 ? (
-          <div className="text-xs text-[var(--text-secondary)]">
+          <div className="text-[13px] text-[var(--text-secondary)]">
             No saved quick-specs for this YMM yet. Click <strong>Add Quick Specs</strong> to store oil viscosity, drain/lug torques, and tire PSI for the team.
           </div>
         ) : (
@@ -371,20 +374,20 @@ export function VehicleQuickSpecsCard({
                   onClick={() => void handleCopyValue(chip.key, chip.value)}
                   data-testid={`quick-spec-chip-${chip.key}`}
                   title="Click to copy spec"
-                  className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-surface-alt)] px-2.5 py-2 text-left flex flex-col gap-0.5 cursor-pointer"
+                  className="min-h-[48px] rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-surface-alt)] px-2.5 py-2 text-left flex flex-col gap-0.5 cursor-pointer"
                 >
-                  <div className="flex items-center justify-between gap-1 text-[10px] font-bold uppercase text-[var(--text-muted)]">
+                  <div className="flex items-center justify-between gap-1 text-xs font-bold uppercase text-[var(--text-muted)]">
                     <span className="truncate">{chip.label}</span>
                     {copied ? (
                       <Check
-                        className="h-3 w-3 text-[var(--pass-fg)] shrink-0"
+                        className="h-3.5 w-3.5 text-[var(--pass-fg)] shrink-0"
                         aria-hidden="true"
                       />
                     ) : (
-                      <Copy className="h-3 w-3 shrink-0" aria-hidden="true" />
+                      <Copy className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                     )}
                   </div>
-                  <div className="text-xs font-bold text-[var(--text-primary)] tabular-nums mono-code truncate">
+                  <div className="text-[13px] font-bold text-[var(--text-primary)] tabular-nums mono-code truncate">
                     {chip.value}
                   </div>
                 </button>
@@ -394,15 +397,15 @@ export function VehicleQuickSpecsCard({
         )}
 
         {spec?.notes && (
-          <div className="text-[11px] text-[var(--text-secondary)] border-t border-[var(--border-subtle)] pt-1.5">
+          <div className="text-[13px] text-[var(--text-secondary)] border-t border-[var(--border-subtle)] pt-1.5">
             <strong>Tech Note:</strong> {spec.notes}
           </div>
         )}
 
         {(customTemplateUrl || repairLinks.length > 0) && (
-          <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-[var(--border-subtle)]">
-            <span className="text-[11px] font-bold text-[var(--text-muted)] flex items-center gap-1 mr-1">
-              <Wrench className="h-3 w-3" aria-hidden="true" />
+          <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[var(--border-subtle)]">
+            <span className="text-[13px] font-bold text-[var(--text-muted)] flex items-center gap-1 mr-1">
+              <Wrench className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Repair Data:</span>
             </span>
             {customTemplateUrl && (
@@ -411,10 +414,10 @@ export function VehicleQuickSpecsCard({
                 target="_blank"
                 rel="noopener noreferrer"
                 data-testid="quick-spec-custom-repair-link"
-                className="inline-flex items-center gap-1 min-h-[28px] px-2.5 rounded-md border border-[var(--accent-solid)] bg-[var(--bg-canvas)] text-xs font-bold text-[var(--accent-primary)] hover:bg-[var(--bg-surface-alt)]"
+                className="inline-flex items-center gap-1 min-h-[44px] px-3 rounded-lg border border-[var(--accent-solid)] bg-[var(--bg-canvas)] text-[13px] font-bold text-[var(--accent-primary)] hover:bg-[var(--bg-surface-alt)]"
               >
                 <span>Open Shop Repair Data</span>
-                <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />
+                <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               </a>
             )}
             {repairLinks.map((link) => (
@@ -424,10 +427,10 @@ export function VehicleQuickSpecsCard({
                 target="_blank"
                 rel="noopener noreferrer"
                 data-testid={`quick-spec-link-${link.provider}`}
-                className="inline-flex items-center gap-1 min-h-[28px] px-2.5 rounded-md border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-xs font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-surface-alt)]"
+                className="inline-flex items-center gap-1 min-h-[44px] px-3 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[13px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-surface-alt)]"
               >
                 <span>{link.label}</span>
-                <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />
+                <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               </a>
             ))}
             <Badge variant="outline" size="sm">

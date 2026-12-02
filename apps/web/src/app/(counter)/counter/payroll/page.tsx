@@ -501,19 +501,19 @@ export default function CounterPayrollPage() {
             <div className="flex flex-wrap items-center gap-2">
               <Banknote className="h-5 w-5 text-[var(--accent-primary)] shrink-0" aria-hidden="true" />
               <h1 className="text-base sm:text-lg font-extrabold text-[var(--text-primary)]">
-                Weekly-First Payroll &amp; Commissions
+                Weekly Payroll &amp; Commissions
               </h1>
               <Badge variant="accent" size="sm">
-                {settings?.cadence ?? 'WEEKLY'} · {weekStartLabel}
+                {settings?.cadence === 'WEEKLY' ? 'Weekly' : 'Bi-Weekly'} · {weekStartLabel}
               </Badge>
               {settings?.ca_226_2_enabled !== false && (
                 <Badge variant="pass" size="sm">
-                  CA § 226.2 On
+                  CA Piece-Rate Break Pay: On
                 </Badge>
               )}
             </div>
-            <p className="text-xs text-[var(--text-secondary)]">
-              Flat-rate flagged hours, clocked &amp; § 226.2 break separation, weekly guarantee floors, advisor GP% commissions, and RFC-4180 Gusto/ADP/QBO exports.
+            <p className="text-xs sm:text-sm text-[var(--text-secondary)]">
+              Track flat-rate hours flagged, hours clocked, paid rest &amp; meal breaks, weekly pay floors, advisor commissions, and Gusto/ADP/QuickBooks exports.
             </p>
           </div>
 
@@ -696,8 +696,8 @@ export default function CounterPayrollPage() {
                 <div className="text-sm font-bold text-[var(--text-primary)]">
                   No Payroll Periods Generated Yet
                 </div>
-                <p className="text-xs text-[var(--text-secondary)]">
-                  Click <strong>Run This Week</strong> or <strong>Run Last Week</strong> above to snapshot flagged hours, bay punches, CA § 226.2 breaks, weekly guarantees, and commissions.
+                <p className="text-xs sm:text-sm text-[var(--text-secondary)]">
+                  Click <strong>Run This Week</strong> or <strong>Run Last Week</strong> above to calculate flagged flat-rate hours, hours clocked, rest &amp; meal breaks, weekly pay floors, and commissions.
                 </p>
               </Card>
             ) : (
@@ -787,26 +787,26 @@ export default function CounterPayrollPage() {
                       </Card>
 
                       <Card density="compact" padding="sm">
-                        <div className="text-[11px] font-semibold text-[var(--text-muted)]">
-                          Flagged vs Billed Hrs
+                        <div className="text-xs font-semibold text-[var(--text-muted)]">
+                          Flat-Rate Hours Flagged
                         </div>
                         <div className="text-xl font-extrabold text-[var(--accent-primary)] mt-0.5">
                           {formatHoursNumberBigInt(activePeriod.total_flagged_hours)}h
                         </div>
-                        <div className="text-[11px] text-[var(--text-secondary)]">
-                          Billed: {formatHoursNumberBigInt(periodTotals.billedHours)}h
+                        <div className="text-xs text-[var(--text-secondary)]">
+                          Customer Billed: {formatHoursNumberBigInt(periodTotals.billedHours)}h
                         </div>
                       </Card>
 
                       <Card density="compact" padding="sm">
-                        <div className="text-[11px] font-semibold text-[var(--text-muted)]">
-                          Clocked / § 226.2 Breaks
+                        <div className="text-xs font-semibold text-[var(--text-muted)]">
+                          Hours Clocked &amp; Breaks
                         </div>
                         <div className="text-xl font-extrabold text-[var(--text-primary)] mt-0.5">
                           {formatMinutesAsHoursBigInt(activePeriod.total_clocked_minutes)}h
                         </div>
-                        <div className="text-[11px] text-[var(--text-secondary)]">
-                          Non-Prod {formatMinutesAsHoursBigInt(periodTotals.nonProdMinutes)}h · Rest{' '}
+                        <div className="text-xs text-[var(--text-secondary)]">
+                          Shop Time {formatMinutesAsHoursBigInt(periodTotals.nonProdMinutes)}h · Rest{' '}
                           {periodTotals.restMinutes}m · Meal {periodTotals.mealMinutes}m
                         </div>
                       </Card>
@@ -908,12 +908,12 @@ export default function CounterPayrollPage() {
                           <thead>
                             <tr className="border-b border-[var(--border-strong)] bg-[var(--bg-surface-alt)] text-[var(--text-secondary)]">
                               <th className="py-2.5 px-3">Employee &amp; Pay Plan</th>
-                              <th className="py-2.5 px-3 text-right">Billed</th>
-                              <th className="py-2.5 px-3 text-right">Flagged</th>
-                              <th className="py-2.5 px-3 text-right">Clocked (Prod)</th>
-                              <th className="py-2.5 px-3 text-right">Non-Prod / Break</th>
-                              <th className="py-2.5 px-3 text-right">Eff %</th>
-                              <th className="py-2.5 px-3 text-right">Gross Breakdown</th>
+                              <th className="py-2.5 px-3 text-right">Customer Billed</th>
+                              <th className="py-2.5 px-3 text-right">Tech Flagged</th>
+                              <th className="py-2.5 px-3 text-right">Hours Clocked</th>
+                              <th className="py-2.5 px-3 text-right">Rest &amp; Meal Breaks</th>
+                              <th className="py-2.5 px-3 text-right">Efficiency</th>
+                              <th className="py-2.5 px-3 text-right">Gross Pay Breakdown</th>
                               <th className="py-2.5 px-3 text-right">Actions</th>
                             </tr>
                           </thead>
@@ -996,13 +996,13 @@ export default function CounterPayrollPage() {
                                       <div className="text-sm font-extrabold text-[var(--text-primary)]">
                                         {formatCentsBigInt(line.gross_pay_cents)}
                                       </div>
-                                      <div className="text-[11px] text-[var(--text-secondary)]">
+                                      <div className="text-xs text-[var(--text-secondary)]">
                                         Base {formatCentsBigInt(baseSub)}
                                         {bonusCommSub > 0
                                           ? ` · Bonus/Comm ${formatCentsBigInt(bonusCommSub)}`
                                           : ''}
                                         {breakPaySub > 0
-                                          ? ` · §226.2 ${formatCentsBigInt(breakPaySub)}`
+                                          ? ` · Break Pay ${formatCentsBigInt(breakPaySub)}`
                                           : ''}
                                         {line.adjustment_cents !== 0
                                           ? ` · Adj ${formatCentsBigInt(line.adjustment_cents)}`

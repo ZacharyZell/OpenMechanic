@@ -336,7 +336,11 @@ describe('V1.13 R.O. Writer Parity Suite (Z54 Stockroom/DOT, Z55 QBO/Terminal, Z
     try {
       await loginRole(page, webUrl, 'demo-owner-login', '/counter');
 
-      // Sidebar nav-inventory link -> /counter/inventory
+      // Sidebar nav-inventory link -> /counter/inventory (expand More Shop Tools in Simple mode)
+      const moreTools = page.getByTestId('sidebar-more-tools-toggle');
+      if (await moreTools.isVisible() && (await moreTools.getAttribute('aria-expanded')) === 'false') {
+        await moreTools.click();
+      }
       await page.getByTestId('nav-inventory').click();
       await page.waitForURL('**/counter/inventory');
       await page.getByTestId('z54-inventory').waitFor({ state: 'visible' });

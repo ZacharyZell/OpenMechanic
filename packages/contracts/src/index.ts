@@ -25,3 +25,5 @@ export * from './v121.js';
 export * from './v122.js';
 export * from './v123.js';
 export * from './v124.js';
+export * from './display-labels.js';
+export * from './v125.js';

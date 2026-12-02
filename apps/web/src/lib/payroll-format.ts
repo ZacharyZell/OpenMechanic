@@ -11,7 +11,7 @@ import type {
 } from '@openmechanic/contracts';
 
 export const PAYROLL_STATUTORY_DISCLAIMER_TEXT =
-  'Informational shop payroll and commission summary only. Strictly separates billed_hours, flagged_hours, productive_minutes, non_productive_minutes, rest_break_minutes, and unpaid_meal_minutes. OpenMechanic does NOT perform tax withholding, garnishments, or statutory FLSA / California Labor Code § 226.2 regular-rate wage-statement issuance; verify all final payouts with your payroll provider.';
+  'Informational shop payroll and commission summary only. Separately tracks Hours Clocked, Customer Billed Hours, Flat-Rate Hours Flagged, Productive & Non-Productive Shop Time, and Paid Rest & Unpaid Meal Breaks. OpenMechanic does not perform tax withholding, garnishments, or official wage-statement issuance; verify all final payouts with your payroll provider.';
 
 export const PAYROLL_CADENCE_OPTIONS: readonly {
   value: PayrollCadence;

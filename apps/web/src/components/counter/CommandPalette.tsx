@@ -250,8 +250,8 @@ export function CommandPalette({
       {
         id: 'nav-reports',
         group: 'Navigation',
-        title: 'Owner Reports, Payroll & A/R Aging',
-        subtitle: 'ARO, GP%, CA § 226.2 payroll & Fleet Net-30 A/R',
+        title: 'Owner Reports, Payroll & Unpaid Balances',
+        subtitle: 'Average repair order, profit margins, payroll & overdue accounts',
         icon: <BarChart3 className="h-4 w-4 text-[var(--accent-primary)]" />,
         onSelect: () => {
           onClose();

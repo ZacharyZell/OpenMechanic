@@ -37,6 +37,7 @@ import {
   Card,
   CardHeader,
   CardTitle,
+  CurrencyInput,
   Input,
   ModalSheet,
   Select,
@@ -46,16 +47,24 @@ import {
 import {
   ApiError,
   catalogApi,
+  dispatchApi,
   formatCents,
   generateIdempotencyKey,
   marketplaceApi,
   partsApi,
+  type DispatchCard,
   type InventoryItemSummary,
   type SupplierPartReviewRecord,
   type SupplierScorecardRow,
   type UnifiedCatalogItem,
   type VendorCatalogImportResult,
 } from '@/lib/api-client';
+import {
+  CORE_CUSTOMER_STATUS_LABELS,
+  CORE_VENDOR_STATUS_LABELS,
+  RECEIVE_OUTCOME_LABELS,
+  formatEnumDisplayLabel,
+} from '@/lib/display-labels';
 import { MarketplacePartsTab } from '@/components/counter/MarketplacePartsTab';
 import { WholesalerPunchoutPanel } from '@/components/counter/WholesalerPunchoutPanel';
 import { CommissionLedgerCard } from '@/components/counter/CommissionLedgerCard';
@@ -106,6 +115,7 @@ export default function PartsHubPage() {
   const [inventory, setInventory] = useState<InventoryItemSummary[]>([]);
   const [invSearch, setInvSearch] = useState('');
   const [vendors, setVendors] = useState<Vendor[]>([]);
+  const [openRos, setOpenRos] = useState<DispatchCard[]>([]);
   const [purchaseOrders, setPurchaseOrders] = useState<ExtendedPurchaseOrder[]>(
     [],
   );
@@ -120,8 +130,8 @@ export default function PartsHubPage() {
   const [customBrand, setCustomBrand] = useState('');
   const [customDesc, setCustomDesc] = useState('');
   const [customQty, setCustomQty] = useState('1');
-  const [customCost, setCustomCost] = useState('0.00');
-  const [customCore, setCustomCore] = useState('0.00');
+  const [customCostCents, setCustomCostCents] = useState(0);
+  const [customCoreCents, setCustomCoreCents] = useState(0);
 
   // Receiving state
   const [receivingPoId, setReceivingPoId] = useState('');
@@ -165,7 +175,7 @@ export default function PartsHubPage() {
     setLoading(true);
     setErrorMsg(null);
     try {
-      const [invRes, venRes, poRes, coreRes, scRes, revRes] = await Promise.all([
+      const [invRes, venRes, poRes, coreRes, scRes, revRes, dispatchRes] = await Promise.all([
         partsApi.listInventory(invSearch.trim() || undefined),
         partsApi.listVendors(),
         partsApi.listPurchaseOrders(),
@@ -178,7 +188,11 @@ export default function PartsHubPage() {
         marketplaceApi
           .listReviews()
           .catch(() => ({ reviews: [] as SupplierPartReviewRecord[] })),
+        dispatchApi
+          .list()
+          .catch(() => ({ cards: [] as DispatchCard[] })),
       ]);
+      setOpenRos(dispatchRes.cards ?? []);
       setScorecards(scRes.scorecards ?? []);
       setReviews(revRes.reviews ?? []);
       setInventory(invRes.items);
@@ -262,16 +276,16 @@ export default function PartsHubPage() {
         brand: customBrand.trim(),
         description: customDesc.trim(),
         qty_ordered: Math.max(1, Number.parseFloat(customQty) || 1),
-        unit_cost_cents: Math.round((Number.parseFloat(customCost) || 0) * 100),
-        core_cost_cents: Math.round((Number.parseFloat(customCore) || 0) * 100),
+        unit_cost_cents: Math.max(0, customCostCents),
+        core_cost_cents: Math.max(0, customCoreCents),
       },
     ]);
     setCustomSku('');
     setCustomBrand('');
     setCustomDesc('');
     setCustomQty('1');
-    setCustomCost('0.00');
-    setCustomCore('0.00');
+    setCustomCostCents(0);
+    setCustomCoreCents(0);
   }
 
   async function handleCreateAndSubmitPo(submitImmediately: boolean) {
@@ -727,21 +741,15 @@ export default function PartsHubPage() {
                   onChange={(e) => setCustomBrand(e.target.value)}
                   placeholder="NAPA"
                 />
-                <Input
+                <CurrencyInput
                   label="Cost ($)"
-                  type="number"
-                  step="0.01"
-                  value={customCost}
-                  onChange={(e) => setCustomCost(e.target.value)}
-                  className="tabular-nums"
+                  valueCents={customCostCents}
+                  onChangeCents={setCustomCostCents}
                 />
-                <Input
+                <CurrencyInput
                   label="Core ($)"
-                  type="number"
-                  step="0.01"
-                  value={customCore}
-                  onChange={(e) => setCustomCore(e.target.value)}
-                  className="tabular-nums"
+                  valueCents={customCoreCents}
+                  onChangeCents={setCustomCoreCents}
                 />
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 items-end">
@@ -790,12 +798,18 @@ export default function PartsHubPage() {
                     : [{ value: '', label: 'No vendors configured' }]
                 }
               />
-              <Input
-                label="Optional RO ID (UUID)"
-                mono
+              <Select
+                label="Link to Repair Order (Optional)"
                 value={linkedRoId}
                 onChange={(e) => setLinkedRoId(e.target.value)}
-                placeholder="Stock order if blank"
+                data-testid="po-linked-ro-select"
+                options={[
+                  { value: '', label: 'Shop Stock Order (No RO)' },
+                  ...openRos.map((ro) => ({
+                    value: ro.id,
+                    label: `RO #${ro.ro_number} · ${ro.customer_name} (${ro.vehicle_label})`,
+                  })),
+                ]}
               />
             </div>
 
@@ -1116,10 +1130,10 @@ export default function PartsHubPage() {
                               }
                               className="min-h-[34px] px-2 rounded border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-xs"
                             >
-                              <option value="EXACT">EXACT</option>
-                              <option value="SHORT_SHIP">SHORT_SHIP</option>
-                              <option value="BACKORDER">BACKORDER</option>
-                              <option value="DAMAGED_RMA">DAMAGED_RMA</option>
+                              <option value="EXACT">{RECEIVE_OUTCOME_LABELS.EXACT}</option>
+                              <option value="SHORT_SHIP">{RECEIVE_OUTCOME_LABELS.SHORT_SHIP}</option>
+                              <option value="BACKORDER">{RECEIVE_OUTCOME_LABELS.BACKORDER}</option>
+                              <option value="DAMAGED_RMA">{RECEIVE_OUTCOME_LABELS.DAMAGED_RMA}</option>
                             </select>
                           </td>
                           <td className="py-2 px-2.5">
@@ -1209,7 +1223,9 @@ export default function PartsHubPage() {
                 size="compact"
                 onClick={() => setCoreFilter(status)}
               >
-                {status.replace(/_/g, ' ')}
+                {status === 'ALL'
+                  ? 'All Cores'
+                  : formatEnumDisplayLabel(CORE_VENDOR_STATUS_LABELS, status)}
               </Button>
             ))}
           </div>
@@ -1266,7 +1282,10 @@ export default function PartsHubPage() {
                               : 'monitor'
                           }
                         >
-                          {core.customer_status}
+                          {formatEnumDisplayLabel(
+                            CORE_CUSTOMER_STATUS_LABELS,
+                            core.customer_status,
+                          )}
                         </Badge>
                       </td>
                       <td className="py-2 px-3">
@@ -1279,7 +1298,10 @@ export default function PartsHubPage() {
                                 : 'neutral'
                           }
                         >
-                          {core.vendor_status}
+                          {formatEnumDisplayLabel(
+                            CORE_VENDOR_STATUS_LABELS,
+                            core.vendor_status,
+                          )}
                         </Badge>
                       </td>
                       <td className="py-2 px-3 text-right">

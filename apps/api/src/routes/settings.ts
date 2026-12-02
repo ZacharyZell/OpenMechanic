@@ -653,6 +653,9 @@ export function registerSettingsRoutes(app: FastifyInstance, ctx: AppContext): v
 
   app.patch('/v1/shop/settings', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
+    if (session.roleCode === 'TECH') {
+      throw new ApiError(403, 'FORBIDDEN', 'Technicians cannot modify shop settings');
+    }
     const body = UpdateSettingsBodySchema.parse(request.body ?? {});
 
     const updated = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {

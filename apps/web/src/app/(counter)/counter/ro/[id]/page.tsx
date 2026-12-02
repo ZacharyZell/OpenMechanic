@@ -37,9 +37,12 @@ import {
   settingsApi,
   type CannedJobSummary,
   type CreateRevisionResponse,
+  type CustomerApprovalPreviewDto,
   type InventoryItemSummary,
   type PromoCouponDto,
 } from '@/lib/api-client';
+import { formatUsPhoneDisplay } from '@/lib/display-labels';
+import { copyToClipboard } from '@/lib/platform';
 import { VehicleQuickSpecsCard } from '@/components/counter/VehicleQuickSpecsCard';
 import { RoWarrantySubletSummary } from '@/components/counter/RoWarrantySubletSummary';
 import { useCounterShell } from '@/components/counter/CounterShell';
@@ -57,6 +60,7 @@ import {
   type SplitPaneTab,
 } from '@/components/counter/RoRightSplitPane';
 import {
+  ApprovalPreviewModal,
   ApprovalShareModal,
   FinalizeInvoiceModal,
 } from '@/components/counter/RoModals';
@@ -80,6 +84,11 @@ export default function RoBuilderPage() {
   const [splitTab, setSplitTab] = useState<SplitPaneTab>('parts');
 
   const [approvalModalOpen, setApprovalModalOpen] = useState(false);
+  const [approvalPreviewOpen, setApprovalPreviewOpen] = useState(false);
+  const [approvalPreviewLoading, setApprovalPreviewLoading] = useState(false);
+  const [approvalPreviewData, setApprovalPreviewData] =
+    useState<CustomerApprovalPreviewDto | null>(null);
+  const [approvalCopyFlash, setApprovalCopyFlash] = useState<string | null>(null);
   const [latestRevisionResult, setLatestRevisionResult] =
     useState<CreateRevisionResponse | null>(null);
   const [finalizeModalOpen, setFinalizeModalOpen] = useState(false);
@@ -151,7 +160,7 @@ export default function RoBuilderPage() {
   }, [roId, loadRo]);
 
   const handleSendApproval = useCallback(
-    async (teardownMeta?: TeardownMeta) => {
+    async (teardownMeta?: TeardownMeta, copyLink = false) => {
       if (!detail) return;
       setBusy(true);
       setErrorMsg(null);
@@ -165,6 +174,12 @@ export default function RoBuilderPage() {
           { method: 'POST', body: payload },
         );
         setLatestRevisionResult(res);
+        if (copyLink && typeof window !== 'undefined' && res.portalPath) {
+          await copyToClipboard(`${window.location.origin}${res.portalPath}`);
+          setApprovalCopyFlash('Approval link copied to clipboard.');
+          setTimeout(() => setApprovalCopyFlash(null), 3000);
+        }
+        setApprovalPreviewOpen(false);
         setApprovalModalOpen(true);
         await loadRo(true);
       } catch (err) {
@@ -179,6 +194,103 @@ export default function RoBuilderPage() {
     },
     [detail, loadRo],
   );
+
+  const handleOpenApprovalPreview = useCallback(async () => {
+    if (!detail) return;
+    setApprovalPreviewOpen(true);
+    setApprovalPreviewLoading(true);
+    try {
+      const preview = await roApi.getApprovalPreview(detail.ro.id);
+      setApprovalPreviewData(preview);
+    } catch {
+      const custName =
+        detail.customer.company_name ||
+        [detail.customer.first_name, detail.customer.last_name]
+          .filter(Boolean)
+          .join(' ') ||
+        'Customer';
+      const vehLabel =
+        [detail.vehicle.year, detail.vehicle.make, detail.vehicle.model]
+          .filter(Boolean)
+          .join(' ') || 'Vehicle';
+      const origin = typeof window !== 'undefined' ? window.location.origin : '';
+      const latestRev = detail.revisions[0];
+      setApprovalPreviewData({
+        ro_id: detail.ro.id,
+        ro_number: detail.ro.ro_number,
+        ro_revision_id: latestRev?.id ?? detail.ro.id,
+        revision_number: (latestRev?.revision_number ?? 0) + 1,
+        customer_name: custName,
+        recipient_phone: detail.customer.phone_e164,
+        recipient_email: detail.customer.email,
+        magic_link_url: `${origin}${latestRevisionResult?.portalPath ?? '/approve/preview'}`,
+        sms_preview_text: `RO #${detail.ro.ro_number} (${vehLabel}) estimate for ${formatCents(detail.financials.grand_total_cents)} is ready for your review & approval.`,
+        parts_subtotal_cents: detail.financials.parts_subtotal_cents,
+        labor_subtotal_cents: detail.financials.labor_subtotal_cents,
+        fees_subtotal_cents:
+          detail.financials.sublet_subtotal_cents +
+          detail.financials.fees_subtotal_cents,
+        discount_cents: detail.financials.discount_cents,
+        tax_cents: detail.financials.tax_cents,
+        grand_total_cents: detail.financials.grand_total_cents,
+        job_count: detail.jobs.length,
+      });
+    } finally {
+      setApprovalPreviewLoading(false);
+    }
+  }, [detail, latestRevisionResult?.portalPath]);
+
+  const handleCopyApprovalLink = useCallback(async () => {
+    if (!detail) return;
+    setBusy(true);
+    setErrorMsg(null);
+    try {
+      const res = await roApi.reissueApprovalLink(detail.ro.id);
+      const url = res.magic_link_url;
+      await copyToClipboard(url);
+      setApprovalCopyFlash('Approval link copied to clipboard.');
+      setTimeout(() => setApprovalCopyFlash(null), 3000);
+      const pathOnly = url.startsWith('http')
+        ? new URL(url).pathname
+        : url;
+      const matchedRev = detail.revisions.find((r) => r.id === res.ro_revision_id);
+      if (matchedRev) {
+        setLatestRevisionResult({
+          revision: matchedRev,
+          portalPath: pathOnly,
+          portalToken: pathOnly.split('/').pop() ?? '',
+          smsShareUri: `sms:?body=${encodeURIComponent(res.sms_preview_text)}`,
+        });
+      }
+    } catch {
+      await handleSendApproval(undefined, true);
+    } finally {
+      setBusy(false);
+    }
+  }, [detail, handleSendApproval]);
+
+  const handlePreviewCustomer = useCallback(async () => {
+    if (!detail) return;
+    setBusy(true);
+    try {
+      const res = await roApi.reissueApprovalLink(detail.ro.id);
+      if (typeof window !== 'undefined') {
+        window.open(res.magic_link_url, '_blank', 'noopener,noreferrer');
+      }
+    } catch {
+      if (latestRevisionResult?.portalPath && typeof window !== 'undefined') {
+        window.open(
+          latestRevisionResult.portalPath,
+          '_blank',
+          'noopener,noreferrer',
+        );
+      } else {
+        await handleSendApproval(undefined, false);
+      }
+    } finally {
+      setBusy(false);
+    }
+  }, [detail, latestRevisionResult?.portalPath, handleSendApproval]);
 
   // Register Scoped RO Context & `/` shortcut with CounterShell
   useEffect(() => {
@@ -457,7 +569,7 @@ export default function RoBuilderPage() {
       .join(' ') || 'Vehicle';
 
   return (
-    <div className="flex flex-col gap-3 min-w-0">
+    <div className="flex flex-col gap-3 min-w-0 w-full max-w-full">
       {/* RO Top Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2 min-w-0">
@@ -490,7 +602,9 @@ export default function RoBuilderPage() {
             <div className="text-xs text-[var(--text-secondary)] flex flex-wrap items-center gap-x-3 gap-y-0.5">
               <span>{customerLabel}</span>
               {customer.phone_e164 && (
-                <span className="mono-code">{customer.phone_e164}</span>
+                <span className="mono-code">
+                  {formatUsPhoneDisplay(customer.phone_e164)}
+                </span>
               )}
               {vehicle.vin && <span className="mono-code">VIN {vehicle.vin}</span>}
               {ro.odometer_in !== null && (
@@ -719,11 +833,21 @@ export default function RoBuilderPage() {
                   onClick: () => setCannedPickerOpen(true),
                 }
               : activeStep === 3
-                ? {
-                    hint: 'Send this estimate to the customer for 1-tap digital signature & approval.',
-                    cta: 'Send for Customer Approval',
-                    onClick: () => void handleSendApproval(),
-                  }
+                ? ro.lane_status === 'AWAITING_AUTH'
+                  ? {
+                      hint: 'Estimate link sent and waiting on customer authorization.',
+                      cta: 'Copy Approval Link',
+                      onClick: () => void handleCopyApprovalLink(),
+                      secondaryCta: {
+                        label: 'Preview as Customer',
+                        onClick: () => void handlePreviewCustomer(),
+                      },
+                    }
+                  : {
+                      hint: 'Review totals and SMS preview, then send the 1-tap approval link to the customer.',
+                      cta: 'Review & Send Approval',
+                      onClick: () => void handleOpenApprovalPreview(),
+                    }
                 : {
                     hint: hasInvoice
                       ? 'Invoice recorded. Print the final customer receipt or record another payment.'
@@ -737,7 +861,7 @@ export default function RoBuilderPage() {
             density="compact"
             padding="sm"
             data-testid="z33-ro-guided-stepper"
-            className="flex flex-col gap-2.5 border border-[var(--border-strong)] bg-[var(--bg-surface)]"
+            className="min-w-0 w-full max-w-full flex flex-col gap-2.5 border border-[var(--border-strong)] bg-[var(--bg-surface)]"
           >
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
               {steps.map((s) => {
@@ -770,17 +894,36 @@ export default function RoBuilderPage() {
                   Next Step:
                 </strong>{' '}
                 {nextBanner.hint}
+                {approvalCopyFlash && (
+                  <span className="ml-2 font-bold text-[var(--pass-fg)]">
+                    · {approvalCopyFlash}
+                  </span>
+                )}
               </div>
-              <Button
-                type="button"
-                variant="primary"
-                size="compact"
-                disabled={busy}
-                onClick={nextBanner.onClick}
-                data-testid="ro-guided-next-cta"
-              >
-                {nextBanner.cta}
-              </Button>
+              <div className="flex flex-wrap items-center gap-2">
+                {'secondaryCta' in nextBanner && nextBanner.secondaryCta && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="compact"
+                    disabled={busy}
+                    onClick={nextBanner.secondaryCta.onClick}
+                    data-testid="ro-guided-preview-customer-cta"
+                  >
+                    {nextBanner.secondaryCta.label}
+                  </Button>
+                )}
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="compact"
+                  disabled={busy}
+                  onClick={nextBanner.onClick}
+                  data-testid="ro-guided-next-cta"
+                >
+                  {nextBanner.cta}
+                </Button>
+              </div>
             </div>
           </Card>
         );
@@ -829,15 +972,19 @@ export default function RoBuilderPage() {
         busy={busy}
         onToggleTeardown={handleToggleTeardown}
         onSaveTeardownMeta={handleSaveTeardownMeta}
-        onSendApproval={handleSendApproval}
+        onSendApproval={(tm) => handleSendApproval(tm, false)}
+        onCopyApprovalLink={handleCopyApprovalLink}
+        onPreviewCustomer={handlePreviewCustomer}
         onRecordManualAuth={handleRecordManualAuth}
       />
 
       {/* Main Split Workspace: 60% Left RO Grid / 40% Right Parts + Repair Info + DVI */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start min-w-0 w-full max-w-full">
         <div
           className={
-            splitPaneOpen ? 'lg:col-span-7 min-w-0' : 'lg:col-span-12 min-w-0'
+            splitPaneOpen
+              ? 'lg:col-span-7 min-w-0 w-full max-w-full'
+              : 'lg:col-span-12 min-w-0 w-full max-w-full'
           }
         >
           <RoLineItemGrid
@@ -854,7 +1001,7 @@ export default function RoBuilderPage() {
             onUpdateLineItem={handleUpdateLineItem}
             onDeleteLineItem={handleDeleteLineItem}
           />
-          <div className="mt-4 flex flex-col gap-4">
+          <div className="mt-4 flex flex-col gap-4 min-w-0 w-full max-w-full">
             <RoWarrantySubletSummary
               roId={detail.ro.id}
               activeInvoice={detail.invoices.find((i) => i.status !== 'VOIDED') ?? null}
@@ -874,7 +1021,7 @@ export default function RoBuilderPage() {
         </div>
 
         {splitPaneOpen && (
-          <div className="lg:col-span-5 min-w-0">
+          <div className="lg:col-span-5 min-w-0 w-full max-w-full">
             <RoRightSplitPane
               detail={detail}
               activeTab={splitTab}
@@ -898,6 +1045,21 @@ export default function RoBuilderPage() {
           </div>
         )}
       </div>
+
+      {/* Preview & Send Customer Approval Modal */}
+      <ApprovalPreviewModal
+        open={approvalPreviewOpen}
+        onClose={() => setApprovalPreviewOpen(false)}
+        loading={approvalPreviewLoading}
+        sending={busy}
+        preview={approvalPreviewData}
+        onConfirmSendAndCopy={() =>
+          handleSendApproval(
+            ro.is_teardown ? ro.teardown_meta_jsonb ?? undefined : undefined,
+            true,
+          )
+        }
+      />
 
       {/* Send Customer Approval Modal */}
       <ApprovalShareModal
@@ -947,7 +1109,7 @@ export default function RoBuilderPage() {
 
           {activePromos.length > 0 && (
             <div className="flex flex-col gap-1.5">
-              <div className="text-[11px] font-bold uppercase text-[var(--text-muted)]">
+              <div className="text-xs font-bold uppercase text-[var(--text-muted)]">
                 Active Shop Coupons
               </div>
               <div className="flex flex-wrap gap-1.5">
@@ -965,7 +1127,7 @@ export default function RoBuilderPage() {
                     ].join(' ')}
                   >
                     <span className="mono-code font-bold">{p.code}</span>
-                    <span className="text-[11px] text-[var(--text-secondary)]">
+                    <span className="text-xs text-[var(--text-secondary)]">
                       {p.discount_type === 'FIXED_CENTS'
                         ? `${formatCents(p.discount_value)} off`
                         : `${(p.discount_value / 100).toFixed(0)}% off`}

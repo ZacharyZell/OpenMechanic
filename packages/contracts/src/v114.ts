@@ -746,6 +746,9 @@ export const RepairProcedureDtoSchema = z.object({
   source_type: RepairInfoSourceTypeSchema,
   source_fsm_document_id: UuidSchema.nullable(),
   is_active: z.boolean(),
+  is_generic_sop: z.boolean().optional(),
+  torque_verified_for_vehicle: z.boolean().optional(),
+  torque_safety_warning: z.string().nullable().optional(),
   created_at: IsoDateTimeSchema,
   updated_at: IsoDateTimeSchema,
 });

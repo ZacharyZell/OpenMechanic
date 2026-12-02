@@ -373,9 +373,9 @@ describe('V1.2 Owner Command Center: Reports, CRM/Fleet & Schedule/Comms', () =>
       await page.goto(`${webUrl}/counter/schedule`, { waitUntil: 'networkidle' });
       await page.getByTestId('z14-schedule-comms').waitFor({ state: 'visible' });
 
-      // Seeded appointments & comms thread render
+      // Seeded appointments render & unified SMS Inbox link is visible
       await page.locator('[data-testid^="appointment-card-"]').first().waitFor({ state: 'visible' });
-      await page.locator('[data-testid^="comms-msg-"]').first().waitFor({ state: 'visible' });
+      await page.getByTestId('schedule-open-sms-inbox-link').waitFor({ state: 'visible' });
 
       // Book a new appointment via modal
       await page.getByTestId('open-book-appointment').click();
@@ -414,16 +414,20 @@ describe('V1.2 Owner Command Center: Reports, CRM/Fleet & Schedule/Comms', () =>
       await page.getByTestId('checkin-open-ro-link').waitFor({ state: 'visible' });
       expect(await page.getByTestId('schedule-feedback').innerText()).toContain('Checked in');
 
-      // Send Advisor-Routed 2-Way SMS/Comms Message
+      // Send Advisor-Routed 2-Way SMS/Comms Message via unified /counter/inbox
+      await page.getByTestId('schedule-open-sms-inbox-link').click();
+      await page.waitForURL('**/counter/inbox');
+      await page.getByTestId('z56-sms-inbox').waitFor({ state: 'visible' });
+      await page.locator('[data-testid^="inbox-message-bubble-"]').first().waitFor({ state: 'visible' });
       const uniqueSms = `Bay 1 check-in confirmed at ${Date.now()} — Genuine Motors`;
-      await page.getByTestId('comms-body-input').fill(uniqueSms);
-      await page.getByTestId('comms-send-btn').click();
-      await page.locator('[data-testid^="comms-msg-"]', { hasText: uniqueSms }).waitFor({
+      await page.getByTestId('inbox-compose-input').fill(uniqueSms);
+      await page.getByTestId('inbox-send-btn').click();
+      await page.locator('[data-testid^="inbox-message-bubble-"]', { hasText: uniqueSms }).waitFor({
         state: 'visible',
       });
-      await page.waitForSelector('text=Open in OS Messages app (sms:)');
+      await page.getByTestId('inbox-sms-uri-fallback').waitFor({ state: 'visible' });
 
-      await sweepViewportsAndThemes(page, '/counter/schedule');
+      await sweepViewportsAndThemes(page, '/counter/inbox');
     } finally {
       await ctx.close();
     }

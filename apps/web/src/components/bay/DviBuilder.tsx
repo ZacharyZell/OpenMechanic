@@ -70,15 +70,56 @@ import { PhotoAnnotatorModal } from './PhotoAnnotatorModal';
 import { JobIntelPanel } from '@/components/counter/JobIntelPanel';
 import { VehicleQuickSpecsCard } from '@/components/counter/VehicleQuickSpecsCard';
 
-const MEASUREMENT_CHIPS = [
+const BRAKE_MEASUREMENT_CHIPS = [
   '2mm',
   '3mm',
   '4mm',
-  '5/32"',
-  '8/32"',
-  '12.6V',
+  '6mm',
+  '8mm',
+  '10mm',
   'Good / Clean',
 ];
+
+const TIRE_MEASUREMENT_CHIPS = [
+  '2/32"',
+  '4/32"',
+  '5/32"',
+  '8/32"',
+  '10/32"',
+  '35 PSI',
+  'Good / Clean',
+];
+
+const BATTERY_MEASUREMENT_CHIPS = [
+  '12.6V',
+  '12.4V',
+  '12.1V',
+  '11.8V',
+  'Good / Clean',
+];
+
+const GENERAL_MEASUREMENT_CHIPS = [
+  'Good / Clean',
+  'Leaking / Worn',
+  'Needs Service',
+];
+
+function getMeasurementChipsForItem(item: {
+  category?: string | null;
+  label?: string | null;
+}): string[] {
+  const haystack = `${item.category ?? ''} ${item.label ?? ''}`.toLowerCase();
+  if (/brake|pad|rotor|shoe|drum|caliper/.test(haystack)) {
+    return BRAKE_MEASUREMENT_CHIPS;
+  }
+  if (/tire|tread|wheel|psi|alignment/.test(haystack)) {
+    return TIRE_MEASUREMENT_CHIPS;
+  }
+  if (/battery|12v|alternator|starter|charging/.test(haystack)) {
+    return BATTERY_MEASUREMENT_CHIPS;
+  }
+  return GENERAL_MEASUREMENT_CHIPS;
+}
 
 const PHRASE_CHIPS = [
   'Metal-on-metal',
@@ -789,6 +830,7 @@ export function DviBuilder({ roId }: { roId: string }) {
         <div
           className="w-full h-3 rounded-full border-2 border-[var(--border-strong)] bg-[var(--bg-canvas)] overflow-hidden"
           role="progressbar"
+          aria-label="Inspection progress"
           aria-valuenow={progressPct}
           aria-valuemin={0}
           aria-valuemax={100}
@@ -799,8 +841,41 @@ export function DviBuilder({ roId }: { roId: string }) {
           />
         </div>
 
-        {/* Category Filter Pills (>=48px touch targets, 14px gaps) */}
-        <div className="flex flex-wrap gap-[14px]">
+        {/* Category Filter: collapsed dropdown on < 640px so PASS/MONITOR/URGENT sit above fold */}
+        <div className="sm:hidden">
+          <label
+            htmlFor="dvi-mobile-category-select"
+            className="sr-only"
+          >
+            Filter Category
+          </label>
+          <select
+            id="dvi-mobile-category-select"
+            data-testid="dvi-mobile-category-filter"
+            value={selectedCategory}
+            onChange={(e) => {
+              const cat = e.target.value;
+              setSelectedCategory(cat);
+              const first =
+                cat === 'ALL'
+                  ? items[0]
+                  : items.find((i) => i.category === cat);
+              if (first) setActiveItemId(first.id);
+            }}
+            className="w-full min-h-[48px] px-3 rounded-lg border-2 border-[var(--border-strong)] bg-[var(--bg-canvas)] text-base font-semibold text-[var(--text-primary)]"
+          >
+            {categories.map((cat) => (
+              <option key={cat} value={cat}>
+                {cat === 'ALL'
+                  ? `Filter Category (All · ${items.length})`
+                  : `Category: ${cat}`}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        {/* Desktop/Tablet Category Filter Pills (>=48px touch targets, 14px gaps) */}
+        <div className="hidden sm:flex flex-wrap gap-[14px]">
           {categories.map((cat) => (
             <Button
               key={cat}
@@ -949,8 +1024,8 @@ export function DviBuilder({ roId }: { roId: string }) {
             <div className="text-sm font-bold text-[var(--text-primary)]">
               Measurements (Quick Tap)
             </div>
-            <div className="flex flex-wrap gap-[14px]">
-              {MEASUREMENT_CHIPS.map((chip) => {
+            <div className="flex flex-wrap gap-2.5 sm:gap-[14px]">
+              {getMeasurementChipsForItem(activeItem).map((chip) => {
                 const selected = measureDraft === chip;
                 return (
                   <Button
@@ -1230,6 +1305,7 @@ export function DviBuilder({ roId }: { roId: string }) {
                     </div>
                     <div className="grid grid-cols-2 gap-2">
                       <Input
+                        touchSize
                         label="32nds"
                         type="number"
                         min={0}
@@ -1247,6 +1323,7 @@ export function DviBuilder({ roId }: { roId: string }) {
                         data-testid={`tire-${key}-tread`}
                       />
                       <Input
+                        touchSize
                         label="PSI"
                         type="number"
                         min={0}
@@ -1265,6 +1342,7 @@ export function DviBuilder({ roId }: { roId: string }) {
                       />
                     </div>
                     <Input
+                      touchSize
                       label="DOT Code"
                       mono
                       value={tire?.dot_code ?? ''}
@@ -1298,6 +1376,7 @@ export function DviBuilder({ roId }: { roId: string }) {
                 return (
                   <Input
                     key={key}
+                    touchSize
                     label={label}
                     type="number"
                     min={0}
@@ -1321,6 +1400,7 @@ export function DviBuilder({ roId }: { roId: string }) {
             </div>
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 items-end">
               <Input
+                touchSize
                 label="Measured CCA"
                 type="number"
                 min={0}
@@ -1337,6 +1417,7 @@ export function DviBuilder({ roId }: { roId: string }) {
                 data-testid="battery-measured-cca"
               />
               <Input
+                touchSize
                 label="Rated CCA"
                 type="number"
                 min={0}
@@ -1353,6 +1434,7 @@ export function DviBuilder({ roId }: { roId: string }) {
                 data-testid="battery-rated-cca"
               />
               <Input
+                touchSize
                 label="Resting Volts"
                 type="number"
                 step="0.1"
@@ -1371,7 +1453,7 @@ export function DviBuilder({ roId }: { roId: string }) {
               <div className="flex flex-col gap-1">
                 <label
                   htmlFor="battery-health-status"
-                  className="text-xs font-semibold text-[var(--text-secondary)]"
+                  className="text-[13px] font-semibold text-[var(--text-secondary)]"
                 >
                   Battery Health
                 </label>
@@ -1382,7 +1464,7 @@ export function DviBuilder({ roId }: { roId: string }) {
                     updateBatteryField('health_status', e.target.value)
                   }
                   data-testid="battery-health-select"
-                  className="min-h-[44px] px-3 rounded-lg border-2 border-[var(--border-strong)] bg-[var(--bg-canvas)] text-sm font-semibold text-[var(--text-primary)]"
+                  className="min-h-[48px] px-3 rounded-lg border-2 border-[var(--border-strong)] bg-[var(--bg-canvas)] text-base md:text-sm font-semibold text-[var(--text-primary)]"
                 >
                   <option value="">Not Tested</option>
                   <option value="GOOD">GOOD</option>
@@ -1505,6 +1587,7 @@ export function DviBuilder({ roId }: { roId: string }) {
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                 <Input
+                  touchSize
                   label="DTC Code"
                   mono
                   maxLength={5}
@@ -1516,7 +1599,7 @@ export function DviBuilder({ roId }: { roId: string }) {
                 <div className="flex flex-col gap-1">
                   <label
                     htmlFor="dtc-system-select"
-                    className="text-xs font-semibold text-[var(--text-secondary)]"
+                    className="text-[13px] font-semibold text-[var(--text-secondary)]"
                   >
                     System
                   </label>
@@ -1524,7 +1607,7 @@ export function DviBuilder({ roId }: { roId: string }) {
                     id="dtc-system-select"
                     value={dtcSystem}
                     onChange={(e) => setDtcSystem(e.target.value as DtcSystem)}
-                    className="min-h-[44px] px-2.5 rounded-lg border-2 border-[var(--border-strong)] bg-[var(--bg-canvas)] text-xs font-semibold text-[var(--text-primary)]"
+                    className="min-h-[48px] px-2.5 rounded-lg border-2 border-[var(--border-strong)] bg-[var(--bg-canvas)] text-base md:text-sm font-semibold text-[var(--text-primary)]"
                   >
                     <option value="POWERTRAIN">POWERTRAIN</option>
                     <option value="BODY">BODY</option>
@@ -1535,7 +1618,7 @@ export function DviBuilder({ roId }: { roId: string }) {
                 <div className="flex flex-col gap-1">
                   <label
                     htmlFor="dtc-severity-select"
-                    className="text-xs font-semibold text-[var(--text-secondary)]"
+                    className="text-[13px] font-semibold text-[var(--text-secondary)]"
                   >
                     Severity
                   </label>
@@ -1545,7 +1628,7 @@ export function DviBuilder({ roId }: { roId: string }) {
                     onChange={(e) =>
                       setDtcSeverity(e.target.value as DtcSeverity)
                     }
-                    className="min-h-[44px] px-2.5 rounded-lg border-2 border-[var(--border-strong)] bg-[var(--bg-canvas)] text-xs font-semibold text-[var(--text-primary)]"
+                    className="min-h-[48px] px-2.5 rounded-lg border-2 border-[var(--border-strong)] bg-[var(--bg-canvas)] text-base md:text-sm font-semibold text-[var(--text-primary)]"
                   >
                     <option value="CRITICAL">CRITICAL</option>
                     <option value="WARNING">WARNING</option>
@@ -1554,6 +1637,7 @@ export function DviBuilder({ roId }: { roId: string }) {
                 </div>
               </div>
               <Input
+                touchSize
                 label="Description (optional — auto-fills standard SAE definition)"
                 value={dtcDesc}
                 onChange={(e) => setDtcDesc(e.target.value)}
@@ -1561,6 +1645,7 @@ export function DviBuilder({ roId }: { roId: string }) {
                 data-testid="dtc-description-input"
               />
               <Input
+                touchSize
                 label="Freeze-Frame / Tech Note (optional)"
                 value={dtcNote}
                 onChange={(e) => setDtcNote(e.target.value)}
@@ -1777,24 +1862,27 @@ export function DviBuilder({ roId }: { roId: string }) {
         </div>
       </Card>
 
-      {/* Sticky Footer Stepper (>=56px buttons, 14px gutter) */}
+      {/* Sticky Footer Stepper (>=56px buttons, fits 344px without clipping) */}
       <div className="fixed bottom-0 left-0 right-0 z-30 border-t-2 border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 sm:px-5 py-2.5 sticky-safe-bottom">
-        <div className="max-w-5xl mx-auto flex items-center justify-between gap-[14px]">
+        <div className="max-w-5xl mx-auto flex items-center justify-between gap-2.5 sm:gap-[14px] min-w-0">
           <Button
             variant="secondary"
             size="touch-lg"
+            className="flex-1 min-w-0 !whitespace-normal text-center"
             disabled={activeIdx <= 0}
             onClick={() => {
               if (activeIdx > 0) setActiveItemId(filteredItems[activeIdx - 1]!.id);
             }}
             leftIcon={<ChevronLeft className="h-5 w-5" aria-hidden="true" />}
           >
-            Prev Item
+            <span className="sm:hidden">Prev</span>
+            <span className="hidden sm:inline">Prev Item</span>
           </Button>
 
           <Button
             variant="primary"
             size="touch-lg"
+            className="flex-1 min-w-0 !whitespace-normal text-center"
             onClick={() => {
               const nextUnchecked = items.find(
                 (i) => i.id !== activeItem?.id && i.condition === 'UNCHECKED',
@@ -1810,7 +1898,12 @@ export function DviBuilder({ roId }: { roId: string }) {
             }}
             rightIcon={<ChevronRight className="h-5 w-5" aria-hidden="true" />}
           >
-            <span className="tabular-nums">
+            <span className="sm:hidden tabular-nums">
+              {uncheckedItems.length > 0
+                ? `Next (${uncheckedItems.length})`
+                : 'Submit'}
+            </span>
+            <span className="hidden sm:inline tabular-nums">
               {uncheckedItems.length > 0
                 ? `Next Unchecked (${uncheckedItems.length})`
                 : 'Review & Submit'}

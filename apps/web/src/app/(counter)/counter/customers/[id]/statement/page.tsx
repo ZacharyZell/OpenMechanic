@@ -189,7 +189,7 @@ export default function FleetCustomerStatementPage() {
             <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
             <span className="tabular-nums">
               Applied {formatCents(batchResult.total_applied_cents)} across{' '}
-              {batchResult.allocations.length} invoice(s) via FIFO
+              {batchResult.allocations.length} invoice(s) (oldest open invoices first)
             </span>
           </div>
           <div className="flex flex-wrap gap-2 tabular-nums">
@@ -282,10 +282,10 @@ export default function FleetCustomerStatementPage() {
               ))}
             </section>
 
-            {/* Open Invoices (FIFO Order) */}
+            {/* Open Invoices (Oldest First) */}
             <section className="flex flex-col gap-2">
               <h2 className="text-xs font-bold uppercase tracking-wide text-slate-700">
-                Open Invoices (FIFO Order — {statement.open_invoices.length})
+                Open Invoices (Oldest First — {statement.open_invoices.length})
               </h2>
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse text-xs">
@@ -386,11 +386,11 @@ export default function FleetCustomerStatementPage() {
                   className="h-4 w-4 text-[var(--accent-primary)]"
                   aria-hidden="true"
                 />
-                <CardTitle>Record Batch Payment (FIFO)</CardTitle>
+                <CardTitle>Record Batch Payment</CardTitle>
               </div>
             </CardHeader>
             <p className="text-xs text-[var(--text-secondary)]">
-              Applies one check, ACH, or card batch payment across the oldest open invoices in strict FIFO order.
+              Applies one check, ACH, or card payment to the oldest open invoices first.
             </p>
 
             <form

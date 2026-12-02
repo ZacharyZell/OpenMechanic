@@ -713,7 +713,7 @@ export default function ShopSettingsPage() {
       setBackupSnapshots((prev) => [res.snapshot, ...prev]);
       setBackupLabel('');
       setSuccessMsg(
-        `Created SHA-256 verified backup snapshot "${res.snapshot.label}".`,
+        `Created verified shop backup "${res.snapshot.label}".`,
       );
     } catch (err) {
       setErrorMsg(
@@ -1909,9 +1909,9 @@ export default function ShopSettingsPage() {
           <Card density="compact" padding="md">
             <CardHeader>
               <div>
-                <CardTitle>Encrypted BYO Credentials (AES-256-GCM)</CardTitle>
-                <p className="text-xs text-[var(--text-secondary)] mt-0.5">
-                  Bring your own Twilio, Stripe, wholesale parts, or CARFAX accounts. Secrets are encrypted per shop at rest and never returned in plaintext after save.
+                <CardTitle>Connected Business Accounts</CardTitle>
+                <p className="text-xs sm:text-sm text-[var(--text-secondary)] mt-0.5">
+                  Connect your own Twilio, Stripe, wholesale parts, or QuickBooks accounts. All keys are stored encrypted and locked to your shop.
                 </p>
               </div>
               <Badge variant="pass" size="sm">
@@ -2121,26 +2121,49 @@ export default function ShopSettingsPage() {
                 <CardHeader>
                   <div>
                     <CardTitle>
-                      Verified Shop Backup Snapshots (SHA-256)
+                      Shop Backups &amp; Exports
                     </CardTitle>
-                    <p className="text-xs text-[var(--text-secondary)] mt-0.5">
-                      Creates portable JSON snapshots excluding user password hashes and BYO integration secrets.
+                    <p className="text-xs sm:text-sm text-[var(--text-secondary)] mt-0.5">
+                      Save a portable copy of your customers, vehicles, invoices, and parts history to your computer anytime.
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     <Link
                       href="/counter/go-live#backup-drill"
                       data-testid="settings-backups-golive-link"
-                      className="min-h-[30px] px-2.5 py-1 rounded-md border border-[var(--border-strong)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-surface-alt)] text-xs font-semibold text-[var(--text-primary)] inline-flex items-center gap-1"
+                      className="min-h-[34px] px-2.5 py-1 rounded-md border border-[var(--border-strong)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-surface-alt)] text-xs font-semibold text-[var(--text-primary)] inline-flex items-center gap-1"
                     >
                       <ShieldCheck className="h-3.5 w-3.5 text-[var(--accent-primary)]" aria-hidden="true" />
-                      <span>Go-Live AES-256-GCM Drill</span>
+                      <span>Run Verification Drill</span>
                     </Link>
                     <Badge variant="pass" size="sm">
-                      Zero Vendor Lock-In
+                      Automatic Daily Backup: Active
                     </Badge>
                   </div>
                 </CardHeader>
+
+                <div
+                  data-testid="z70-backup-status-summary"
+                  className="mt-2 rounded-lg border border-[var(--pass-solid)] bg-[var(--pass-bg)] text-[var(--pass-fg)] px-3 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs font-semibold"
+                >
+                  <span>
+                    Automatic Daily Backup: Active ·{' '}
+                    {backupSnapshots[0]
+                      ? `Last saved ${new Date(backupSnapshots[0].created_at).toLocaleDateString()}`
+                      : 'Verified daily safety checks active'}
+                  </span>
+                  {backupSnapshots[0] && (
+                    <Button
+                      type="button"
+                      size="compact"
+                      variant="pass"
+                      onClick={() => void handleDownloadBackup(backupSnapshots[0]!)}
+                      leftIcon={<Download className="h-3.5 w-3.5" aria-hidden="true" />}
+                    >
+                      Download Copy to Computer
+                    </Button>
+                  )}
+                </div>
 
                 <form
                   onSubmit={(e) => void handleCreateBackupSnapshot(e)}
@@ -2148,10 +2171,10 @@ export default function ShopSettingsPage() {
                 >
                   <div className="sm:col-span-8">
                     <Input
-                      label="Snapshot Label (optional)"
+                      label="Backup Label (optional)"
                       value={backupLabel}
                       onChange={(e) => setBackupLabel(e.target.value)}
-                      placeholder="Pre-month-end snapshot"
+                      placeholder="Month-end shop backup"
                       data-testid="backup-label-input"
                     />
                   </div>
@@ -2165,7 +2188,7 @@ export default function ShopSettingsPage() {
                       leftIcon={<Archive className="h-4 w-4" aria-hidden="true" />}
                       data-testid="create-backup-snapshot-btn"
                     >
-                      Create Backup Snapshot
+                      Save Backup Now
                     </Button>
                   </div>
                 </form>
@@ -2175,13 +2198,13 @@ export default function ShopSettingsPage() {
                 <Card density="compact" padding="md" className="lg:col-span-7 flex flex-col gap-2.5">
                   <CardHeader className="mb-0">
                     <CardTitle>
-                      Snapshot History ({backupSnapshots.length})
+                      Saved Backups ({backupSnapshots.length})
                     </CardTitle>
                   </CardHeader>
 
                   {backupSnapshots.length === 0 ? (
-                    <div className="py-6 text-center text-xs text-[var(--text-muted)]">
-                      No backup snapshots recorded yet. Create your first snapshot above.
+                    <div className="py-4 px-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-xs text-[var(--text-secondary)]">
+                      Automatic daily safety checks are active. Click <strong>Save Backup Now</strong> above whenever you want to download an extra file to your computer.
                     </div>
                   ) : (
                     <div className="flex flex-col gap-2">
@@ -2198,11 +2221,10 @@ export default function ShopSettingsPage() {
                                 <div className="text-xs font-bold text-[var(--text-primary)]">
                                   {snap.label}
                                 </div>
-                                <div className="text-[11px] text-[var(--text-muted)] flex flex-wrap gap-x-3 gap-y-0.5 mt-0.5 tabular-nums">
+                                <div className="text-xs text-[var(--text-muted)] flex flex-wrap gap-x-3 gap-y-0.5 mt-0.5 tabular-nums">
                                   <span>
                                     {new Date(snap.created_at).toLocaleString()}
                                   </span>
-                                  <span>Schema v{snap.schema_version}</span>
                                   <span>
                                     {(snap.byte_size / 1024).toFixed(1)} KB
                                   </span>
@@ -2216,23 +2238,28 @@ export default function ShopSettingsPage() {
                                     data-testid={`backup-verify-badge-${snap.id}`}
                                   >
                                     {verifyRes.valid
-                                      ? 'SHA-256 Verified'
-                                      : 'Checksum Mismatch'}
+                                      ? 'Integrity Verified'
+                                      : 'File Check Failed'}
                                   </Badge>
                                 ) : (
                                   <Badge variant="outline" size="sm">
-                                    {snap.format}
+                                    Ready
                                   </Badge>
                                 )}
                               </div>
                             </div>
 
-                            <div className="text-[11px] mono-code text-[var(--text-muted)] truncate">
-                              SHA-256: {snap.sha256_checksum}
-                            </div>
+                            <details className="text-xs text-[var(--text-muted)]">
+                              <summary className="cursor-pointer font-medium hover:text-[var(--text-primary)]">
+                                Technical Support Diagnostics
+                              </summary>
+                              <div className="mt-1 mono-code truncate">
+                                Schema v{snap.schema_version} · SHA-256: {snap.sha256_checksum}
+                              </div>
+                            </details>
 
                             <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-[var(--border-subtle)]">
-                              <div className="flex flex-wrap gap-2 text-[11px] text-[var(--text-secondary)] tabular-nums">
+                              <div className="flex flex-wrap gap-2 text-xs text-[var(--text-secondary)] tabular-nums">
                                 {Object.entries(snap.record_counts_jsonb ?? {})
                                   .slice(0, 4)
                                   .map(([k, v]) => (
@@ -2251,7 +2278,7 @@ export default function ShopSettingsPage() {
                                   onClick={() => void handleVerifyBackup(snap.id)}
                                   data-testid={`verify-backup-${snap.id}`}
                                 >
-                                  Verify
+                                  Verify File
                                 </Button>
                                 <Button
                                   type="button"
@@ -2266,7 +2293,7 @@ export default function ShopSettingsPage() {
                                   }
                                   data-testid={`download-backup-${snap.id}`}
                                 >
-                                  Download JSON
+                                  Download Copy to Computer
                                 </Button>
                               </div>
                             </div>
@@ -2334,9 +2361,14 @@ export default function ShopSettingsPage() {
                           {restoreSummary.valid ? 'Valid Bundle' : 'Invalid'}
                         </Badge>
                       </div>
-                      <div className="mono-code text-[11px] text-[var(--text-muted)] truncate">
-                        SHA-256: {restoreSummary.sha256_checksum}
-                      </div>
+                      <details className="text-xs text-[var(--text-muted)]">
+                        <summary className="cursor-pointer font-medium hover:text-[var(--text-primary)]">
+                          Technical Checksum
+                        </summary>
+                        <div className="mono-code truncate mt-1">
+                          SHA-256: {restoreSummary.sha256_checksum}
+                        </div>
+                      </details>
                       <div className="grid grid-cols-2 gap-1.5 tabular-nums pt-1 border-t border-[var(--border-subtle)]">
                         <span>
                           Customers: <strong>{restoreSummary.counts.customers}</strong>

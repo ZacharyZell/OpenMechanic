@@ -1211,8 +1211,8 @@ export function registerPartsRoutes(app: FastifyInstance, ctx: AppContext): void
   app.get('/v1/core-returns', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
 
-    const cores = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
-      const res = await client.query(
+    const unified = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const legacyRes = await client.query(
         `SELECT cr.*, ro.ro_number, v.name AS vendor_name
          FROM core_returns cr
          JOIN repair_orders ro ON ro.id = cr.ro_id
@@ -1220,17 +1220,90 @@ export function registerPartsRoutes(app: FastifyInstance, ctx: AppContext): void
          ORDER BY cr.created_at DESC
          LIMIT 200`,
       );
-      return res.rows;
-    });
+      const pcrRes = await client.query(
+        `SELECT pcr.*, ro.ro_number, v.name AS vendor_name
+         FROM parts_core_returns pcr
+         LEFT JOIN repair_orders ro ON ro.id = pcr.ro_id
+         LEFT JOIN vendors v ON v.id = pcr.vendor_id
+         ORDER BY pcr.return_deadline_date ASC, pcr.created_at DESC
+         LIMIT 200`,
+      );
 
-    return reply.send({
-      core_returns: cores.map((c) => ({
+      const seenLineIds = new Set(
+        legacyRes.rows
+          .map((c) => c['ro_line_item_id'])
+          .filter((id): id is string => typeof id === 'string' && id.length > 0),
+      );
+
+      const mappedLegacy = legacyRes.rows.map((c) => ({
         ...c,
+        source: 'core_returns' as const,
         customer_core_cents: toSafeNumber(c.customer_core_cents),
         customer_core_tax_cents: toSafeNumber(c.customer_core_tax_cents),
         vendor_core_cents: toSafeNumber(c.vendor_core_cents),
-      })),
+      }));
+
+      const mapPcrStatusToVendor = (status: string): string => {
+        if (status === 'OPEN') return 'IN_CORE_BIN';
+        if (status === 'SHIPPED') return 'SHIPPED_TO_VENDOR';
+        if (status === 'CREDITED') return 'CREDITED';
+        if (status === 'FORFEITED' || status === 'DENIED') return 'FORFEITED';
+        return status;
+      };
+
+      const mappedPcrExtras = pcrRes.rows
+        .filter((p) => {
+          const lineId = p['ro_line_item_id'] ? String(p['ro_line_item_id']) : null;
+          if (lineId && seenLineIds.has(lineId)) return false;
+          return true;
+        })
+        .map((p) => ({
+          id: p['id'],
+          shop_id: p['shop_id'],
+          ro_id: p['ro_id'] ?? null,
+          ro_number: p['ro_number'] ?? null,
+          ro_line_item_id: p['ro_line_item_id'] ?? null,
+          po_id: p['po_id'] ?? null,
+          po_line_id: p['po_line_id'] ?? null,
+          vendor_id: p['vendor_id'] ?? null,
+          vendor_name: p['vendor_name'] ?? null,
+          sku: p['sku'],
+          part_description: p['description'],
+          description: p['description'],
+          unit_index: 1,
+          customer_core_cents: toSafeNumber(p['core_deposit_cents']),
+          customer_core_tax_cents: 0,
+          vendor_core_cents: toSafeNumber(p['core_deposit_cents']),
+          customer_status: p['status'] === 'CREDITED' ? 'CREDITED_TO_CUSTOMER' : 'CHARGED_TO_CUSTOMER',
+          vendor_status: mapPcrStatusToVendor(String(p['status'])),
+          status: p['status'],
+          return_deadline_date: p['return_deadline_date'],
+          source: 'parts_core_returns' as const,
+          created_at: p['created_at'],
+        }));
+
+      const combined = [...mappedLegacy, ...mappedPcrExtras];
+      const openRows = combined.filter(
+        (r) =>
+          !['CREDITED', 'FORFEITED', 'VENDOR_CREDITED', 'DENIED'].includes(
+            String(r['vendor_status'] ?? r['status'] ?? ''),
+          ),
+      );
+      const openVendorCents = openRows.reduce(
+        (acc, r) => acc + toBigInt(r['vendor_core_cents']),
+        0n,
+      );
+
+      return {
+        core_returns: combined,
+        summary: {
+          open_count: openRows.length,
+          open_vendor_cents: toSafeNumber(openVendorCents),
+        },
+      };
     });
+
+    return reply.send(unified);
   });
 
   app.patch('/v1/core-returns/:id', async (request, reply) => {

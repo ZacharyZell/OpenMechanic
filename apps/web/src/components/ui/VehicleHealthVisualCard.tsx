@@ -94,15 +94,15 @@ function LevelPill({
   if (level === 'MONITOR') {
     return (
       <Badge variant="monitor">
-        <AlertTriangle className="h-3 w-3" aria-hidden="true" />
-        <span>{label ?? 'Replace Soon'}</span>
+        <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />
+        <span>{label ?? 'Check Soon'}</span>
       </Badge>
     );
   }
   return (
     <Badge variant="urgent">
-      <OctagonAlert className="h-3 w-3" aria-hidden="true" />
-      <span>{label ?? 'Needs Attention'}</span>
+      <OctagonAlert className="h-3.5 w-3.5" aria-hidden="true" />
+      <span>{label ?? 'Needs Brake / Tire Service'}</span>
     </Badge>
   );
 }
@@ -140,12 +140,12 @@ function CornerCallout({
       className={`rounded-lg border-2 p-2.5 flex flex-col gap-1.5 ${levelClasses(worst)}`}
     >
       <div className="flex flex-wrap items-center justify-between gap-1.5">
-        <span className="text-xs font-bold uppercase tracking-wide">
+        <span className="text-[13px] font-bold uppercase tracking-wide">
           {label}
         </span>
         <LevelPill level={worst} />
       </div>
-      <div className="grid grid-cols-2 gap-2 text-xs tabular-nums">
+      <div className="grid grid-cols-2 gap-2 text-[13px] tabular-nums">
         <div className="flex flex-col">
           <span className="font-medium">Tread / PSI</span>
           <span className="font-bold">
@@ -155,7 +155,7 @@ function CornerCallout({
         </div>
         <div className="flex flex-col">
           <span className="font-medium inline-flex items-center gap-1">
-            <Disc className="h-3 w-3" aria-hidden="true" />
+            <Disc className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Brake Pad</span>
           </span>
           <span className="font-bold">
@@ -164,7 +164,7 @@ function CornerCallout({
         </div>
       </div>
       {tire?.dot_code && (
-        <div className="text-[11px] mono-code font-medium">
+        <div className="text-xs mono-code font-medium">
           DOT: {tire.dot_code}
         </div>
       )}
@@ -195,9 +195,9 @@ function CarSilhouetteSvg({
         {/* Front indicator label */}
         <text
           x="70"
-          y="12"
+          y="14"
           textAnchor="middle"
-          fontSize="9"
+          fontSize="12"
           fontWeight="700"
           fill="var(--text-secondary)"
         >
@@ -251,16 +251,16 @@ function CarSilhouetteSvg({
         />
 
         {/* Corner Labels */}
-        <text x="21" y="36" textAnchor="middle" fontSize="8" fontWeight="700" fill="var(--text-secondary)">
+        <text x="21" y="36" textAnchor="middle" fontSize="12" fontWeight="700" fill="var(--text-secondary)">
           FL
         </text>
-        <text x="119" y="36" textAnchor="middle" fontSize="8" fontWeight="700" fill="var(--text-secondary)">
+        <text x="119" y="36" textAnchor="middle" fontSize="12" fontWeight="700" fill="var(--text-secondary)">
           FR
         </text>
-        <text x="21" y="194" textAnchor="middle" fontSize="8" fontWeight="700" fill="var(--text-secondary)">
+        <text x="21" y="196" textAnchor="middle" fontSize="12" fontWeight="700" fill="var(--text-secondary)">
           RL
         </text>
-        <text x="119" y="194" textAnchor="middle" fontSize="8" fontWeight="700" fill="var(--text-secondary)">
+        <text x="119" y="196" textAnchor="middle" fontSize="12" fontWeight="700" fill="var(--text-secondary)">
           RR
         </text>
       </svg>

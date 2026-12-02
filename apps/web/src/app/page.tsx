@@ -757,9 +757,9 @@ function HomePageContent() {
                         {cmdShortcut}
                       </Badge>
                     </div>
-                    <p className="text-xs sm:text-sm text-[var(--text-secondary)]">
-                      Keyboard-first dispatch board, 30s VIN intake, RO builder
-                      with live GP%, and BAR revision locks.
+                    <p className="text-[13px] sm:text-sm text-[var(--text-secondary)]">
+                      Clean repair board, 30-second VIN check-in, clear
+                      estimates with profit check, and customer estimate approvals.
                     </p>
                   </div>
                   <div className="flex flex-wrap gap-2">
@@ -789,9 +789,9 @@ function HomePageContent() {
                       </span>
                       <Badge variant="pass">Glove-Ready</Badge>
                     </div>
-                    <p className="text-xs sm:text-sm text-[var(--text-secondary)]">
-                      48–60px touch targets, single-active-job timer mutex, and
-                      offline IndexedDB DVI photo outbox.
+                    <p className="text-[13px] sm:text-sm text-[var(--text-secondary)]">
+                      Glove-friendly tablet buttons, 1-tap job &amp; shift
+                      timers, and digital inspections that save even if shop Wi-Fi drops.
                     </p>
                   </div>
                   <Link href="/bay">
@@ -814,9 +814,9 @@ function HomePageContent() {
                       </span>
                       <Badge variant="monitor">PO + RMA</Badge>
                     </div>
-                    <p className="text-xs sm:text-sm text-[var(--text-secondary)]">
-                      Idempotent PO submission, receiving check-in, and
-                      decoupled vendor/customer core return tracking.
+                    <p className="text-[13px] sm:text-sm text-[var(--text-secondary)]">
+                      Prevents double-ordered parts, tracks receiving check-in,
+                      and keeps vendor &amp; customer core credits organized.
                     </p>
                   </div>
                   <Link href="/counter/parts">
@@ -889,9 +889,9 @@ function HomePageContent() {
                       </span>
                       <Badge variant="pass">KPIs &amp; AR</Badge>
                     </div>
-                    <p className="text-xs sm:text-sm text-[var(--text-secondary)]">
-                      ARO, GP%, tech flat-rate vs. clocked payroll CSV, sales
-                      tax, and Fleet Net-30 A/R aging.
+                    <p className="text-[13px] sm:text-sm text-[var(--text-secondary)]">
+                      Daily shop revenue, average ticket, weekly flat-rate &amp;
+                      hourly payroll export, sales tax, and unpaid customer balances.
                     </p>
                   </div>
                   <Link href="/counter/reports">
@@ -914,10 +914,9 @@ function HomePageContent() {
                       </span>
                       <Badge variant="neutral">SMS Magic Link</Badge>
                     </div>
-                    <p className="text-xs sm:text-sm text-[var(--text-secondary)]">
-                      Customers approve Good/Better/Best options with thumb
-                      e-signature via{' '}
-                      <span className="mono-code">/approve/:token</span>.
+                    <p className="text-[13px] sm:text-sm text-[var(--text-secondary)]">
+                      Customers review Good / Better / Best repair options and
+                      sign from their phone — no login required.
                     </p>
                   </div>
                   {demoEnabled ? (
@@ -1025,9 +1024,8 @@ function HomePageContent() {
                 <div className="mt-2.5 pt-2.5 border-t border-[var(--border-subtle)] flex items-center gap-2 text-xs text-[var(--text-muted)]">
                   <Tablet className="h-3.5 w-3.5 shrink-0" />
                   <span>
-                    Shop LAN tablets require HTTPS (auto-provisioned by Caddy 2
-                    in <span className="mono-code">deploy/compose.yaml</span>)
-                    for camera capture &amp; Service Worker caching.
+                    Shop tablets automatically sync inspection photos and timer
+                    updates once reconnected to your shop Wi-Fi.
                   </span>
                 </div>
               </Card>

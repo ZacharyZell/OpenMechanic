@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Building2,
@@ -13,14 +13,36 @@ import {
   ShieldAlert,
   ShieldCheck,
   Truck,
+  Wrench,
   XCircle,
 } from 'lucide-react';
-import { Badge, Button, Card, CardHeader, CardTitle, Input, Select } from '@/components/ui';
-import type { OldPartsReturnPref } from '@openmechanic/contracts';
+import {
+  Badge,
+  Button,
+  Card,
+  CardHeader,
+  CardTitle,
+  Input,
+  ModalSheet,
+  Select,
+} from '@/components/ui';
+import type {
+  FleetPortalInvoiceDetailDto,
+  OldPartsReturnPref,
+} from '@openmechanic/contracts';
+import {
+  formatEnumDisplayLabel,
+  formatPoPatternExample,
+  formatUsPhoneDisplay,
+  JOB_TIER_LABELS,
+  LINE_TYPE_LABELS,
+  REVISION_TYPE_LABELS,
+} from '@/lib/display-labels';
 import {
   ApiError,
-  generateIdempotencyKey,
+  apiFetch,
   publicFleetApi,
+  generateIdempotencyKey,
   type FleetPoDecision,
   type FleetPortalPendingApprovalDTO,
   type FleetPortalSnapshotDTO,
@@ -51,6 +73,13 @@ interface ApprovalFormState {
 }
 
 type VehicleFilter = 'ALL' | 'PM_ATTENTION' | 'DOT_ALERTS';
+type PrintScope = 'all' | 'statement' | 'dot_compliance';
+
+function getVehicleUrgencyRank(veh: FleetPortalSnapshotDTO['vehicles'][number]): number {
+  if (veh.dot_status === 'EXPIRED' || veh.worst_pm_status === 'OVERDUE') return 0;
+  if (veh.dot_status === 'EXPIRING_30D' || veh.worst_pm_status === 'DUE_SOON') return 1;
+  return 2;
+}
 
 export function FleetManagerPortalClient({
   token,
@@ -64,9 +93,59 @@ export function FleetManagerPortalClient({
   );
   const [vehicleFilter, setVehicleFilter] = useState<VehicleFilter>('ALL');
   const [formByRevId, setFormByRevId] = useState<Record<string, ApprovalFormState>>({});
+  const [poErrorByRevId, setPoErrorByRevId] = useState<Record<string, string>>({});
+  const poInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
+  const [printScope, setPrintScope] = useState<PrintScope>('all');
+
+  // Itemized Invoice Detail Modal
+  const [selectedInvoiceId, setSelectedInvoiceId] = useState<string | null>(null);
+  const [invoiceDetail, setInvoiceDetail] = useState<FleetPortalInvoiceDetailDto | null>(
+    null,
+  );
+  const [invoiceLoading, setInvoiceLoading] = useState(false);
+  const [invoiceError, setInvoiceError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const resetPrintScope = () => setPrintScope('all');
+    window.addEventListener('afterprint', resetPrintScope);
+    return () => window.removeEventListener('afterprint', resetPrintScope);
+  }, []);
+
+  function triggerScopedPrint(scope: PrintScope) {
+    setPrintScope(scope);
+    if (typeof window !== 'undefined') {
+      window.requestAnimationFrame(() => {
+        window.requestAnimationFrame(() => {
+          window.print();
+        });
+      });
+    }
+  }
+
+  async function openInvoiceDetail(invoiceId: string) {
+    setSelectedInvoiceId(invoiceId);
+    setInvoiceDetail(null);
+    setInvoiceError(null);
+    setInvoiceLoading(true);
+    try {
+      const detail = await apiFetch<FleetPortalInvoiceDetailDto>(
+        `/v1/public/fleet/${encodeURIComponent(token)}/invoices/${encodeURIComponent(invoiceId)}`,
+      );
+      setInvoiceDetail(detail);
+    } catch (err) {
+      setInvoiceError(
+        err instanceof ApiError
+          ? err.message
+          : 'Unable to load itemized invoice details.',
+      );
+    } finally {
+      setInvoiceLoading(false);
+    }
+  }
 
   const loadSnapshot = useCallback(async () => {
     setLoading(true);
@@ -122,24 +201,63 @@ export function FleetManagerPortalClient({
     }));
   }
 
+  function focusPoInput(revId: string) {
+    const el = poInputRefs.current[revId];
+    if (el) {
+      el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      el.focus({ preventScroll: true });
+    }
+  }
+
   async function handleSubmitDecision(
     pa: FleetPortalPendingApprovalDTO,
     decision: FleetPoDecision,
   ) {
     if (!data) return;
     const form = getFormState(pa);
+    const revId = pa.ro_revision_id;
     setActionError(null);
     setActionNotice(null);
+    setPoErrorByRevId((prev) => {
+      const next = { ...prev };
+      delete next[revId];
+      return next;
+    });
 
     if (!form.authorizerName.trim() || !form.authorizerContact.trim()) {
       setActionError('Authorizer name and contact are required before submitting.');
       return;
     }
 
+    const poExample = formatPoPatternExample(
+      data.policy.po_regex_pattern,
+      'e.g., NBF-PO-2026-01',
+    );
+
     if (decision === 'APPROVED') {
-      if (data.policy.po_required && !form.poNumber.trim()) {
-        setActionError('A valid Fleet PO # is required by this account policy.');
+      const trimmedPo = form.poNumber.trim();
+      if (data.policy.po_required && !trimmedPo) {
+        setPoErrorByRevId((prev) => ({
+          ...prev,
+          [revId]: `Fleet PO # is required (${poExample}).`,
+        }));
+        focusPoInput(revId);
         return;
+      }
+      if (trimmedPo && data.policy.po_regex_pattern) {
+        try {
+          const re = new RegExp(data.policy.po_regex_pattern);
+          if (!re.test(trimmedPo)) {
+            setPoErrorByRevId((prev) => ({
+              ...prev,
+              [revId]: `PO # must look like ${poExample.replace(/^e\.g\.,\s*/i, '')} (${poExample}).`,
+            }));
+            focusPoInput(revId);
+            return;
+          }
+        } catch {
+          // Ignore malformed regex in policy and let server validate
+        }
       }
       if ((!pa.within_auto_approve_cap || pa.exceeds_credit_limit) && !form.confirmOverCap) {
         setActionError(
@@ -149,13 +267,13 @@ export function FleetManagerPortalClient({
       }
     }
 
-    setBusyKey(`${decision}:${pa.ro_revision_id}`);
+    setBusyKey(`${decision}:${revId}`);
     try {
       await publicFleetApi.submitApproval(
         token,
         {
           ro_id: pa.ro_id,
-          ro_revision_id: pa.ro_revision_id,
+          ro_revision_id: revId,
           decision,
           fleet_po_number: form.poNumber.trim() || null,
           authorizer_name: form.authorizerName.trim(),
@@ -175,18 +293,28 @@ export function FleetManagerPortalClient({
       );
       await loadSnapshot();
     } catch (err) {
-      setActionError(
+      const msg =
         err instanceof ApiError
           ? err.message
-          : 'Unable to submit Fleet PO decision. Please try again.',
-      );
+          : 'Unable to submit Fleet PO decision. Please try again.';
+      if (/po|pattern|purchase order/i.test(msg)) {
+        const cleanMsg = /\^|\$\|\[|\\d|\{/.test(msg)
+          ? `PO # must look like ${poExample.replace(/^e\.g\.,\s*/i, '')} (${poExample}).`
+          : msg;
+        setPoErrorByRevId((prev) => ({ ...prev, [revId]: cleanMsg }));
+        focusPoInput(revId);
+      } else {
+        setActionError(msg);
+      }
     } finally {
       setBusyKey(null);
     }
   }
 
   const filteredVehicles = useMemo(() => {
-    const vehicles = data?.vehicles ?? [];
+    const vehicles = [...(data?.vehicles ?? [])].sort(
+      (a, b) => getVehicleUrgencyRank(a) - getVehicleUrgencyRank(b),
+    );
     if (vehicleFilter === 'PM_ATTENTION') {
       return vehicles.filter((v) => v.worst_pm_status !== 'OK');
     }
@@ -252,10 +380,10 @@ export function FleetManagerPortalClient({
       >
         <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
           <div className="min-w-0 flex flex-col gap-1">
-            <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--text-secondary)]">
+            <div className="flex flex-wrap items-center gap-2 text-[13px] text-[var(--text-secondary)]">
               <Building2 className="h-4 w-4 text-[var(--accent-primary)] shrink-0" aria-hidden="true" />
               <span className="font-semibold text-[var(--text-primary)]">{data.shop.name}</span>
-              {data.shop.phone && <span>· {data.shop.phone}</span>}
+              {data.shop.phone && <span>· {formatUsPhoneDisplay(data.shop.phone)}</span>}
               {data.shop.state_reg_label && data.shop.state_reg_number && (
                 <span>
                   · {data.shop.state_reg_label} {data.shop.state_reg_number}
@@ -265,7 +393,7 @@ export function FleetManagerPortalClient({
             <h1 className="text-lg sm:text-xl font-extrabold text-[var(--text-primary)] break-words">
               {data.fleet_account.company_name || data.fleet_account.display_name}
             </h1>
-            <div className="flex flex-wrap items-center gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2 text-[13px]">
               {data.fleet_account.account_code && (
                 <Badge variant="accent" mono size="sm">
                   {data.fleet_account.account_code}
@@ -291,10 +419,11 @@ export function FleetManagerPortalClient({
             <Button
               type="button"
               variant="secondary"
-              size="compact"
+              size="touch"
+              className="min-h-[44px]"
               loading={loading}
               onClick={() => void loadSnapshot()}
-              leftIcon={<RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />}
+              leftIcon={<RefreshCw className="h-4 w-4" aria-hidden="true" />}
             >
               Refresh
             </Button>
@@ -304,7 +433,12 @@ export function FleetManagerPortalClient({
         {/* Credit Utilization Strip (when statement scope permitted) */}
         {data.permissions.can_view_statements &&
           data.fleet_account.credit_limit_cents !== null && (
-            <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5 flex flex-col gap-1.5 text-xs tabular-nums">
+            <div
+              className={[
+                'rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5 flex flex-col gap-1.5 text-[13px] tabular-nums',
+                printScope === 'dot_compliance' ? 'print:hidden' : '',
+              ].join(' ')}
+            >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-semibold text-[var(--text-secondary)]">
                   Fleet Credit Utilization ({formatUtilizationBps(data.fleet_account.utilization_bps)})
@@ -332,15 +466,20 @@ export function FleetManagerPortalClient({
       </Card>
 
       {/* 4-Card KPI Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 tabular-nums">
+      <div
+        className={[
+          'grid grid-cols-2 lg:grid-cols-4 gap-3 tabular-nums',
+          printScope !== 'all' ? 'print:hidden' : '',
+        ].join(' ')}
+      >
         <Card density="portal" padding="sm">
-          <div className="text-[11px] font-semibold text-[var(--text-muted)]">Tracked Units</div>
+          <div className="text-[13px] font-semibold text-[var(--text-muted)]">Tracked Units</div>
           <div className="text-xl font-extrabold text-[var(--text-primary)] mt-0.5">
             {data.summary.vehicle_count}
           </div>
         </Card>
         <Card density="portal" padding="sm">
-          <div className="text-[11px] font-semibold text-[var(--text-muted)]">
+          <div className="text-[13px] font-semibold text-[var(--text-muted)]">
             Pending PO Approvals
           </div>
           <div className="text-xl font-extrabold text-[var(--accent-primary)] mt-0.5">
@@ -348,7 +487,7 @@ export function FleetManagerPortalClient({
           </div>
         </Card>
         <Card density="portal" padding="sm">
-          <div className="text-[11px] font-semibold text-[var(--text-muted)]">
+          <div className="text-[13px] font-semibold text-[var(--text-muted)]">
             PM / DOT Attention
           </div>
           <div className="text-xl font-extrabold text-[var(--monitor-fg)] mt-0.5">
@@ -357,7 +496,7 @@ export function FleetManagerPortalClient({
           </div>
         </Card>
         <Card density="portal" padding="sm">
-          <div className="text-[11px] font-semibold text-[var(--text-muted)]">
+          <div className="text-[13px] font-semibold text-[var(--text-muted)]">
             Net-{data.fleet_account.net_terms_days} Balance
           </div>
           <div className="text-xl font-extrabold text-[var(--text-primary)] mt-0.5">
@@ -393,7 +532,10 @@ export function FleetManagerPortalClient({
       {/* Pending PO Approvals */}
       <section
         data-testid="z65-fleet-portal-approvals"
-        className="flex flex-col gap-3 min-w-0"
+        className={[
+          'flex flex-col gap-3 min-w-0',
+          printScope !== 'all' ? 'print:hidden' : '',
+        ].join(' ')}
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-base font-bold text-[var(--text-primary)] flex items-center gap-2">
@@ -432,7 +574,8 @@ export function FleetManagerPortalClient({
                         RO #{pa.ro_number}
                       </span>
                       <Badge variant="accent" size="sm">
-                        Rev v{pa.revision_number} ({pa.revision_type})
+                        {formatEnumDisplayLabel(REVISION_TYPE_LABELS, pa.revision_type)} · v
+                        {pa.revision_number}
                       </Badge>
                       <Badge
                         variant={pa.within_auto_approve_cap ? 'pass' : 'monitor'}
@@ -448,10 +591,10 @@ export function FleetManagerPortalClient({
                         </Badge>
                       )}
                     </div>
-                    <div className="text-sm font-bold text-[var(--text-primary)]">
+                    <div className="text-sm sm:text-base font-bold text-[var(--text-primary)]">
                       {pa.vehicle_label}
                     </div>
-                    <div className="text-xs text-[var(--text-secondary)] flex flex-wrap gap-2">
+                    <div className="text-[13px] text-[var(--text-secondary)] flex flex-wrap gap-2">
                       {pa.vin && <span className="mono-code">VIN {pa.vin}</span>}
                       {pa.license_plate && (
                         <span className="mono-code">Plate {pa.license_plate}</span>
@@ -463,23 +606,35 @@ export function FleetManagerPortalClient({
                       )}
                     </div>
                     {pa.customer_concern && (
-                      <div className="text-xs text-[var(--text-secondary)]">
+                      <div className="text-[13px] text-[var(--text-secondary)]">
                         Concern: {pa.customer_concern}
                       </div>
                     )}
                   </div>
 
                   <div className="text-left sm:text-right tabular-nums shrink-0">
-                    <div className="text-[11px] font-semibold uppercase text-[var(--text-muted)]">
+                    <div className="text-[13px] font-semibold uppercase text-[var(--text-muted)]">
                       Estimate Total
                     </div>
                     <div className="text-xl font-extrabold text-[var(--text-primary)]">
                       {formatCentsBigInt(pa.grand_total_cents)}
                     </div>
-                    <div className="text-[11px] text-[var(--text-secondary)]">
+                    <div className="text-[13px] text-[var(--text-secondary)]">
                       Parts {formatCentsBigInt(pa.parts_subtotal_cents)} · Labor{' '}
-                      {formatCentsBigInt(pa.labor_subtotal_cents)} · Tax{' '}
-                      {formatCentsBigInt(pa.tax_cents)}
+                      {formatCentsBigInt(pa.labor_subtotal_cents)}
+                      {pa.sublet_subtotal_cents > 0
+                        ? ` · Sublets ${formatCentsBigInt(pa.sublet_subtotal_cents)}`
+                        : ''}
+                      {pa.fees_subtotal_cents > 0
+                        ? ` · Shop Supplies ${formatCentsBigInt(pa.fees_subtotal_cents)}`
+                        : ''}
+                      {pa.cores_subtotal_cents > 0
+                        ? ` · Cores ${formatCentsBigInt(pa.cores_subtotal_cents)}`
+                        : ''}
+                      {pa.discount_cents > 0
+                        ? ` · Discounts -${formatCentsBigInt(pa.discount_cents)}`
+                        : ''}{' '}
+                      · Tax {formatCentsBigInt(pa.tax_cents)}
                     </div>
                   </div>
                 </div>
@@ -492,15 +647,17 @@ export function FleetManagerPortalClient({
                       className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5 flex flex-col gap-1.5"
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-xs sm:text-sm font-bold text-[var(--text-primary)]">
+                        <span className="text-sm font-bold text-[var(--text-primary)]">
                           {job.title}
                         </span>
-                        <Badge variant="outline" size="sm">
-                          {job.option_tier}
-                        </Badge>
+                        {job.option_tier !== 'SINGLE' && (
+                          <Badge variant="outline" size="sm">
+                            {formatEnumDisplayLabel(JOB_TIER_LABELS, job.option_tier)}
+                          </Badge>
+                        )}
                       </div>
                       {job.customer_description && (
-                        <p className="text-xs text-[var(--text-secondary)]">
+                        <p className="text-[13px] text-[var(--text-secondary)]">
                           {job.customer_description}
                         </p>
                       )}
@@ -508,11 +665,11 @@ export function FleetManagerPortalClient({
                         {job.line_items.map((li) => (
                           <div
                             key={li.id}
-                            className="py-1 flex items-center justify-between gap-2 text-xs"
+                            className="py-1.5 flex items-center justify-between gap-2 text-[13px]"
                           >
-                            <span className="text-[var(--text-primary)] min-w-0 truncate">
+                            <span className="text-[var(--text-primary)] min-w-0">
                               <span className="font-semibold text-[var(--text-muted)] mr-1.5">
-                                [{li.line_type}]
+                                {formatEnumDisplayLabel(LINE_TYPE_LABELS, li.line_type)}:
                               </span>
                               {li.description}
                               {li.qty > 1 ? ` × ${li.qty}` : ''}
@@ -530,22 +687,34 @@ export function FleetManagerPortalClient({
                 {/* PO Sign-Off Form */}
                 {data.permissions.can_approve_estimates && (
                   <div className="no-print rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface-alt)] p-3 flex flex-col gap-3">
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 items-start">
                       <Input
+                        ref={(el) => {
+                          poInputRefs.current[pa.ro_revision_id] = el;
+                        }}
+                        touchSize
                         label={`Fleet PO #${data.policy.po_required ? ' (Required)' : ''}`}
                         mono
-                        placeholder={
-                          data.policy.po_regex_pattern
-                            ? `Matches ${data.policy.po_regex_pattern}`
-                            : 'e.g. PO-2026-4412'
-                        }
+                        placeholder={formatPoPatternExample(
+                          data.policy.po_regex_pattern,
+                          'e.g., NBF-PO-2026-01',
+                        )}
                         value={form.poNumber}
-                        onChange={(e) =>
-                          updateFormState(pa, { poNumber: e.target.value })
-                        }
+                        error={poErrorByRevId[pa.ro_revision_id]}
+                        onChange={(e) => {
+                          updateFormState(pa, { poNumber: e.target.value });
+                          if (poErrorByRevId[pa.ro_revision_id]) {
+                            setPoErrorByRevId((prev) => {
+                              const next = { ...prev };
+                              delete next[pa.ro_revision_id];
+                              return next;
+                            });
+                          }
+                        }}
                         data-testid="fleet-po-number-input"
                       />
                       <Input
+                        touchSize
                         label="Authorizer Name"
                         placeholder="Fleet Manager Name"
                         value={form.authorizerName}
@@ -555,6 +724,7 @@ export function FleetManagerPortalClient({
                         data-testid="fleet-authorizer-name-input"
                       />
                       <Input
+                        touchSize
                         label="Authorizer Contact"
                         placeholder="Email or Phone"
                         value={form.authorizerContact}
@@ -564,7 +734,8 @@ export function FleetManagerPortalClient({
                         data-testid="fleet-authorizer-contact-input"
                       />
                       <Select
-                        label="Old Parts Disposition"
+                        touchSize
+                        label="Return Old Parts?"
                         value={form.oldPartsPref}
                         onChange={(e) =>
                           updateFormState(pa, {
@@ -572,13 +743,13 @@ export function FleetManagerPortalClient({
                           })
                         }
                       >
-                        <option value="NOT_REQUESTED">Shop Disposal (Standard)</option>
-                        <option value="RETURN_TO_CUSTOMER">Return Old Parts</option>
+                        <option value="NOT_REQUESTED">Let shop dispose (standard)</option>
+                        <option value="RETURN_REQUESTED">Save old parts for pickup</option>
                       </Select>
                     </div>
 
                     {requiresOverCapConfirm && (
-                      <label className="rounded-md border border-[var(--monitor-solid)] bg-[var(--monitor-bg)] text-[var(--monitor-fg)] px-3 py-2 flex items-start gap-2 text-xs font-semibold cursor-pointer">
+                      <label className="min-h-[44px] rounded-md border border-[var(--monitor-solid)] bg-[var(--monitor-bg)] text-[var(--monitor-fg)] px-3 py-2 flex items-start gap-2.5 text-[13px] font-semibold cursor-pointer">
                         <input
                           type="checkbox"
                           checked={form.confirmOverCap}
@@ -586,7 +757,7 @@ export function FleetManagerPortalClient({
                             updateFormState(pa, { confirmOverCap: e.target.checked })
                           }
                           data-testid="fleet-over-cap-checkbox"
-                          className="mt-0.5 h-4 w-4 accent-[var(--accent-primary)]"
+                          className="mt-0.5 h-6 w-6 shrink-0 accent-[var(--accent-primary)]"
                         />
                         <span>
                           I confirm authorization above the account auto-approve spending cap / credit limit for {formatCentsBigInt(pa.grand_total_cents)}.
@@ -598,7 +769,8 @@ export function FleetManagerPortalClient({
                       <Button
                         type="button"
                         variant="danger"
-                        size="compact"
+                        size="touch"
+                        className="min-h-[44px]"
                         loading={busyKey === `DECLINED:${pa.ro_revision_id}`}
                         onClick={() => void handleSubmitDecision(pa, 'DECLINED')}
                         leftIcon={<XCircle className="h-4 w-4" aria-hidden="true" />}
@@ -609,7 +781,8 @@ export function FleetManagerPortalClient({
                       <Button
                         type="button"
                         variant="pass"
-                        size="compact"
+                        size="touch"
+                        className="min-h-[44px]"
                         loading={busyKey === `APPROVED:${pa.ro_revision_id}`}
                         onClick={() => void handleSubmitDecision(pa, 'APPROVED')}
                         leftIcon={<CheckCircle2 className="h-4 w-4" aria-hidden="true" />}
@@ -629,7 +802,10 @@ export function FleetManagerPortalClient({
       {/* Fleet Roster, PM & DOT Compliance */}
       <section
         data-testid="z65-fleet-portal-vehicles"
-        className="flex flex-col gap-3 min-w-0"
+        className={[
+          'flex flex-col gap-3 min-w-0',
+          printScope === 'statement' ? 'print:hidden' : '',
+        ].join(' ')}
       >
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <h2 className="text-base font-bold text-[var(--text-primary)] flex items-center gap-2">
@@ -641,7 +817,8 @@ export function FleetManagerPortalClient({
               <Button
                 key={f}
                 type="button"
-                size="compact"
+                size="touch"
+                className="min-h-[44px] text-[13px] sm:text-sm"
                 variant={vehicleFilter === f ? 'primary' : 'secondary'}
                 onClick={() => setVehicleFilter(f)}
               >
@@ -655,10 +832,11 @@ export function FleetManagerPortalClient({
             {data.permissions.can_view_dot_compliance && (
               <Button
                 type="button"
-                size="compact"
+                size="touch"
                 variant="secondary"
-                onClick={() => window.print()}
-                leftIcon={<Printer className="h-3.5 w-3.5" aria-hidden="true" />}
+                className="min-h-[44px] !whitespace-normal text-left text-[13px] sm:text-sm"
+                onClick={() => triggerScopedPrint('dot_compliance')}
+                leftIcon={<Printer className="h-4 w-4" aria-hidden="true" />}
                 data-testid="fleet-portal-print-dot-btn"
               >
                 Print DOT / PM Compliance Sheet
@@ -671,6 +849,14 @@ export function FleetManagerPortalClient({
           {filteredVehicles.map((veh) => {
             const pmMeta = FLEET_PM_STATUS_META[veh.worst_pm_status];
             const dotMeta = FLEET_DOT_STATUS_META[veh.dot_status];
+            const vehExt = veh as typeof veh & {
+              active_ro?: {
+                id: string;
+                ro_number: number;
+                lane_status: string;
+                status_label: string;
+              } | null;
+            };
             return (
               <Card
                 key={veh.id}
@@ -681,10 +867,10 @@ export function FleetManagerPortalClient({
               >
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div className="min-w-0">
-                    <div className="font-bold text-sm text-[var(--text-primary)]">
+                    <div className="font-bold text-sm sm:text-base text-[var(--text-primary)]">
                       {buildVehicleDisplayName(veh)}
                     </div>
-                    <div className="text-xs text-[var(--text-secondary)] flex flex-wrap gap-2 mt-0.5">
+                    <div className="text-[13px] text-[var(--text-secondary)] flex flex-wrap gap-2 mt-0.5">
                       {veh.vin && <span className="mono-code">VIN {veh.vin}</span>}
                       {veh.license_plate && (
                         <span className="mono-code">
@@ -700,6 +886,17 @@ export function FleetManagerPortalClient({
                     </div>
                   </div>
                   <div className="flex flex-wrap gap-1.5">
+                    {vehExt.active_ro && (
+                      <Badge
+                        variant="accent"
+                        solid
+                        size="sm"
+                        data-testid={`fleet-vehicle-in-shop-${veh.id}`}
+                      >
+                        <Wrench className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>In Shop · RO #{vehExt.active_ro.ro_number}</span>
+                      </Badge>
+                    )}
                     <Badge variant={pmMeta.variant} size="sm">
                       PM: {pmMeta.label}
                     </Badge>
@@ -712,15 +909,18 @@ export function FleetManagerPortalClient({
                 </div>
 
                 {veh.pm_rules.length === 0 ? (
-                  <p className="text-xs text-[var(--text-muted)]">No active PM schedules.</p>
+                  <p className="text-[13px] text-[var(--text-muted)]">No active PM schedules.</p>
                 ) : (
                   <div className="flex flex-col gap-1.5">
                     {veh.pm_rules.map((rule) => {
-                      const rMeta = FLEET_PM_STATUS_META[rule.pm_status];
+                      const rMeta =
+                        rule.pm_tier === 'DOT_ANNUAL'
+                          ? FLEET_DOT_STATUS_META[rule.dot_status]
+                          : FLEET_PM_STATUS_META[rule.pm_status];
                       return (
                         <div
                           key={rule.id}
-                          className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 text-xs flex flex-col gap-1"
+                          className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 text-[13px] flex flex-col gap-1"
                         >
                           <div className="flex flex-wrap items-center justify-between gap-1.5">
                             <span className="font-semibold text-[var(--text-primary)]">
@@ -730,7 +930,7 @@ export function FleetManagerPortalClient({
                               {rMeta.label}
                             </Badge>
                           </div>
-                          <div className="text-[11px] text-[var(--text-secondary)] flex flex-wrap gap-2 tabular-nums">
+                          <div className="text-[13px] text-[var(--text-secondary)] flex flex-wrap gap-2 tabular-nums">
                             {rule.next_due_mileage !== null && (
                               <span>Next: {rule.next_due_mileage.toLocaleString()} mi</span>
                             )}
@@ -739,7 +939,7 @@ export function FleetManagerPortalClient({
                               rule.dot_inspection_tracked &&
                               rule.dot_annual_due_date && (
                                 <span className="inline-flex items-center gap-1">
-                                  <ShieldCheck className="h-3 w-3" aria-hidden="true" />
+                                  <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
                                   DOT Due: {rule.dot_annual_due_date}
                                   {rule.dot_decal_number ? ` (Decal ${rule.dot_decal_number})` : ''}
                                 </span>
@@ -760,33 +960,37 @@ export function FleetManagerPortalClient({
       {data.statement !== null && (
         <section
           data-testid="z65-fleet-portal-statement"
-          className="flex flex-col gap-3 min-w-0"
+          className={[
+            'flex flex-col gap-3 min-w-0',
+            printScope === 'dot_compliance' ? 'print:hidden' : '',
+          ].join(' ')}
         >
           <Card density="portal" padding="md" className="flex flex-col gap-3">
-            <CardHeader className="mb-0">
-              <div className="flex items-center gap-2">
+            <CardHeader className="mb-0 flex-col sm:flex-row items-start sm:items-center gap-2.5">
+              <div className="flex flex-wrap items-center gap-2">
                 <CardTitle>Consolidated Net-{data.statement.net_terms_days} Statement</CardTitle>
                 <Badge variant="neutral" size="sm">
                   {data.statement.open_invoice_count} Open Invoice
                   {data.statement.open_invoice_count === 1 ? '' : 's'}
                 </Badge>
               </div>
-              <div className="no-print flex flex-wrap items-center gap-2">
+              <div className="no-print flex flex-wrap items-center gap-2 w-full sm:w-auto">
                 <a
                   href={publicFleetApi.getStatementCsvUrl(token)}
                   download
                   data-testid="fleet-portal-download-csv-btn"
-                  className="min-h-[34px] px-3 py-1 rounded-md border border-[var(--border-strong)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-surface-alt)] text-xs font-semibold text-[var(--text-primary)] inline-flex items-center gap-1.5"
+                  className="min-h-[44px] px-3.5 py-2 rounded-lg border-2 border-[var(--border-strong)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-surface-alt)] text-[13px] font-semibold text-[var(--text-primary)] inline-flex items-center justify-center gap-1.5"
                 >
-                  <FileDown className="h-3.5 w-3.5" aria-hidden="true" />
+                  <FileDown className="h-4 w-4 shrink-0" aria-hidden="true" />
                   <span>Download CSV Statement</span>
                 </a>
                 <Button
                   type="button"
-                  size="compact"
+                  size="touch"
                   variant="secondary"
-                  onClick={() => window.print()}
-                  leftIcon={<Printer className="h-3.5 w-3.5" aria-hidden="true" />}
+                  className="min-h-[44px] text-[13px] sm:text-sm"
+                  onClick={() => triggerScopedPrint('statement')}
+                  leftIcon={<Printer className="h-4 w-4" aria-hidden="true" />}
                   data-testid="fleet-portal-print-statement-btn"
                 >
                   Print Statement
@@ -795,7 +999,7 @@ export function FleetManagerPortalClient({
             </CardHeader>
 
             {/* Aging Buckets */}
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 tabular-nums text-xs">
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 tabular-nums text-[13px]">
               {[
                 { label: 'Current', val: data.statement.aging.current_cents },
                 { label: '1–30 Days', val: data.statement.aging.days_1_30_cents },
@@ -807,7 +1011,7 @@ export function FleetManagerPortalClient({
                   key={bucket.label}
                   className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5"
                 >
-                  <div className="text-[11px] font-semibold text-[var(--text-muted)]">
+                  <div className="text-[13px] font-semibold text-[var(--text-muted)]">
                     {bucket.label}
                   </div>
                   <div className="text-sm font-bold text-[var(--text-primary)] mt-0.5">
@@ -822,19 +1026,24 @@ export function FleetManagerPortalClient({
               {data.statement.open_invoices.map((inv) => (
                 <div
                   key={inv.invoice_id}
-                  className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5 text-xs flex flex-col gap-1 tabular-nums"
+                  className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 text-[13px] flex flex-col gap-1.5 tabular-nums"
                 >
                   <div className="flex items-center justify-between gap-2 font-bold">
-                    <span>
+                    <button
+                      type="button"
+                      onClick={() => void openInvoiceDetail(inv.invoice_id)}
+                      data-testid={`fleet-invoice-btn-${inv.invoice_number}`}
+                      className="min-h-[44px] px-2 -ml-2 rounded-md text-left font-bold text-[var(--accent-primary)] hover:underline cursor-pointer inline-flex items-center"
+                    >
                       INV #{inv.invoice_number} · RO #{inv.ro_number}
-                    </span>
+                    </button>
                     <span>{formatCentsBigInt(inv.balance_due_cents)}</span>
                   </div>
                   <div className="text-[var(--text-secondary)]">
                     {inv.vehicle_label || 'Fleet Unit'}
                     {inv.fleet_po_number ? ` · PO #${inv.fleet_po_number}` : ''}
                   </div>
-                  <div className="text-[11px] text-[var(--text-muted)]">
+                  <div className="text-[13px] text-[var(--text-muted)]">
                     Due {inv.ar_due_date ?? 'Upon Receipt'}
                     {inv.days_past_due > 0 ? ` (${inv.days_past_due}d past due)` : ''}
                   </div>
@@ -844,7 +1053,7 @@ export function FleetManagerPortalClient({
 
             {/* Open Invoices — Desktop/Tablet Table (sm+) */}
             <div className="hidden sm:block overflow-x-auto">
-              <table className="w-full text-left border-collapse text-xs tabular-nums">
+              <table className="w-full text-left border-collapse text-[13px] tabular-nums">
                 <thead>
                   <tr className="border-b border-[var(--border-strong)] bg-[var(--bg-surface-alt)] text-[var(--text-secondary)]">
                     <th className="py-2 px-3">Invoice / RO</th>
@@ -867,7 +1076,14 @@ export function FleetManagerPortalClient({
                     data.statement.open_invoices.map((inv) => (
                       <tr key={inv.invoice_id}>
                         <td className="py-2 px-3 font-semibold whitespace-nowrap">
-                          #{inv.invoice_number} (RO #{inv.ro_number})
+                          <button
+                            type="button"
+                            onClick={() => void openInvoiceDetail(inv.invoice_id)}
+                            data-testid={`fleet-invoice-table-btn-${inv.invoice_number}`}
+                            className="min-h-[44px] inline-flex items-center font-bold text-[var(--accent-primary)] hover:underline cursor-pointer"
+                          >
+                            INV #{inv.invoice_number} (RO #{inv.ro_number})
+                          </button>
                         </td>
                         <td className="py-2 px-3 mono-code whitespace-nowrap">
                           {inv.fleet_po_number || '—'}
@@ -897,6 +1113,138 @@ export function FleetManagerPortalClient({
           </Card>
         </section>
       )}
+
+      {/* Itemized Fleet Invoice Detail Modal */}
+      <ModalSheet
+        open={Boolean(selectedInvoiceId)}
+        onClose={() => setSelectedInvoiceId(null)}
+        title={
+          invoiceDetail
+            ? `Invoice #${invoiceDetail.invoice.invoice_number} · RO #${invoiceDetail.ro.ro_number}`
+            : 'Invoice Details'
+        }
+        description={
+          invoiceDetail?.vehicle
+            ? [
+                invoiceDetail.vehicle.year,
+                invoiceDetail.vehicle.make,
+                invoiceDetail.vehicle.model,
+              ]
+                .filter(Boolean)
+                .join(' ')
+            : undefined
+        }
+        size="lg"
+        testId="fleet-invoice-detail-modal"
+        footer={
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <Button
+              type="button"
+              variant="secondary"
+              size="touch"
+              onClick={() => window.print()}
+              leftIcon={<Printer className="h-4 w-4" aria-hidden="true" />}
+            >
+              Print Invoice
+            </Button>
+            <Button
+              type="button"
+              variant="primary"
+              size="touch"
+              onClick={() => setSelectedInvoiceId(null)}
+            >
+              Close
+            </Button>
+          </div>
+        }
+      >
+        {invoiceLoading ? (
+          <div className="py-6 text-sm text-[var(--text-secondary)]">
+            Loading itemized invoice...
+          </div>
+        ) : invoiceError ? (
+          <div
+            role="alert"
+            className="rounded-lg border-2 border-[var(--urgent-solid)] bg-[var(--urgent-bg)] text-[var(--urgent-fg)] p-3 text-sm font-semibold"
+          >
+            {invoiceError}
+          </div>
+        ) : invoiceDetail ? (
+          <div className="flex flex-col gap-4 text-sm tabular-nums">
+            <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              <div>
+                <div className="text-[13px] font-semibold text-[var(--text-muted)]">PO #</div>
+                <div className="font-bold mono-code">
+                  {invoiceDetail.ro.fleet_po_number || '—'}
+                </div>
+              </div>
+              <div>
+                <div className="text-[13px] font-semibold text-[var(--text-muted)]">Due Date</div>
+                <div className="font-bold">{invoiceDetail.invoice.ar_due_date ?? 'Upon Receipt'}</div>
+              </div>
+              <div>
+                <div className="text-[13px] font-semibold text-[var(--text-muted)]">Total</div>
+                <div className="font-bold">
+                  {formatCentsBigInt(invoiceDetail.invoice.grand_total_cents)}
+                </div>
+              </div>
+              <div>
+                <div className="text-[13px] font-semibold text-[var(--text-muted)]">
+                  Balance Due
+                </div>
+                <div className="font-bold text-[var(--accent-primary)]">
+                  {formatCentsBigInt(invoiceDetail.invoice.balance_due_cents)}
+                </div>
+              </div>
+            </div>
+
+            <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] divide-y divide-[var(--border-subtle)]">
+              {invoiceDetail.lines.map((li) => (
+                <div
+                  key={li.id}
+                  className="px-3 py-2 flex items-center justify-between gap-2 text-[13px]"
+                >
+                  <div className="min-w-0">
+                    <span className="font-semibold text-[var(--text-muted)] mr-1.5">
+                      {formatEnumDisplayLabel(LINE_TYPE_LABELS, li.line_type)}:
+                    </span>
+                    <span className="text-[var(--text-primary)]">{li.description}</span>
+                    {li.qty > 1 ? ` × ${li.qty}` : ''}
+                  </div>
+                  <span className="font-semibold shrink-0">
+                    {formatCentsBigInt(li.line_subtotal_cents)}
+                  </span>
+                </div>
+              ))}
+            </div>
+
+            <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 flex flex-col gap-1 text-[13px]">
+              <div className="flex justify-between">
+                <span>Parts</span>
+                <span>{formatCentsBigInt(invoiceDetail.invoice.parts_subtotal_cents)}</span>
+              </div>
+              <div className="flex justify-between">
+                <span>Labor</span>
+                <span>{formatCentsBigInt(invoiceDetail.invoice.labor_subtotal_cents)}</span>
+              </div>
+              {invoiceDetail.invoice.fees_subtotal_cents > 0 && (
+                <div className="flex justify-between">
+                  <span>Shop Supplies &amp; Fees</span>
+                  <span>{formatCentsBigInt(invoiceDetail.invoice.fees_subtotal_cents)}</span>
+                </div>
+              )}
+              <div className="flex justify-between">
+                <span>Tax</span>
+                <span>{formatCentsBigInt(invoiceDetail.invoice.tax_cents)}</span>
+              </div>
+              <div className="border-t border-[var(--border-subtle)] pt-1.5 mt-1 flex justify-between text-base font-bold">
+                <span>Invoice Total</span>
+                <span>{formatCentsBigInt(invoiceDetail.invoice.grand_total_cents)}</span>
+              </div>
+            </div>
+          </div>
+        ) : null}
+      </ModalSheet>
     </div>
   );
 }

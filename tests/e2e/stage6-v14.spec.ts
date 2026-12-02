@@ -498,7 +498,7 @@ describe('V1.4 Revenue, Retention & Shop-Floor Ops (Z18–Z21)', () => {
       });
       expect(
         await ownerPage.locator('[data-testid^="backup-verify-badge-"]').first().innerText(),
-      ).toContain('SHA-256 Verified');
+      ).toContain('Integrity Verified');
 
       // Dry-Run Restore Check
       await ownerPage.getByTestId('dry-run-restore-btn').click();

@@ -430,7 +430,7 @@ export function JobIntelPanel({
               </div>
 
               {pb.pre_bid_gotchas.length > 0 && (
-                <div className="rounded border border-[var(--dispatch-waitparts-rail)] bg-[var(--dispatch-waitparts-bg)] text-[var(--dispatch-waitparts-fg)] px-2.5 py-1.5 text-[11px] flex flex-col gap-0.5">
+                <div className="rounded border border-[var(--dispatch-waitparts-rail)] bg-[var(--dispatch-waitparts-bg)] text-[var(--dispatch-waitparts-fg)] px-2.5 py-1.5 text-xs flex flex-col gap-0.5">
                   <div className="font-bold flex items-center gap-1">
                     <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
                     <span>Pre-Bid Gotchas</span>
@@ -442,7 +442,7 @@ export function JobIntelPanel({
               )}
 
               {!compact && pb.tech_steps_jsonb.length > 0 && (
-                <div className="text-[11px] text-[var(--text-secondary)] flex flex-col gap-0.5">
+                <div className="text-xs text-[var(--text-secondary)] flex flex-col gap-0.5">
                   <div className="font-bold text-[var(--text-primary)] flex items-center gap-1">
                     <BookOpen className="h-3 w-3" aria-hidden="true" />
                     <span>Tech Checklist</span>
@@ -457,7 +457,7 @@ export function JobIntelPanel({
 
               {pb.companion_parts_jsonb.length > 0 && (
                 <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-[var(--border-subtle)]">
-                  <span className="text-[11px] font-semibold text-[var(--text-muted)]">
+                  <span className="text-xs font-semibold text-[var(--text-muted)]">
                     Companion Parts:
                   </span>
                   {pb.companion_parts_jsonb.map((part, idx) => (
@@ -474,7 +474,7 @@ export function JobIntelPanel({
                           unit_price_cents: 1500,
                         })
                       }
-                      className="inline-flex items-center gap-1 min-h-[26px] px-2 rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-alt)] text-[11px] font-semibold text-[var(--text-primary)] disabled:opacity-50 cursor-pointer"
+                      className="inline-flex items-center gap-1 min-h-[26px] px-2 rounded border border-[var(--border-strong)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-alt)] text-xs font-semibold text-[var(--text-primary)] disabled:opacity-50 cursor-pointer"
                     >
                       <Plus className="h-3 w-3" aria-hidden="true" />
                       <span>
@@ -487,7 +487,7 @@ export function JobIntelPanel({
               )}
 
               {pb.attribution_text && (
-                <div className="text-[10px] text-[var(--text-muted)]">
+                <div className="text-xs text-[var(--text-muted)]">
                   Attribution: {pb.attribution_text}
                 </div>
               )}
@@ -514,7 +514,7 @@ export function JobIntelPanel({
           {clusters.slice(0, 3).map((cluster) => (
             <div
               key={cluster.component}
-              className="rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2 text-[11px]"
+              className="rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2 text-xs"
             >
               <div className="flex items-center justify-between gap-2 font-bold text-[var(--text-primary)]">
                 <span className="truncate">{cluster.component}</span>

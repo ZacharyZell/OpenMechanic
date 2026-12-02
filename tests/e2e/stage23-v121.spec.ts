@@ -274,6 +274,10 @@ describe('V1.21 Warranty Split Billing, Parts Core & RMA Returns, and Sublet Wor
 
         // Also navigate via sidebar nav-warranties directly
         await page.goto(`${webUrl}/counter`, { waitUntil: 'networkidle' });
+        const moreTools = page.getByTestId('sidebar-more-tools-toggle');
+        if (await moreTools.isVisible() && (await moreTools.getAttribute('aria-expanded')) === 'false') {
+          await moreTools.click();
+        }
         const navWarranties = page.getByTestId('nav-warranties');
         await navWarranties.waitFor({ state: 'visible', timeout: 10_000 });
         await navWarranties.click();
@@ -483,7 +487,7 @@ describe('V1.21 Warranty Split Billing, Parts Core & RMA Returns, and Sublet Wor
         await splitModal.waitFor({ state: 'hidden', timeout: 10_000 });
         await waitForTextMatch(
           page.getByTestId('warranty-hub-notice'),
-          /Posted WARRANTY_ESC warranty split payment/,
+          /Warranty split payment recorded/i,
         );
         await waitForTextMatch(splitCard, /Split Paid/);
         await waitForTextMatch(splitCard, /Due \$0\.00/);
@@ -496,7 +500,7 @@ describe('V1.21 Warranty Split Billing, Parts Core & RMA Returns, and Sublet Wor
         const reloadedSplitCard = page.getByTestId('z66-warranty-split-card').first();
         await waitForTextMatch(reloadedSplitCard, /Split Paid/);
         await waitForTextMatch(reloadedSplitCard, /Due \$0\.00/);
-        await waitForTextMatch(page.getByTestId('z66-warranty-hub'), /0 awaiting WARRANTY_ESC split/);
+        await waitForTextMatch(page.getByTestId('z66-warranty-hub'), /0 awaiting warranty split payment/);
 
         // 6. Sublets Tab: verify seeded sublet, test <20% GP floor warning, create & sync Sublet to editable RO #1001
         await page.getByTestId('warranties-tab-sublets').click();

@@ -818,7 +818,10 @@ export function registerCrmRoutes(app: FastifyInstance, ctx: AppContext): void {
             ? creditLimitCents - totalArCents
             : 0n
           : 0n;
-      const netTermsDays = Number(customer.net_terms_days ?? customer.payment_terms_days ?? 30);
+      const netTermsDays =
+        customer.customer_type === 'FLEET' || Boolean(customer.is_fleet)
+          ? Number(customer.net_terms_days ?? customer.payment_terms_days ?? 30)
+          : Number(customer.payment_terms_days ?? customer.net_terms_days ?? 0);
 
       const aging = {
         current_cents: Number(currentCents),

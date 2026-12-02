@@ -2,7 +2,7 @@
 
 An all-in-one, self-hostable and cloud-ready open-source **Shop Management System (SMS)**, **Bay Digital Vehicle Inspection (DVI) PWA**, **Customer Approval & Payment Portal**, and **Parts Procurement & Core-Return Ledger** for independent automotive repair shops.
 
-> **Release V1.24 (`v0.24.0`) — Real-Shop Go-Live Hardening & Production Readiness Suite (`Z69`)** — Adds **`/counter/go-live`** (`nav-golive`, with `/counter/settings` & `/counter/onboarding` cross-links) ([Section 24](docs/CROSS-PLATFORM.md#24-real-shop-go-live-hardening--production-readiness-suite-v0240)) featuring a live **Readiness Scorecard** (`0024_golive_backup_and_diagnostics.sql` head, `FORCE RLS`, storage writability probe, shop compliance & pricing/tax matrices, and deep-link Fix buttons), 1-click read-only **AES-256-GCM Backup & Restore Verification Drill** (SHA-256 checksum, tenant table row counts, and tamper detection), **Zero-Write CSV Migration Dry-Run Validator** (Shopmonkey, Tekmetric, Mitchell 1, Shop-Ware, AutoLeap & generic headers, ISO 3779 VIN check digits, `INTRA_CSV` vs `EXISTING_DB` duplicate detection), **Hardware Print Calibration Bench** (`80mm Thermal Receipt`, `2"x2" Oil Sticker`, `Key Tag Label`), zero-secret **Integrations Pre-Flight Cards** (Twilio SMS, Stripe Terminal, QuickBooks Online, Plate-to-VIN, SMTP Email), and **Native Android `1.24.0`** (`versionCode 12400`) — building on V1.23 Multi-Location Owner Rollup & Transfers, V1.22 After-Hours Key-Drop Kiosk, V1.21 Warranty Split Billing & Cores/RMAs/Sublets, V1.20 Commercial Fleet Portal, and V1.19 Live OBD-II Scanner & Plate-to-VIN.
+> **Release V1.25 (`v0.25.0`) — Plain-English, Mainstream-Familiar & "Dad-Proof" UX Overhaul (`Z70`)** — Refines Counter, Bay, Customer Portal, Kiosk, and Fleet Manager workflows for day-one shop clarity ([Section 25](docs/CROSS-PLATFORM.md#25-plain-english-ux-hardening-tech-shift-clock--hd-safety-gates-v0250)) backed by PostgreSQL 17 migration `0025_v125_ux_hardening.sql` (`53` Vitest files / `292` tests, `26` Playwright E2E specs / `68` tests, `46` RLS & `EXPLAIN ANALYZE` checks): streamlines **Counter `Simple` Mode** to 9 core links + collapsible *More Shop Tools* (enforcing `TECH` guard isolation), adds a server-backed **Technician Shift Clock-In & Meal/Rest Break Engine** (`uq_tech_time_entries_single_active_shift`), enforces the **Repair Info HD Torque Safety Gate** (`Verify Vehicle-Specific Torque in OEM / ALLDATA / Mitchell 1 Before Tightening`), replaces raw codes with plain-English **Customer Approval (`/approve/:token`)**, **After-Hours Kiosk (`/kiosk/[slug]`)** (w/ magic-byte raster photo uploads to `kiosk_walkaround_photos`), **Fleet PO (`/fleet/[token]`)** & **Money/AR (`/counter/reports`)** cards, and ships **Native Android `1.25.0`** (`versionCode 12500`) — building on V1.24 Go-Live Hardening, V1.23 Multi-Location Rollup, V1.22 Kiosk & Loaners, V1.21 Warranty Split Billing, and V1.20 Fleet Portal.
 
 ---
 
@@ -254,6 +254,24 @@ An all-in-one, self-hostable and cloud-ready open-source **Shop Management Syste
 | --- | --- |
 | ![Go-Live Mobile 344](docs/screenshots/Z69-golive-mobile-344.png) | ![Print Calibration Light](docs/screenshots/Z69-closeup-print-calibration-light.png) |
 
+### Plain-English, Mainstream-Familiar & "Dad-Proof" UX Overhaul (Z70)
+
+| `Simple` 9-Link Counter Sidebar (`1280px`) | Estimate Approval Preview & Currency Format |
+| --- | --- |
+| ![Simple Sidebar Dispatch 1280](docs/screenshots/Z70-simple-sidebar-dispatch-1280.png) | ![RO Currency Approval Preview](docs/screenshots/Z70-ro-currency-approval-preview.png) |
+
+| Plain-English Money & A/R Reports (`/counter/reports`) | Repair Info HD Torque Safety Gate |
+| --- | --- |
+| ![Reports AR Multishop Honest](docs/screenshots/Z70-reports-ar-multishop-honest.png) | ![Repair Info HD Torque Gate](docs/screenshots/Z70-repair-info-hd-torque-gate.png) |
+
+| Bay Shift Clock & Breaks (`344px` Foldable) | Live OBD-II Scanner Drawer (`344px` Foldable) |
+| --- | --- |
+| ![Bay Shift Clock 344](docs/screenshots/Z70-bay-shift-clock-344.png) | ![Bay DVI OBD 344](docs/screenshots/Z70-bay-dvi-obd-344.png) |
+
+| Customer Approval Portal (`390px` Mobile) | Fleet PO Inline Validation (`390px` Mobile) |
+| --- | --- |
+| ![Customer Approve Kiosk 390](docs/screenshots/Z70-customer-approve-kiosk-390.png) | ![Fleet PO Inline 390](docs/screenshots/Z70-fleet-po-inline-390.png) |
+
 ---
 
 ## Quick Start
@@ -268,11 +286,12 @@ Prerequisites for native builds: **Node.js >= 22**, **pnpm >= 10** (`pnpm@12.23.
 | **Windows 10/11 (Local)** | `powershell -ExecutionPolicy Bypass -File scripts\install-windows-app.ps1` (add `-CleanInstall` to skip demo seed for `/setup`) | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#2-windows-1011-native-app--scheduled-task) · [`package-windows-bundle.sh`](scripts/package-windows-bundle.sh) · [`uninstall-windows-app.ps1`](scripts/uninstall-windows-app.ps1) |
 | **macOS (Local)** | `pnpm install:mac-app` after `pnpm setup:mac` (or `bash scripts/setup-mac.sh --clean` for `/setup`) | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#3-macos-native-app--launchagent) · [`build-mac-dmg.sh`](scripts/build-mac-dmg.sh) · [`uninstall-mac-app.sh`](scripts/uninstall-mac-app.sh) |
 | **iOS / Android + Mobile Bay QR** | Scan offline Bay / Booking QR in **Settings -> Mobile & Bay QR** over LAN Caddy HTTPS or `tailscale serve` | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#4-ios-ipados-android-pwa-mobile-bay-qr-public-booking--tailscale-setup) |
-| **Native Android APK (`API 35`)** | `bash scripts/build-android-apk.sh --out-dir /tmp/openmechanic-v0.24.0 --apk-name OpenMechanic-android.apk` | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#24-real-shop-go-live-hardening--production-readiness-suite-v0240) · [`build-android-apk.sh`](scripts/build-android-apk.sh) |
+| **Native Android APK (`API 35`)** | `bash scripts/build-android-apk.sh --out-dir /tmp/openmechanic-v0.25.0 --apk-name OpenMechanic-android.apk` | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#25-plain-english-ux-hardening-tech-shift-clock--hd-safety-gates-v0250) · [`build-android-apk.sh`](scripts/build-android-apk.sh) |
 | **Warranty, Cores & Sublets (`v0.21.0`)** | Open `/counter/warranties` (`Daily Desk -> Warranty, Cores & Sublets`) or inline inside `/counter/ro/[id]` | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#21-warranty-split-billing-core-rma-returns--sublets-v0210) |
 | **Kiosk, Loaners & Shuttle (`v0.22.0`)** | Open `/kiosk/[slug]` for after-hours key drop or `/counter/loaners` for Loaner Fleet & Shuttle Dispatch | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#22-after-hours-key-drop-kiosk-loaner-agreements--shuttle-dispatch-v0220) |
 | **Multi-Location Enterprise (`v0.23.0`)** | Open `/counter/enterprise` (`Shop Office -> Multi-Location`) for multi-shop KPIs & inter-shop parts transfers | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#23-multi-location-owner-rollup--inter-shop-parts-transfers-v0230) |
 | **Go-Live Readiness (`v0.24.0`)** | Open `/counter/go-live` (`Shop Office -> Go-Live Readiness`) or cross-links on `/counter/settings` & `/counter/onboarding` | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#24-real-shop-go-live-hardening--production-readiness-suite-v0240) |
+| **Plain-English UX & Shift Clock (`v0.25.0`)** | `Simple` 9-link Counter navigation, `/bay` shift clock & breaks, HD torque gate & mobile portals (`Z70`) | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#25-plain-english-ux-hardening-tech-shift-clock--hd-safety-gates-v0250) |
 
 ### Manual Local Development
 

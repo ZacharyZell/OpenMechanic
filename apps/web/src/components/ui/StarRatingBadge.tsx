@@ -29,7 +29,7 @@ export function StarRatingBadge({
         data-testid={testId}
         className={[
           'inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface-alt)] text-[var(--text-secondary)] font-semibold whitespace-nowrap',
-          size === 'md' ? 'px-2.5 py-1 text-xs' : 'px-2 py-0.5 text-[11px]',
+          size === 'md' ? 'px-2.5 py-1 text-xs' : 'px-2 py-0.5 text-xs',
           className,
         ]
           .filter(Boolean)
@@ -68,7 +68,7 @@ export function StarRatingBadge({
       style={paletteStyle}
       className={[
         'inline-flex items-center gap-1 rounded-md border font-bold whitespace-nowrap tabular-nums',
-        size === 'md' ? 'px-2.5 py-1 text-xs' : 'px-2 py-0.5 text-[11px]',
+        size === 'md' ? 'px-2.5 py-1 text-xs' : 'px-2 py-0.5 text-xs',
         className,
       ]
         .filter(Boolean)

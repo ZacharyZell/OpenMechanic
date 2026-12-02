@@ -1,8 +1,19 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import {
+  PayPlanTypeSchema,
+  ShiftBreakBodySchema,
+  ShiftClockBodySchema,
+  TechShiftEntryDtoSchema,
+  TechShiftStateDtoSchema,
+} from '@openmechanic/contracts';
+import {
+  calculateEmployeePayrollLine,
+  hoursToHundredths,
+} from '@openmechanic/finance';
 import { appendAuditLog, ApiError, requireAuth } from '../auth.js';
 import { runTenantTx, type AppContext } from '../db.js';
-import { toSafeNumber } from '../financial-service.js';
+import { toBigInt, toSafeNumber } from '../financial-service.js';
 
 const StartTimerBodySchema = z.object({
   ro_id: z.string().uuid(),
@@ -34,6 +45,205 @@ const PatchTimeEntryBodySchema = z
 
 const PAYROLL_DISCLAIMER =
   'OpenMechanic tracks technician job punches (clocked_minutes), non-productive breaks, rest breaks, and flat-rate productivity (flagged_hours) separately from customer billed_hours. It does NOT perform statutory payroll withholding or piece-rate regular-rate calculations (e.g., FLSA / CA Labor Code § 226.2); export these figures to your payroll provider.';
+
+const PLAIN_PAYROLL_NOTICE =
+  'Hours clocked, flat-rate hours flagged, and rest/meal breaks are tracked live. Final taxes and deductions are handled by your payroll provider.';
+
+function toIsoTs(v: unknown): string {
+  if (v instanceof Date) return v.toISOString();
+  const s = String(v ?? '');
+  const ms = Date.parse(s);
+  return Number.isNaN(ms) ? s : new Date(ms).toISOString();
+}
+
+function formatShiftEntryDto(row: Record<string, unknown> | undefined | null) {
+  if (!row) return null;
+  return TechShiftEntryDtoSchema.parse({
+    id: String(row['id']),
+    entry_kind: row['entry_kind'],
+    started_at: toIsoTs(row['started_at']),
+    ended_at: row['ended_at'] ? toIsoTs(row['ended_at']) : null,
+    clocked_minutes: toSafeNumber(
+      row['clocked_minutes'] as string | number | bigint | null | undefined,
+    ),
+    notes: row['override_reason'] ? String(row['override_reason']) : null,
+  });
+}
+
+async function computeTechShiftState(
+  client: import('pg').PoolClient,
+  shopId: string,
+  userId: string,
+) {
+  const now = new Date();
+  const utcDay = now.getUTCDay();
+  const daysSinceMonday = (utcDay + 6) % 7;
+  const weekStart = new Date(
+    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - daysSinceMonday, 0, 0, 0, 0),
+  );
+  const weekStartIso = weekStart.toISOString();
+  const weekEndIso = now.toISOString();
+  const todayStartIso = new Date(
+    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 0, 0, 0, 0),
+  ).toISOString();
+
+  const openRes = await client.query<Record<string, unknown>>(
+    `SELECT * FROM tech_time_entries
+     WHERE shop_id = $1 AND tech_user_id = $2 AND ended_at IS NULL
+     ORDER BY started_at DESC`,
+    [shopId, userId],
+  );
+  const activeShiftRow = openRes.rows.find((r) => r['entry_kind'] === 'SHIFT_CLOCK') ?? null;
+  const activeBreakRow =
+    openRes.rows.find((r) =>
+      ['REST_BREAK', 'MEAL_BREAK', 'NON_PRODUCTIVE_BREAK'].includes(String(r['entry_kind'])),
+    ) ?? null;
+
+  const weekEntriesRes = await client.query<{
+    entry_kind: string;
+    started_at: Date | string;
+    ended_at: Date | string | null;
+    clocked_minutes: number;
+    flagged_hours: string;
+  }>(
+    `SELECT entry_kind, started_at, ended_at, clocked_minutes, flagged_hours
+     FROM tech_time_entries
+     WHERE shop_id = $1
+       AND tech_user_id = $2
+       AND started_at >= $3::timestamptz`,
+    [shopId, userId, weekStartIso],
+  );
+
+  let weekClockedMinutes = 0;
+  let todayClockedMinutes = 0;
+  let weekRestBreakMinutes = 0;
+  let weekMealBreakMinutes = 0;
+  let weekNonProductiveMinutes = 0;
+  let weekFlaggedHundredths = 0n;
+
+  const liveElapsedMinutes = (startedAt: Date | string, endedAt: Date | string | null, stored: number): number => {
+    if (endedAt !== null) return toSafeNumber(stored);
+    const startMs = Date.parse(toIsoTs(startedAt));
+    if (Number.isNaN(startMs)) return 0;
+    return Math.max(0, Math.floor((now.getTime() - startMs) / 60_000));
+  };
+
+  for (const row of weekEntriesRes.rows) {
+    const mins = liveElapsedMinutes(row.started_at, row.ended_at, row.clocked_minutes);
+    const isToday = Date.parse(toIsoTs(row.started_at)) >= Date.parse(todayStartIso);
+
+    if (row.entry_kind === 'SHIFT_CLOCK' || row.entry_kind === 'JOB_WORK') {
+      weekClockedMinutes += mins;
+      if (isToday) todayClockedMinutes += mins;
+    } else if (row.entry_kind === 'REST_BREAK') {
+      weekRestBreakMinutes += mins;
+    } else if (row.entry_kind === 'MEAL_BREAK') {
+      weekMealBreakMinutes += mins;
+    } else if (row.entry_kind === 'NON_PRODUCTIVE_BREAK') {
+      weekNonProductiveMinutes += mins;
+    } else if (row.entry_kind === 'FLAT_RATE_FLAG' || row.entry_kind === 'FLAG_ADJUSTMENT') {
+      weekFlaggedHundredths += hoursToHundredths(row.flagged_hours);
+    }
+  }
+
+  // Compute pending week gross estimate via @openmechanic/finance
+  const planRes = await client.query<{
+    user_hourly: string;
+    user_flat: string;
+    pay_plan_type: string | null;
+    hourly_rate_cents: string | null;
+    flat_rate_cents: string | null;
+    non_productive_rate_cents: string | null;
+    guarantee_hours_hundredths: number | null;
+    guarantee_floor_cents: string | null;
+    period_salary_cents: string | null;
+  }>(
+    `SELECT u.hourly_base_rate_cents::text AS user_hourly,
+            u.flat_rate_cents::text AS user_flat,
+            epp.pay_plan_type,
+            epp.hourly_rate_cents::text,
+            epp.flat_rate_cents::text,
+            epp.non_productive_rate_cents::text,
+            epp.guarantee_hours_hundredths,
+            epp.guarantee_floor_cents::text,
+            epp.period_salary_cents::text
+     FROM users u
+     LEFT JOIN employee_pay_plans epp
+       ON epp.shop_id = $1 AND epp.user_id = u.id AND epp.is_active = true
+     WHERE u.id = $2
+     LIMIT 1`,
+    [shopId, userId],
+  );
+  const pr = planRes.rows[0];
+
+  const paySettingsRes = await client.query<{
+    ca_226_2_enabled: boolean;
+    minimum_wage_cents: string;
+    overtime_threshold_minutes: number;
+    overtime_multiplier_bps: number;
+  }>(
+    `SELECT ca_226_2_enabled, minimum_wage_cents::text, overtime_threshold_minutes, overtime_multiplier_bps
+     FROM shop_payroll_settings
+     WHERE shop_id = $1
+     LIMIT 1`,
+    [shopId],
+  );
+  const ps = paySettingsRes.rows[0];
+
+  let estimatedGrossCents = 0;
+  if (pr) {
+    const userHourly = toBigInt(pr.user_hourly);
+    const userFlat = toBigInt(pr.user_flat);
+    const payPlanType = PayPlanTypeSchema.parse(
+      pr.pay_plan_type ?? (userFlat > 0n ? 'FLAT_RATE' : 'HOURLY'),
+    );
+    const hourlyRate = pr.hourly_rate_cents !== null ? toBigInt(pr.hourly_rate_cents) : userHourly;
+    const flatRate = pr.flat_rate_cents !== null ? toBigInt(pr.flat_rate_cents) : userFlat;
+    const lineCalc = calculateEmployeePayrollLine({
+      payPlanType,
+      rawFlaggedHoursHundredths: weekFlaggedHundredths,
+      billedHoursHundredths: weekFlaggedHundredths,
+      productiveMinutes: BigInt(weekClockedMinutes),
+      nonProductiveMinutes: BigInt(weekNonProductiveMinutes),
+      restBreakMinutes: BigInt(weekRestBreakMinutes),
+      unpaidMealMinutes: BigInt(weekMealBreakMinutes),
+      hourlyRateCents: hourlyRate > 0n ? hourlyRate : 0n,
+      flatRateCents: flatRate > 0n ? flatRate : 0n,
+      nonProductiveRateCents:
+        pr.non_productive_rate_cents !== null ? toBigInt(pr.non_productive_rate_cents) : 0n,
+      guaranteeHoursHundredths: BigInt(Math.max(0, pr.guarantee_hours_hundredths ?? 0)),
+      guaranteeFloorCents:
+        pr.guarantee_floor_cents !== null ? toBigInt(pr.guarantee_floor_cents) : 0n,
+      periodSalaryCents: pr.period_salary_cents !== null ? toBigInt(pr.period_salary_cents) : 0n,
+      efficiencyTiers: [],
+      overtimeThresholdMinutes: BigInt(Math.max(0, ps?.overtime_threshold_minutes ?? 2400)),
+      overtimeMultiplierBps: BigInt(Math.max(10000, ps?.overtime_multiplier_bps ?? 15000)),
+      ca2262Enabled: ps ? ps.ca_226_2_enabled !== false : true,
+      minimumWageCents: ps ? toBigInt(ps.minimum_wage_cents) : 1650n,
+      periodDrawCents: 0n,
+      adjustmentCents: 0n,
+      adjustmentHoursHundredths: 0n,
+      adjustmentReason: null,
+    });
+    estimatedGrossCents = toSafeNumber(lineCalc.grossPayCents);
+  }
+
+  return TechShiftStateDtoSchema.parse({
+    active_shift: formatShiftEntryDto(activeShiftRow),
+    active_break: formatShiftEntryDto(activeBreakRow),
+    today_clocked_minutes: todayClockedMinutes,
+    current_week_pending: {
+      week_start_iso: weekStartIso,
+      week_end_iso: weekEndIso,
+      clocked_minutes: weekClockedMinutes,
+      flagged_hours: Number(weekFlaggedHundredths) / 100,
+      rest_break_minutes: weekRestBreakMinutes,
+      unpaid_meal_minutes: weekMealBreakMinutes,
+      estimated_gross_cents: estimatedGrossCents,
+    },
+    payroll_notice: PLAIN_PAYROLL_NOTICE,
+  });
+}
 
 export function registerBayTimecardRoutes(app: FastifyInstance, ctx: AppContext): void {
   app.get('/v1/bay/queue', async (request, reply) => {
@@ -380,6 +590,254 @@ export function registerBayTimecardRoutes(app: FastifyInstance, ctx: AppContext)
     return reply.send(out);
   });
 
+  app.post('/v1/tech/shift/clock-in', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+    const body = ShiftClockBodySchema.parse(request.body ?? {});
+
+    const out = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const existingRes = await client.query<Record<string, unknown>>(
+        `SELECT * FROM tech_time_entries
+         WHERE shop_id = $1 AND tech_user_id = $2 AND entry_kind = 'SHIFT_CLOCK' AND ended_at IS NULL
+         FOR UPDATE`,
+        [session.shopId, session.userId],
+      );
+      if (existingRes.rows[0]) {
+        const state = await computeTechShiftState(client, session.shopId, session.userId);
+        return {
+          already_active: true,
+          shift_entry: formatShiftEntryDto(existingRes.rows[0]),
+          ...state,
+        };
+      }
+
+      const insRes = await client.query<Record<string, unknown>>(
+        `INSERT INTO tech_time_entries (
+           shop_id, tech_user_id, entry_kind, started_at, override_reason
+         ) VALUES ($1, $2, 'SHIFT_CLOCK', now(), $3)
+         RETURNING *`,
+        [session.shopId, session.userId, body.notes ?? 'Shift Clock-In'],
+      );
+      const state = await computeTechShiftState(client, session.shopId, session.userId);
+      return {
+        already_active: false,
+        shift_entry: formatShiftEntryDto(insRes.rows[0]!),
+        ...state,
+      };
+    });
+
+    ctx.events.publish(session.shopId, 'tech.timer_changed', {
+      techUserId: session.userId,
+      action: 'SHIFT_CLOCK_IN',
+    });
+
+    return reply.code(out.already_active ? 200 : 201).send(out);
+  });
+
+  app.post('/v1/tech/shift/clock-out', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+    const body = ShiftClockBodySchema.parse(request.body ?? {});
+
+    const out = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const lockedOpen = await client.query<{ id: string }>(
+        `SELECT id FROM tech_time_entries
+         WHERE shop_id = $1 AND tech_user_id = $2 AND ended_at IS NULL AND is_locked_for_payroll = true
+         LIMIT 1`,
+        [session.shopId, session.userId],
+      );
+      if (lockedOpen.rows[0]) {
+        throw new ApiError(
+          409,
+          'PAYROLL_ENTRY_LOCKED',
+          'Active time entry is locked to a finalized payroll period; void the payroll period before clocking out',
+        );
+      }
+
+      // Close open JOB_WORK & breaks atomically before closing SHIFT_CLOCK
+      const closedJobs = await client.query(
+        `UPDATE tech_time_entries
+         SET ended_at = now(),
+             clocked_minutes = GREATEST(
+               1,
+               FLOOR(EXTRACT(EPOCH FROM (now() - started_at)) / 60)::integer
+             )
+         WHERE shop_id = $1 AND tech_user_id = $2 AND ended_at IS NULL AND entry_kind = 'JOB_WORK' AND is_locked_for_payroll = false
+         RETURNING id`,
+        [session.shopId, session.userId],
+      );
+
+      const closedBreaks = await client.query(
+        `UPDATE tech_time_entries
+         SET ended_at = now(),
+             clocked_minutes = GREATEST(
+               1,
+               FLOOR(EXTRACT(EPOCH FROM (now() - started_at)) / 60)::integer
+             )
+         WHERE shop_id = $1
+           AND tech_user_id = $2
+           AND ended_at IS NULL
+           AND entry_kind IN ('REST_BREAK', 'MEAL_BREAK', 'NON_PRODUCTIVE_BREAK')
+           AND is_locked_for_payroll = false
+         RETURNING id`,
+        [session.shopId, session.userId],
+      );
+
+      const closedShiftRes = await client.query<Record<string, unknown>>(
+        `UPDATE tech_time_entries
+         SET ended_at = now(),
+             clocked_minutes = GREATEST(
+               0,
+               FLOOR(EXTRACT(EPOCH FROM (now() - started_at)) / 60)::integer
+             ),
+             override_reason = COALESCE($3, override_reason)
+         WHERE shop_id = $1 AND tech_user_id = $2 AND ended_at IS NULL AND entry_kind = 'SHIFT_CLOCK' AND is_locked_for_payroll = false
+         RETURNING *`,
+        [session.shopId, session.userId, body.notes ?? null],
+      );
+
+      const state = await computeTechShiftState(client, session.shopId, session.userId);
+      return {
+        closed_shift: formatShiftEntryDto(closedShiftRes.rows[0] ?? null),
+        closed_jobs_count: closedJobs.rowCount ?? 0,
+        closed_breaks_count: closedBreaks.rowCount ?? 0,
+        ...state,
+      };
+    });
+
+    ctx.events.publish(session.shopId, 'tech.timer_changed', {
+      techUserId: session.userId,
+      action: 'SHIFT_CLOCK_OUT',
+    });
+
+    return reply.send(out);
+  });
+
+  app.post('/v1/tech/shift/break-start', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+    const body = ShiftBreakBodySchema.parse(request.body ?? {});
+
+    const out = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const lockedOpen = await client.query<{ id: string }>(
+        `SELECT id FROM tech_time_entries
+         WHERE shop_id = $1 AND tech_user_id = $2 AND ended_at IS NULL AND is_locked_for_payroll = true
+         LIMIT 1`,
+        [session.shopId, session.userId],
+      );
+      if (lockedOpen.rows[0]) {
+        throw new ApiError(
+          409,
+          'PAYROLL_ENTRY_LOCKED',
+          'Active time entry is locked to a finalized payroll period',
+        );
+      }
+
+      // Auto-pause active JOB_WORK when starting a break
+      const pausedJobs = await client.query(
+        `UPDATE tech_time_entries
+         SET ended_at = now(),
+             clocked_minutes = GREATEST(
+               1,
+               FLOOR(EXTRACT(EPOCH FROM (now() - started_at)) / 60)::integer
+             )
+         WHERE shop_id = $1 AND tech_user_id = $2 AND ended_at IS NULL AND entry_kind = 'JOB_WORK' AND is_locked_for_payroll = false
+         RETURNING id`,
+        [session.shopId, session.userId],
+      );
+
+      // Check existing open break (single active break index enforces at most 1)
+      const openBreakRes = await client.query<Record<string, unknown>>(
+        `SELECT * FROM tech_time_entries
+         WHERE shop_id = $1 AND tech_user_id = $2 AND ended_at IS NULL
+           AND entry_kind IN ('REST_BREAK', 'MEAL_BREAK', 'NON_PRODUCTIVE_BREAK')
+         FOR UPDATE`,
+        [session.shopId, session.userId],
+      );
+      const existingBreak = openBreakRes.rows[0];
+      if (existingBreak && existingBreak['entry_kind'] === body.break_kind) {
+        const state = await computeTechShiftState(client, session.shopId, session.userId);
+        return {
+          already_active: true,
+          paused_jobs_count: pausedJobs.rowCount ?? 0,
+          ...state,
+        };
+      }
+      if (existingBreak) {
+        await client.query(
+          `UPDATE tech_time_entries
+           SET ended_at = now(),
+               clocked_minutes = GREATEST(1, FLOOR(EXTRACT(EPOCH FROM (now() - started_at)) / 60)::integer)
+           WHERE id = $1`,
+          [existingBreak['id']],
+        );
+      }
+
+      const defaultNote =
+        body.break_kind === 'REST_BREAK'
+          ? 'Paid rest break'
+          : body.break_kind === 'MEAL_BREAK'
+            ? 'Unpaid meal break'
+            : 'Shop break';
+
+      await client.query(
+        `INSERT INTO tech_time_entries (
+           shop_id, tech_user_id, entry_kind, started_at, override_reason
+         ) VALUES ($1, $2, $3, now(), $4)`,
+        [session.shopId, session.userId, body.break_kind, body.notes ?? defaultNote],
+      );
+
+      const state = await computeTechShiftState(client, session.shopId, session.userId);
+      return {
+        already_active: false,
+        paused_jobs_count: pausedJobs.rowCount ?? 0,
+        ...state,
+      };
+    });
+
+    ctx.events.publish(session.shopId, 'tech.timer_changed', {
+      techUserId: session.userId,
+      action: 'BREAK_START',
+      breakKind: body.break_kind,
+    });
+
+    return reply.code(out.already_active ? 200 : 201).send(out);
+  });
+
+  app.post('/v1/tech/shift/break-end', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+    const body = ShiftClockBodySchema.parse(request.body ?? {});
+
+    const out = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const closedBreakRes = await client.query<Record<string, unknown>>(
+        `UPDATE tech_time_entries
+         SET ended_at = now(),
+             clocked_minutes = GREATEST(
+               1,
+               FLOOR(EXTRACT(EPOCH FROM (now() - started_at)) / 60)::integer
+             ),
+             override_reason = COALESCE($3, override_reason)
+         WHERE shop_id = $1
+           AND tech_user_id = $2
+           AND ended_at IS NULL
+           AND is_locked_for_payroll = false
+           AND entry_kind IN ('REST_BREAK', 'MEAL_BREAK', 'NON_PRODUCTIVE_BREAK')
+         RETURNING *`,
+        [session.shopId, session.userId, body.notes ?? null],
+      );
+
+      const state = await computeTechShiftState(client, session.shopId, session.userId);
+      return {
+        closed_break: formatShiftEntryDto(closedBreakRes.rows[0] ?? null),
+        ...state,
+      };
+    });
+
+    ctx.events.publish(session.shopId, 'tech.timer_changed', {
+      techUserId: session.userId,
+      action: 'BREAK_END',
+    });
+
+    return reply.send(out);
+  });
+
   app.get('/v1/tech/timecard', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
 
@@ -434,6 +892,8 @@ export function registerBayTimecardRoutes(app: FastifyInstance, ctx: AppContext)
       const billedHours = Number(billedRes.rows[0]?.total_billed ?? '0');
       const flaggedHours = flaggedHoursHundredths / 100;
 
+      const shiftState = await computeTechShiftState(client, session.shopId, session.userId);
+
       return {
         activeTimer,
         tech_user_id: session.userId,
@@ -445,6 +905,7 @@ export function registerBayTimecardRoutes(app: FastifyInstance, ctx: AppContext)
         billed_hours: billedHours,
         payroll_disclaimer: PAYROLL_DISCLAIMER,
         payrollDisclaimer: PAYROLL_DISCLAIMER,
+        ...shiftState,
         summary: {
           clocked_minutes: clockedMinutes,
           non_productive_minutes: nonProductiveMinutes,

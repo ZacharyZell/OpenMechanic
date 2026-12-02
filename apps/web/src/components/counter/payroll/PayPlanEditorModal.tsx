@@ -431,7 +431,7 @@ export function PayPlanEditorModal({
               step="0.25"
               min="0"
               max="100"
-              label="Min Realized GP% Gate (%)"
+              label="Minimum Profit % for Bonus"
               value={minGpGatePct}
               disabled={!canEdit}
               onChange={(e) => setMinGpGatePct(e.target.value)}
@@ -440,7 +440,7 @@ export function PayPlanEditorModal({
             <Input
               type="text"
               inputMode="decimal"
-              label="Recoverable Period Draw ($)"
+              label="Weekly Draw Advance ($)"
               value={periodDrawDollars}
               disabled={!canEdit}
               onChange={(e) => setPeriodDrawDollars(e.target.value)}
@@ -486,7 +486,7 @@ export function PayPlanEditorModal({
                   step="0.25"
                   min="0"
                   max="100"
-                  label="Min Realized GP (%)"
+                  label="Minimum Profit % for Tier"
                   value={tier.minGpPct}
                   disabled={!canEdit}
                   onChange={(e) =>

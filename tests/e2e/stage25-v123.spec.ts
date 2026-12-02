@@ -312,8 +312,8 @@ describe('V1.23 Multi-Location Owner Rollup & Inter-Shop Parts Transfers (Z68)',
         const kpiRibbon = page.getByTestId('z68-kpi-ribbon');
         await kpiRibbon.waitFor({ state: 'visible', timeout: 10_000 });
         await waitForTextMatch(kpiRibbon, /Consolidated Revenue/i);
-        await waitForTextMatch(kpiRibbon, /Consolidated ARO/i);
-        await waitForTextMatch(kpiRibbon, /Consolidated GP%/i);
+        await waitForTextMatch(kpiRibbon, /Average Repair Order|Avg Ticket/i);
+        await waitForTextMatch(kpiRibbon, /Gross Profit %/i);
         await waitForTextMatch(kpiRibbon, /Effective Labor Rate/i);
         await waitForTextMatch(kpiRibbon, /Tech Efficiency %/i);
         await waitForTextMatch(kpiRibbon, /Stockroom & Open WIP/i);

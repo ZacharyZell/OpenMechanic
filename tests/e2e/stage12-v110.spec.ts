@@ -265,6 +265,10 @@ describe('V1.10 Business Scheduler App, Lifecycle Retention, Promo Attribution &
 
     try {
       await loginOwner(page, webUrl);
+      const moreTools = page.getByTestId('sidebar-more-tools-toggle');
+      if (await moreTools.isVisible() && (await moreTools.getAttribute('aria-expanded')) === 'false') {
+        await moreTools.click();
+      }
       await page.getByTestId('nav-scheduler').click();
       await page.waitForURL('**/counter/scheduler');
 
@@ -394,6 +398,10 @@ describe('V1.10 Business Scheduler App, Lifecycle Retention, Promo Attribution &
 
     try {
       await loginOwner(page, webUrl);
+      const moreTools = page.getByTestId('sidebar-more-tools-toggle');
+      if (await moreTools.isVisible() && (await moreTools.getAttribute('aria-expanded')) === 'false') {
+        await moreTools.click();
+      }
       await page.getByTestId('nav-campaigns').click();
       await page.waitForURL('**/counter/campaigns');
 

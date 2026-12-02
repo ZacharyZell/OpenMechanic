@@ -316,10 +316,13 @@ describe('V1.22 After-Hours Key-Drop Kiosk, Loaner Car Agreements & Shuttle Disp
         await kioskRoot.waitFor({ state: 'visible', timeout: 15_000 });
         await waitForTextMatch(kioskRoot, /Genuine Motors/);
         await waitForTextMatch(kioskRoot, /After-Hours Key Drop/);
-        await waitForTextMatch(publicPage.getByTestId('kiosk-queue-badge'), /2 Waiting/);
+        await waitForTextMatch(publicPage.getByTestId('kiosk-queue-badge'), /2 Night-Drop Vehicles Logged/);
 
         // Light & Dark Axe + 0px overflow sweep on /kiosk/genuine-motors form
         await sweepViewportsAndThemes(publicPage, '/kiosk/genuine-motors (form)');
+
+        // Expand collapsed Optional Vehicle & Locker Details accordion before filling optional fields
+        await publicPage.getByTestId('kiosk-optional-details-toggle').click();
 
         // Fill drop-off form + draw SignaturePad stroke
         await publicPage.getByTestId('kiosk-customer-name').fill('Taylor Chen');
@@ -414,6 +417,10 @@ describe('V1.22 After-Hours Key-Drop Kiosk, Loaner Car Agreements & Shuttle Disp
       try {
         await loginDemoButton(page, webUrl, 'demo-advisor-login', '/counter');
 
+        const moreTools = page.getByTestId('sidebar-more-tools-toggle');
+        if (await moreTools.isVisible() && (await moreTools.getAttribute('aria-expanded')) === 'false') {
+          await moreTools.click();
+        }
         const navLoaners = page.getByTestId('nav-loaners');
         await navLoaners.waitFor({ state: 'visible', timeout: 10_000 });
         await navLoaners.click();

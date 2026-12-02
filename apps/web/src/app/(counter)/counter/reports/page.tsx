@@ -39,11 +39,14 @@ import {
   type SalesTaxReportResponse,
   type TechEfficiencyReportResponse,
 } from '@/lib/api-client';
+import { evaluateTechEfficiencyStatus } from '@/lib/display-labels';
 import { QboSyncPanel } from '@/components/counter/QboSyncPanel';
 
 interface NormalizedKpi {
   invoicedCount: number;
   invoicedTotalCents: number;
+  invoicedRevenueCents: number;
+  estimatedPipelineCents: number;
   aroCents: number;
   partsRetailCents: number;
   partsCostCents: number;
@@ -69,7 +72,21 @@ function normalizeKpi(raw: KpiReportResponse & Record<string, unknown>): Normali
   const dviConvBps = Number(raw.dvi_conversion_bps ?? 0);
   return {
     invoicedCount: Number(raw.invoiced_count ?? raw.closed_invoice_count ?? 0),
-    invoicedTotalCents: Number(raw.invoiced_total_cents ?? raw.total_revenue_cents ?? 0),
+    invoicedTotalCents: Number(
+      raw.invoiced_revenue_cents ??
+        raw.invoiced_total_cents ??
+        raw.total_revenue_cents ??
+        0,
+    ),
+    invoicedRevenueCents: Number(
+      raw.invoiced_revenue_cents ??
+        raw.invoiced_total_cents ??
+        raw.total_revenue_cents ??
+        0,
+    ),
+    estimatedPipelineCents: Number(
+      raw.estimated_pipeline_cents ?? raw.open_wip_cents ?? 0,
+    ),
     aroCents: Number(raw.aro_cents ?? 0),
     partsRetailCents: Number(raw.parts_retail_cents ?? 0),
     partsCostCents: Number(raw.parts_cost_cents ?? 0),
@@ -103,6 +120,7 @@ interface NormalizedTechPayrollRow {
   clocked_minutes: number;
   non_productive_minutes: number;
   efficiency_pct: number;
+  clocked_incomplete?: boolean;
 }
 
 interface NormalizedArAccount {
@@ -110,6 +128,7 @@ interface NormalizedArAccount {
   customer_name: string;
   customer_type: 'RETAIL' | 'FLEET';
   payment_terms_days: number;
+  is_overdue: boolean;
   fleet_credit_limit_cents: number | null;
   current_cents: number;
   days_1_30_cents: number;
@@ -186,6 +205,7 @@ export default function ReportsPage() {
             clocked_minutes: Number(r.clocked_minutes ?? 0),
             non_productive_minutes: Number(r.non_productive_minutes ?? 0),
             efficiency_pct: Number(r.efficiency_pct ?? 0),
+            clocked_incomplete: Boolean(r.clocked_incomplete),
           };
         }),
       );
@@ -208,6 +228,16 @@ export default function ReportsPage() {
               ? Number(acc.fleet_credit_limit_cents)
               : null;
           const total = Number(acc.total_ar_cents ?? 0);
+          const pastDueBuckets =
+            Number(acc.days_1_30_cents ?? 0) +
+            Number(acc.days_31_60_cents ?? 0) +
+            Number(acc.days_61_90_cents ?? 0) +
+            Number(acc.days_90_plus_cents ?? 0);
+          const termsDays = Number(acc.net_terms_days ?? acc.payment_terms_days ?? 0);
+          const isOverdue =
+            typeof acc.is_overdue === 'boolean'
+              ? acc.is_overdue
+              : pastDueBuckets > 0 || (termsDays === 0 && total > 0);
           const computedUtil =
             acc.credit_utilization_pct !== undefined
               ? Number(acc.credit_utilization_pct)
@@ -219,7 +249,8 @@ export default function ReportsPage() {
             customer_id: String(acc.customer_id ?? ''),
             customer_name: String(acc.customer_name ?? 'Account'),
             customer_type: (acc.customer_type as 'RETAIL' | 'FLEET') ?? 'RETAIL',
-            payment_terms_days: Number(acc.payment_terms_days ?? 0),
+            payment_terms_days: termsDays,
+            is_overdue: isOverdue,
             fleet_credit_limit_cents: limit,
             current_cents: Number(acc.current_cents ?? 0),
             days_1_30_cents: Number(acc.days_1_30_cents ?? 0),
@@ -318,10 +349,10 @@ export default function ReportsPage() {
         <div>
           <h1 className="text-lg sm:text-xl font-bold text-[var(--text-primary)] flex items-center gap-2">
             <BarChart3 className="h-5 w-5 text-[var(--accent-primary)]" aria-hidden="true" />
-            <span>Owner Command Center · KPIs, Payroll &amp; Fleet A/R Aging</span>
+            <span>Money &amp; Shop Reports</span>
           </h1>
-          <p className="text-xs text-[var(--text-secondary)]">
-            Deterministic BigInt integer-cent reporting across repair orders, DVI conversion, flat-rate productivity, and Net-30 fleet receivables.
+          <p className="text-xs sm:text-sm text-[var(--text-secondary)]">
+            Closed invoiced revenue, open estimates on the floor, technician hours, and unpaid customer balances.
           </p>
         </div>
 
@@ -366,23 +397,24 @@ export default function ReportsPage() {
           className="grid grid-cols-2 md:grid-cols-4 gap-3"
         >
           <Card density="compact" padding="md">
-            <div className="text-[11px] font-semibold uppercase text-[var(--text-muted)]">
-              Avg Repair Order (ARO)
+            <div className="text-xs font-semibold uppercase text-[var(--text-muted)]">
+              Closed Invoiced Revenue
             </div>
             <div
-              data-testid="kpi-aro"
+              data-testid="z70-closed-invoiced-revenue"
               className="tabular-nums text-xl sm:text-2xl font-bold text-[var(--text-primary)] mt-1"
             >
-              {formatCents(kpi.aroCents)}
+              {formatCents(kpi.invoicedRevenueCents)}
             </div>
-            <div className="text-[11px] text-[var(--text-secondary)] mt-1 tabular-nums">
-              {kpi.invoicedCount} finalized invoice{kpi.invoicedCount === 1 ? '' : 's'}
+            <div className="text-xs text-[var(--text-secondary)] mt-1 tabular-nums">
+              {kpi.invoicedCount} closed invoice{kpi.invoicedCount === 1 ? '' : 's'} · Avg Ticket{' '}
+              <span data-testid="kpi-aro">{formatCents(kpi.aroCents)}</span>
             </div>
           </Card>
 
           <Card density="compact" padding="md">
-            <div className="text-[11px] font-semibold uppercase text-[var(--text-muted)]">
-              Total GP% &amp; Revenue
+            <div className="text-xs font-semibold uppercase text-[var(--text-muted)]">
+              Gross Profit % &amp; Parts Margin
             </div>
             <div
               data-testid="kpi-total-gp"
@@ -391,39 +423,107 @@ export default function ReportsPage() {
               <span>{kpi.totalGpPercent.toFixed(1)}%</span>
               <Badge variant={kpi.totalGpPercent >= 50 ? 'pass' : 'monitor'} size="sm">
                 <TrendingUp className="h-3 w-3" aria-hidden="true" />
-                GP
+                Gross Profit
               </Badge>
             </div>
-            <div className="text-[11px] text-[var(--text-secondary)] mt-1 tabular-nums">
-              Rev {formatCents(kpi.totalRevenueCents)} · Parts GP {kpi.partsGpPercent.toFixed(1)}%
+            <div className="text-xs text-[var(--text-secondary)] mt-1 tabular-nums">
+              Parts Margin {kpi.partsGpPercent.toFixed(1)}%
             </div>
           </Card>
 
           <Card density="compact" padding="md">
-            <div className="text-[11px] font-semibold uppercase text-[var(--text-muted)]">
-              Eff. Labor Rate &amp; DVI Conv.
+            <div className="text-xs font-semibold uppercase text-[var(--text-muted)]">
+              Effective Labor Rate &amp; Inspections
             </div>
             <div className="tabular-nums text-xl sm:text-2xl font-bold text-[var(--text-primary)] mt-1">
               {formatCents(kpi.effectiveLaborRateCents)}/hr
             </div>
-            <div className="text-[11px] text-[var(--text-secondary)] mt-1 tabular-nums">
-              {kpi.laborHours.toFixed(1)}h billed · DVI Conv {kpi.dviConversionPercent.toFixed(1)}% ({kpi.dviAuthorizedCount}/{kpi.dviSentCount})
+            <div className="text-xs text-[var(--text-secondary)] mt-1 tabular-nums">
+              {kpi.laborHours.toFixed(1)}h billed · Approved {kpi.dviConversionPercent.toFixed(1)}% ({kpi.dviAuthorizedCount}/{kpi.dviSentCount})
             </div>
           </Card>
 
           <Card density="compact" padding="md">
-            <div className="text-[11px] font-semibold uppercase text-[var(--text-muted)]">
-              Open WIP · Cores · Tax
+            <div className="text-xs font-semibold uppercase text-[var(--text-muted)]">
+              Open Estimates / WIP on Floor
             </div>
-            <div className="tabular-nums text-xl sm:text-2xl font-bold text-[var(--text-primary)] mt-1">
-              {formatCents(kpi.openWipCents)}
+            <div
+              data-testid="z70-open-estimates-wip"
+              className="tabular-nums text-xl sm:text-2xl font-bold text-[var(--text-primary)] mt-1"
+            >
+              {formatCents(kpi.estimatedPipelineCents)}
             </div>
-            <div className="text-[11px] text-[var(--text-secondary)] mt-1 tabular-nums">
-              {kpi.openWipCount} Open WIP · Vendor Cores {formatCents(kpi.pendingVendorCoresCents)} · Tax {formatCents(kpi.salesTaxCollectedCents)}
+            <div className="text-xs text-[var(--text-secondary)] mt-1 tabular-nums">
+              {kpi.openWipCount} open RO{kpi.openWipCount === 1 ? '' : 's'} (not yet invoiced)
             </div>
           </Card>
         </section>
       )}
+
+      {/* Who Owes Me Money (Unpaid Invoices / A/R) Prominent Summary Card */}
+      <Card
+        density="compact"
+        padding="md"
+        data-testid="z70-who-owes-card"
+        className="border-2 border-[var(--border-strong)] flex flex-col gap-2.5"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm sm:text-base font-extrabold text-[var(--text-primary)]">
+              Who Owes Me Money (Unpaid Invoices / A/R)
+            </h2>
+            <p className="text-xs text-[var(--text-secondary)]">
+              Overdue accounts are listed first. Click any customer to open their statement and record a payment.
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            {arAccounts.filter((a) => a.is_overdue).length > 0 && (
+              <Badge variant="urgent" solid size="sm">
+                {arAccounts.filter((a) => a.is_overdue).length} Overdue
+              </Badge>
+            )}
+            <Badge variant={totalArCents > 0 ? 'monitor' : 'pass'} size="md">
+              <span className="tabular-nums font-bold">
+                Total Unpaid: {formatCents(totalArCents)}
+              </span>
+            </Badge>
+          </div>
+        </div>
+
+        {arAccounts.length > 0 && (
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+            {arAccounts.slice(0, 3).map((acc) => (
+              <Link
+                key={acc.customer_id}
+                href={`/counter/customers/${acc.customer_id}/statement`}
+                className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:border-[var(--accent-primary)] px-3 py-2 flex items-center justify-between gap-2"
+              >
+                <div className="min-w-0">
+                  <div className="text-xs sm:text-sm font-bold text-[var(--text-primary)] truncate">
+                    {acc.customer_name}
+                  </div>
+                  <div className="text-xs text-[var(--text-secondary)]">
+                    {acc.payment_terms_days > 0
+                      ? `Net ${acc.payment_terms_days}`
+                      : 'Due on Receipt'}{' '}
+                    · {acc.invoice_count} open
+                  </div>
+                </div>
+                <div className="text-right shrink-0 flex flex-col items-end gap-0.5 tabular-nums">
+                  <span className="text-sm font-extrabold text-[var(--text-primary)]">
+                    {formatCents(acc.total_ar_cents)}
+                  </span>
+                  {acc.is_overdue && (
+                    <Badge variant="urgent" solid size="sm">
+                      OVERDUE
+                    </Badge>
+                  )}
+                </div>
+              </Link>
+            ))}
+          </div>
+        )}
+      </Card>
 
       {/* Owner Report Visual Trend Charts (V1.6) */}
       <ReportCharts trends={trends} />
@@ -456,12 +556,19 @@ export default function ReportsPage() {
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
             {techEfficiency.technicians.map((tech) => {
+              const effStatus = evaluateTechEfficiencyStatus({
+                flaggedHundredths: BigInt(Math.round(tech.flagged_hours * 100)),
+                clockedMinutes: BigInt(Math.round(tech.clocked_minutes)),
+              });
+              const incomplete = effStatus.clockedIncomplete || effStatus.anomalyFlagged;
               const effVariant =
-                tech.efficiency_pct >= 100
-                  ? 'pass'
-                  : tech.efficiency_pct > 0
-                    ? 'monitor'
-                    : 'neutral';
+                incomplete
+                  ? 'monitor'
+                  : tech.efficiency_pct >= 100
+                    ? 'pass'
+                    : tech.efficiency_pct > 0
+                      ? 'monitor'
+                      : 'neutral';
               return (
                 <div
                   key={tech.tech_user_id}
@@ -473,7 +580,7 @@ export default function ReportsPage() {
                       <div className="text-sm font-bold text-[var(--text-primary)] truncate">
                         {tech.tech_name}
                       </div>
-                      <div className="text-[11px] text-[var(--text-muted)]">
+                      <div className="text-xs text-[var(--text-muted)]">
                         {tech.active_timer
                           ? `Active: ${
                               tech.active_timer.ro_number
@@ -488,8 +595,17 @@ export default function ReportsPage() {
                       </div>
                     </div>
                     <Badge variant={effVariant} size="sm">
-                      <span className="tabular-nums">
-                        {tech.efficiency_pct.toFixed(1)}% Eff.
+                      <span
+                        className="tabular-nums"
+                        title={
+                          incomplete
+                            ? "Clocked hours don't cover all completed jobs yet."
+                            : undefined
+                        }
+                      >
+                        {incomplete
+                          ? 'Clocked hrs incomplete'
+                          : `${tech.efficiency_pct.toFixed(1)}% Eff.`}
                       </span>
                     </Badge>
                   </div>
@@ -508,7 +624,7 @@ export default function ReportsPage() {
                     </div>
                   )}
 
-                  <div className="grid grid-cols-3 gap-2 pt-1 border-t border-[var(--border-subtle)] text-[11px] tabular-nums">
+                  <div className="grid grid-cols-3 gap-2 pt-1 border-t border-[var(--border-subtle)] text-xs tabular-nums">
                     <div>
                       <div className="text-[var(--text-muted)]">Flagged</div>
                       <div className="font-bold text-[var(--text-primary)]">
@@ -615,18 +731,42 @@ export default function ReportsPage() {
                       {row.non_productive_minutes}m
                     </td>
                     <td className="py-1.5 px-3 text-right tabular-nums">
-                      <Badge
-                        variant={
-                          row.efficiency_pct >= 100
-                            ? 'pass'
-                            : row.efficiency_pct > 0
-                              ? 'monitor'
-                              : 'neutral'
-                        }
-                        size="sm"
-                      >
-                        {row.efficiency_pct.toFixed(1)}%
-                      </Badge>
+                      {(() => {
+                        const rowEff = evaluateTechEfficiencyStatus({
+                          flaggedHundredths: BigInt(Math.round(row.flagged_hours * 100)),
+                          clockedMinutes: BigInt(Math.round(row.clocked_minutes)),
+                        });
+                        const rowIncomplete =
+                          Boolean(row.clocked_incomplete) ||
+                          rowEff.clockedIncomplete ||
+                          rowEff.anomalyFlagged;
+                        return (
+                          <Badge
+                            variant={
+                              rowIncomplete
+                                ? 'monitor'
+                                : row.efficiency_pct >= 100
+                                  ? 'pass'
+                                  : row.efficiency_pct > 0
+                                    ? 'monitor'
+                                    : 'neutral'
+                            }
+                            size="sm"
+                          >
+                            <span
+                              title={
+                                rowIncomplete
+                                  ? "Clocked hours don't cover all completed jobs yet."
+                                  : undefined
+                              }
+                            >
+                              {rowIncomplete
+                                ? 'Clocked hrs incomplete'
+                                : `${row.efficiency_pct.toFixed(1)}%`}
+                            </span>
+                          </Badge>
+                        );
+                      })()}
                     </td>
                   </tr>
                 ))
@@ -692,21 +832,31 @@ export default function ReportsPage() {
                           </Link>
                           <Link
                             href={`/counter/customers/${acc.customer_id}/statement`}
-                            className="text-[11px] font-semibold text-[var(--accent-primary)] hover:underline shrink-0"
+                            className="text-xs font-semibold text-[var(--accent-primary)] hover:underline shrink-0"
                             data-testid={`ar-statement-link-${acc.customer_id}`}
                           >
                             Statement →
                           </Link>
                         </div>
-                        <div className="flex items-center gap-1.5 mt-0.5">
+                        <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
+                          {acc.is_overdue && (
+                            <Badge
+                              variant="urgent"
+                              solid
+                              size="sm"
+                              data-testid={`z70-ar-overdue-${acc.customer_id}`}
+                            >
+                              OVERDUE
+                            </Badge>
+                          )}
                           <Badge
                             variant={acc.customer_type === 'FLEET' ? 'accent' : 'neutral'}
                             size="sm"
                           >
-                            {acc.customer_type}
+                            {acc.customer_type === 'FLEET' ? 'Fleet' : 'Retail'}
                           </Badge>
-                          <span className="text-[11px] text-[var(--text-muted)] tabular-nums">
-                            {acc.invoice_count} open inv
+                          <span className="text-xs text-[var(--text-muted)] tabular-nums">
+                            {acc.invoice_count} open
                           </span>
                         </div>
                       </td>
@@ -736,7 +886,7 @@ export default function ReportsPage() {
                       <td className="py-1.5 px-3">
                         {acc.fleet_credit_limit_cents && acc.fleet_credit_limit_cents > 0 ? (
                           <div className="flex flex-col gap-1">
-                            <div className="flex justify-between text-[11px] tabular-nums">
+                            <div className="flex justify-between text-xs tabular-nums">
                               <span className="font-semibold">
                                 {acc.credit_utilization_pct.toFixed(1)}%
                               </span>
@@ -756,7 +906,7 @@ export default function ReportsPage() {
                             </div>
                           </div>
                         ) : (
-                          <span className="text-[11px] text-[var(--text-muted)] flex items-center gap-1">
+                          <span className="text-xs text-[var(--text-muted)] flex items-center gap-1">
                             <AlertTriangle className="h-3 w-3" aria-hidden="true" />
                             No credit limit set
                           </span>
@@ -894,7 +1044,7 @@ export default function ReportsPage() {
               <div className="flex flex-col gap-2.5 text-xs tabular-nums">
                 <div className="grid grid-cols-3 gap-2">
                   <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2">
-                    <div className="text-[10px] font-bold uppercase text-[var(--text-muted)]">
+                    <div className="text-xs font-bold uppercase text-[var(--text-muted)]">
                       Taxable Sales
                     </div>
                     <div className="text-sm font-bold text-[var(--text-primary)] mt-0.5">
@@ -902,7 +1052,7 @@ export default function ReportsPage() {
                     </div>
                   </div>
                   <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2">
-                    <div className="text-[10px] font-bold uppercase text-[var(--text-muted)]">
+                    <div className="text-xs font-bold uppercase text-[var(--text-muted)]">
                       Exempt Sales
                     </div>
                     <div className="text-sm font-bold text-[var(--text-primary)] mt-0.5">
@@ -910,7 +1060,7 @@ export default function ReportsPage() {
                     </div>
                   </div>
                   <div className="rounded border border-[var(--border-strong)] bg-[var(--bg-surface-alt)] p-2">
-                    <div className="text-[10px] font-bold uppercase text-[var(--text-muted)]">
+                    <div className="text-xs font-bold uppercase text-[var(--text-muted)]">
                       Tax Collected
                     </div>
                     <div className="text-sm font-bold text-[var(--accent-primary)] mt-0.5">
@@ -918,7 +1068,7 @@ export default function ReportsPage() {
                     </div>
                   </div>
                 </div>
-                <div className="text-[11px] text-[var(--text-muted)]">
+                <div className="text-xs text-[var(--text-muted)]">
                   {salesTax.invoice_count} finalized invoice(s)
                   {salesTax.effective_tax_rate_bps !== undefined &&
                     ` · Effective ${(salesTax.effective_tax_rate_bps / 100).toFixed(2)}%`}

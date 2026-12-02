@@ -349,7 +349,11 @@ describe('V1.14 ALLDATA Repair Info Software Engine (Z57 Wiring, Z58 SOPs/Torque
       expect(manualRes.status).toBe(201);
       manualId = manualRes.json.manual.id;
 
-      // Navigate via CounterShell nav-repair-info
+      // Navigate via CounterShell nav-repair-info (expand More Shop Tools in Simple mode)
+      const moreTools = page.getByTestId('sidebar-more-tools-toggle');
+      if (await moreTools.isVisible() && (await moreTools.getAttribute('aria-expanded')) === 'false') {
+        await moreTools.click();
+      }
       await page.getByTestId('nav-repair-info').click();
       await page.waitForURL('**/counter/repair-info');
       await page.getByTestId('z57-z59-repair-info').waitFor({ state: 'visible' });
@@ -523,7 +527,7 @@ describe('V1.14 ALLDATA Repair Info Software Engine (Z57 Wiring, Z58 SOPs/Torque
       await page.getByTestId('commercial-428-banner').waitFor({ state: 'visible' });
       await waitForTextMatch(
         page.getByTestId('commercial-428-banner'),
-        /428 PARTNER_CREDENTIALS_REQUIRED/i,
+        /Repair Data Account Required/i,
       );
 
       await page.getByTestId('commercial-mode-select').selectOption('SANDBOX');

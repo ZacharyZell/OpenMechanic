@@ -2430,4 +2430,54 @@ describe('Stage 2A EXPLAIN ANALYZE Composite Index & Latency Proofs (< 15 ms)', 
     }
     expect(failures).toEqual([]);
   });
+
+  it('executes V1.25 0025_v125_ux_hardening.sql kiosk_walkaround_photos shop+created_at index query in < 15 ms with 0 Seq Scan', async () => {
+    const { shopAId, shopBId } = pg.seed;
+    const pngBytes = Buffer.from(
+      '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082',
+      'hex',
+    );
+
+    for (let i = 0; i < 60; i += 1) {
+      await pg.adminPool.query(
+        `INSERT INTO public.kiosk_walkaround_photos (shop_id, mime_type, byte_size, blob_bytes, created_at)
+         VALUES ($1, 'image/png', $2, $3, now() - ($4::int * interval '1 minute'))`,
+        [i % 2 === 0 ? shopAId : shopBId, pngBytes.length, pngBytes, i + 1],
+      );
+    }
+    await pg.adminPool.query('ANALYZE public.kiosk_walkaround_photos');
+
+    const qPlan = await withTenantTx(pg.appPool, shopAId, 'portal_guest', async (client) => {
+      await client.query('SET LOCAL enable_seqscan = off');
+      return (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, mime_type, byte_size, created_at
+           FROM public.kiosk_walkaround_photos
+           WHERE shop_id = $1
+           ORDER BY created_at DESC
+           LIMIT 10`,
+          [shopAId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+    });
+
+    const nodes = collectPlanNodes(qPlan.Plan);
+    const seqScans = nodes.filter(
+      (n) => n['Node Type'] === 'Seq Scan' && n['Relation Name'] === 'kiosk_walkaround_photos',
+    );
+    const idxScans = nodes.filter(
+      (n) =>
+        (n['Node Type'] === 'Index Scan' ||
+          n['Node Type'] === 'Index Only Scan' ||
+          n['Node Type'] === 'Bitmap Index Scan') &&
+        n['Index Name'] === 'idx_kiosk_walkaround_photos_shop_created',
+    );
+    expect(seqScans).toHaveLength(0);
+    expect(idxScans.length).toBeGreaterThanOrEqual(1);
+    expect(qPlan['Execution Time']).toBeLessThan(15);
+    console.info(
+      `[EXPLAIN ANALYZE] kiosk_walkaround_photos shop+created_at: ${qPlan['Execution Time'].toFixed(3)} ms via ${idxScans[0]?.['Index Name']}`,
+    );
+  });
 });

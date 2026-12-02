@@ -63,6 +63,7 @@ import {
   interShopTransferLines,
   backupVerificationDrills,
   goliveReadinessChecks,
+  kioskWalkaroundPhotos,
   US_VEHICLE_SERVICE_SPECS,
   US_MAINTENANCE_SCHEDULES,
   NHTSA_ODI_TSB_SAMPLES,
@@ -220,7 +221,8 @@ describe('Drizzle schema exports', () => {
     expect(getTableName(interShopTransferLines)).toBe('inter_shop_transfer_lines');
     expect(getTableName(backupVerificationDrills)).toBe('backup_verification_drills');
     expect(getTableName(goliveReadinessChecks)).toBe('golive_readiness_checks');
-    expect(Object.keys(schema).length).toBeGreaterThanOrEqual(76);
+    expect(getTableName(kioskWalkaroundPhotos)).toBe('kiosk_walkaround_photos');
+    expect(Object.keys(schema).length).toBeGreaterThanOrEqual(77);
   });
 
   it('exposes V1.14 built-in 5 safe SVGs, 12 generic SOPs, and 12 DTC trees (DEBRAND_CLEAN)', () => {

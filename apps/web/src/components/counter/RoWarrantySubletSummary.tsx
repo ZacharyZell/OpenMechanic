@@ -11,6 +11,7 @@ import {
   type WarrantyClaimDto,
 } from '@/lib/api-client';
 import { formatBpsAsPercentBigInt, formatCentsBigInt } from '@/lib/payroll-format';
+import { formatEnumDisplayLabel, PARTS_RMA_STATUS_LABELS } from '@/lib/display-labels';
 import {
   CORE_AGING_META,
   SUBLET_STATUS_META,
@@ -57,9 +58,9 @@ export function RoWarrantySubletSummary({
       density="compact"
       padding="md"
       data-testid="z66-ro-warranty-sublet-summary"
-      className="flex flex-col gap-2.5 min-w-0"
+      className="flex flex-col gap-2.5 min-w-0 w-full max-w-full"
     >
-      <CardHeader className="mb-0">
+      <CardHeader className="mb-0 flex-wrap">
         <div className="flex items-center gap-2 min-w-0">
           <ShieldCheck
             className="h-4 w-4 text-[var(--accent-primary)] shrink-0"
@@ -108,14 +109,14 @@ export function RoWarrantySubletSummary({
                     <span className="font-bold text-[var(--text-primary)]">
                       {claim.provider_name}
                     </span>
-                    <span className="mono-code text-[11px] text-[var(--text-secondary)]">
+                    <span className="mono-code text-xs text-[var(--text-secondary)]">
                       #{claim.contract_number}
                     </span>
                     <Badge variant={meta.variant} size="sm">
                       {meta.label}
                     </Badge>
                   </div>
-                  <div className="text-[11px] text-[var(--text-secondary)] mt-0.5">
+                  <div className="text-xs text-[var(--text-secondary)] mt-0.5">
                     Warranty: <strong>{formatCentsBigInt(claim.warranty_payable_cents)}</strong> ·
                     Customer: <strong>{formatCentsBigInt(claim.customer_responsibility_cents)}</strong>{' '}
                     (Deductible {formatCentsBigInt(claim.deductible_cents)})
@@ -160,7 +161,7 @@ export function RoWarrantySubletSummary({
                     {sMeta.label}
                   </Badge>
                 </div>
-                <div className="text-[11px] text-[var(--text-secondary)]">
+                <div className="text-xs text-[var(--text-secondary)]">
                   Cost {formatCentsBigInt(sub.vendor_cost_cents)} → Price{' '}
                   {formatCentsBigInt(sub.customer_price_cents)} (
                   {formatBpsAsPercentBigInt(sub.gp_bps)})
@@ -184,7 +185,7 @@ export function RoWarrantySubletSummary({
                     {core.part_description}
                   </span>
                 </div>
-                <div className="text-[11px] text-[var(--text-secondary)]">
+                <div className="text-xs text-[var(--text-secondary)]">
                   Vendor Core {formatCentsBigInt(core.vendor_core_cents)} · Due{' '}
                   {core.return_deadline_date}
                 </div>
@@ -203,8 +204,9 @@ export function RoWarrantySubletSummary({
                 </Badge>
                 <span className="font-semibold">{rma.part_description}</span>
               </div>
-              <span className="text-[11px] text-[var(--text-secondary)]">
-                Claim {formatCentsBigInt(rma.total_claim_cents)} · Status {rma.status}
+              <span className="text-xs text-[var(--text-secondary)]">
+                Claim {formatCentsBigInt(rma.total_claim_cents)} ·{' '}
+                {formatEnumDisplayLabel(PARTS_RMA_STATUS_LABELS, rma.status)}
               </span>
             </div>
           ))}
@@ -217,7 +219,7 @@ export function RoWarrantySubletSummary({
         claim={splitPayClaim}
         onSubmit={async (claimId, body, idempotencyKey) => {
           await warrantyHubApi.splitPayWarrantyClaim(claimId, body, idempotencyKey);
-          setNotice('Posted WARRANTY_ESC split payment cleanly.');
+          setNotice('Warranty split payment recorded cleanly.');
           await loadSummary();
           await onRefreshRo?.();
         }}

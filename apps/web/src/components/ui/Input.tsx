@@ -61,7 +61,9 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(function Input(
             error
               ? 'border-2 border-[var(--urgent-solid)]'
               : 'border border-[var(--border-strong)] focus:border-[var(--accent-primary)]',
-            touchSize ? 'min-h-[48px] px-3.5 py-2.5 text-base' : 'min-h-[40px] px-3 py-2 text-sm',
+            touchSize
+              ? 'min-h-[48px] px-3.5 py-2.5 text-base'
+              : 'min-h-[40px] px-3 py-2 text-base md:text-sm',
             leftAdornment ? 'pl-10' : '',
             rightAdornment ? 'pr-10' : '',
             mono ? 'mono-code' : '',

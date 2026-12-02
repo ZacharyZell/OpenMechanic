@@ -1,10 +1,12 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Camera,
   Car,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
   KeyRound,
   MapPin,
@@ -13,10 +15,17 @@ import {
   ShieldCheck,
   Trash2,
 } from 'lucide-react';
+import type { PublicKioskPhotoUploadResponse } from '@openmechanic/contracts';
+import {
+  formatUsPhoneDisplay,
+  normalizeUsPhoneToE164,
+} from '@/lib/display-labels';
 import { Badge, Button, Card, Input } from '@/components/ui';
 import { SignaturePad } from '@/components/portal/SignaturePad';
+import { formatShopHoursSummary } from '@/components/portal/PortalHeaderBar';
 import {
   ApiError,
+  apiFetch,
   kioskPublicApi,
   resolveApiAssetUrl,
   type PublicKioskReceiptDto,
@@ -38,12 +47,59 @@ const PREAUTH_PRESETS = [
   { label: '$250 Electrical / Check Engine', cents: 25000 },
 ] as const;
 
+async function prepareKioskPhotoUpload(
+  file: File,
+): Promise<{ blob: Blob; mimeType: 'image/jpeg' | 'image/png' | 'image/webp' }> {
+  const allowed = ['image/jpeg', 'image/png', 'image/webp'] as const;
+  const directAllowed = allowed.find((t) => t === file.type);
+  if (directAllowed && file.size <= 1_800_000) {
+    return { blob: file, mimeType: directAllowed };
+  }
+
+  // Resize/compress large camera photos client-side cleanly
+  if (typeof document !== 'undefined' && typeof createImageBitmap === 'function') {
+    try {
+      const bitmap = await createImageBitmap(file);
+      const maxDim = 1600;
+      const scale = Math.min(1, maxDim / Math.max(bitmap.width, bitmap.height, 1));
+      const w = Math.max(1, Math.round(bitmap.width * scale));
+      const h = Math.max(1, Math.round(bitmap.height * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.drawImage(bitmap, 0, 0, w, h);
+        const compressed = await new Promise<Blob | null>((resolve) =>
+          canvas.toBlob(resolve, 'image/jpeg', 0.85),
+        );
+        bitmap.close?.();
+        if (compressed && compressed.size > 0 && compressed.size <= 2_000_000) {
+          return { blob: compressed, mimeType: 'image/jpeg' };
+        }
+      }
+      bitmap.close?.();
+    } catch {
+      // Fall through to raw file
+    }
+  }
+
+  return {
+    blob: file,
+    mimeType: directAllowed ?? 'image/jpeg',
+  };
+}
+
 export function KioskCheckinClient({ slug }: { slug: string }) {
+  const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [shop, setShop] = useState<PublicKioskShopInfoDto | null>(null);
   const [receipt, setReceipt] = useState<PublicKioskReceiptDto | null>(null);
+  const [optionalDetailsOpen, setOptionalDetailsOpen] = useState(false);
+  const [showPhotoUrlFallback, setShowPhotoUrlFallback] = useState(false);
 
   // Form fields
   const [customerName, setCustomerName] = useState('');
@@ -105,14 +161,51 @@ export function KioskCheckinClient({ slug }: { slug: string }) {
     return parseDollarsToCentsInt(customDiagDollars, false) ?? 0;
   }, [diagPresetCents, customDiagDollars]);
 
-  const businessHoursLines = useMemo(() => {
-    if (!shop?.business_hours_jsonb || typeof shop.business_hours_jsonb !== 'object') {
-      return [];
+  const shopHoursText = useMemo(
+    () =>
+      formatShopHoursSummary(
+        (shop?.business_hours_jsonb as Record<string, unknown> | null | undefined) ?? null,
+      ),
+    [shop],
+  );
+
+  async function handleCameraFilesSelected(files: FileList | null) {
+    if (!files || files.length === 0) return;
+    if (walkaroundPhotos.length >= MAX_WALKAROUND_PHOTOS) {
+      setErrorMsg(`Maximum ${MAX_WALKAROUND_PHOTOS} walkaround photos allowed.`);
+      return;
     }
-    return Object.entries(shop.business_hours_jsonb)
-      .slice(0, 4)
-      .map(([day, val]) => `${day}: ${typeof val === 'string' ? val : JSON.stringify(val)}`);
-  }, [shop]);
+    const file = files[0]!;
+    setUploadingPhoto(true);
+    setErrorMsg(null);
+    try {
+      const { blob, mimeType } = await prepareKioskPhotoUpload(file);
+      const uploaded = await apiFetch<PublicKioskPhotoUploadResponse>(
+        `/v1/public/kiosk/${encodeURIComponent(slug)}/photos`,
+        {
+          method: 'POST',
+          body: blob,
+          headers: { 'Content-Type': mimeType },
+        },
+      );
+      const label =
+        photoLabelDraft.trim() ||
+        `Walkaround Photo ${walkaroundPhotos.length + 1}`;
+      setWalkaroundPhotos((prev) => [
+        ...prev,
+        { label, url_or_key: uploaded.url_or_key },
+      ]);
+      setPhotoLabelDraft('');
+    } catch (err) {
+      setErrorMsg(
+        err instanceof ApiError
+          ? err.message
+          : 'Unable to upload walkaround photo. Try a smaller JPEG/PNG image.',
+      );
+    } finally {
+      setUploadingPhoto(false);
+    }
+  }
 
   function handleAddPhoto() {
     if (walkaroundPhotos.length >= MAX_WALKAROUND_PHOTOS) {
@@ -212,9 +305,11 @@ export function KioskCheckinClient({ slug }: { slug: string }) {
     setSubmitting(true);
     setErrorMsg(null);
     try {
+      const normalizedPhone =
+        normalizeUsPhoneToE164(customerPhone) ?? customerPhone.trim();
       const res = await kioskPublicApi.submitDropoff(slug, {
         customer_name: customerName.trim(),
-        customer_phone: customerPhone.trim(),
+        customer_phone: normalizedPhone,
         customer_email: customerEmail.trim() || null,
         sms_opt_in: smsOptIn,
         vehicle_year: parsedYear,
@@ -302,7 +397,7 @@ export function KioskCheckinClient({ slug }: { slug: string }) {
           </div>
 
           <div className="rounded-xl border-2 border-[var(--border-strong)] bg-[var(--bg-surface-alt)] p-4 text-center flex flex-col gap-1">
-            <span className="text-xs font-bold uppercase tracking-wider text-[var(--text-muted)]">
+            <span className="text-[13px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
               Assigned Key-Tag Code
             </span>
             <span
@@ -320,7 +415,7 @@ export function KioskCheckinClient({ slug }: { slug: string }) {
 
           <dl className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm tabular-nums">
             <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3">
-              <dt className="text-xs font-semibold text-[var(--text-muted)]">
+              <dt className="text-[13px] font-semibold text-[var(--text-muted)]">
                 Vehicle
               </dt>
               <dd className="font-bold text-[var(--text-primary)] mt-0.5 break-words">
@@ -328,24 +423,24 @@ export function KioskCheckinClient({ slug }: { slug: string }) {
               </dd>
             </div>
             <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3">
-              <dt className="text-xs font-semibold text-[var(--text-muted)]">
-                Pre-Authorized Diag Limit
+              <dt className="text-[13px] font-semibold text-[var(--text-muted)]">
+                Diagnostic Approval Limit
               </dt>
               <dd className="font-bold text-[var(--text-primary)] mt-0.5">
                 {formatCentsBigInt(receipt.authorized_diag_cents)}
               </dd>
             </div>
             <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3">
-              <dt className="text-xs font-semibold text-[var(--text-muted)]">
+              <dt className="text-[13px] font-semibold text-[var(--text-muted)]">
                 Shop &amp; Phone
               </dt>
               <dd className="font-bold text-[var(--text-primary)] mt-0.5 break-words">
                 {receipt.shop_name}
-                {receipt.shop_phone ? ` • ${receipt.shop_phone}` : ''}
+                {receipt.shop_phone ? ` • ${formatUsPhoneDisplay(receipt.shop_phone)}` : ''}
               </dd>
             </div>
             <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3">
-              <dt className="text-xs font-semibold text-[var(--text-muted)]">
+              <dt className="text-[13px] font-semibold text-[var(--text-muted)]">
                 Checked In At
               </dt>
               <dd className="font-bold text-[var(--text-primary)] mt-0.5">
@@ -355,13 +450,13 @@ export function KioskCheckinClient({ slug }: { slug: string }) {
           </dl>
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--border-subtle)]">
-            <span className="text-xs text-[var(--text-secondary)]">
+            <span className="text-[13px] text-[var(--text-secondary)]">
               Our service advisor will text or call once your keys are logged in the morning.
             </span>
             <Button
               type="button"
               variant="secondary"
-              size="md"
+              size="touch"
               onClick={handleResetForm}
               data-testid="kiosk-submit-another-btn"
             >
@@ -404,7 +499,7 @@ export function KioskCheckinClient({ slug }: { slug: string }) {
                   After-Hours Key Drop
                 </Badge>
               </div>
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--text-secondary)] mt-1">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-[var(--text-secondary)] mt-1">
                 {shop.address && (
                   <span className="inline-flex items-center gap-1 min-w-0">
                     <MapPin className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -414,7 +509,7 @@ export function KioskCheckinClient({ slug }: { slug: string }) {
                 {shop.phone && (
                   <span className="inline-flex items-center gap-1">
                     <Phone className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                    <span>{shop.phone}</span>
+                    <span>{formatUsPhoneDisplay(shop.phone)}</span>
                   </span>
                 )}
               </div>
@@ -425,19 +520,17 @@ export function KioskCheckinClient({ slug }: { slug: string }) {
             data-testid="kiosk-queue-badge"
             className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface-alt)] px-3 py-2 text-right tabular-nums shrink-0"
           >
-            <div className="text-[11px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
-              Night-Drop Queue
-            </div>
-            <div className="text-base font-extrabold text-[var(--text-primary)]">
-              {shop.pending_dropoff_count} Waiting
+            <div className="text-[13px] font-bold text-[var(--text-primary)]">
+              {shop.pending_dropoff_count} Night-Drop Vehicle
+              {shop.pending_dropoff_count === 1 ? '' : 's'} Logged
             </div>
           </div>
         </div>
 
-        {businessHoursLines.length > 0 && (
-          <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--text-secondary)] pt-2 border-t border-[var(--border-subtle)]">
-            <Clock className="h-3.5 w-3.5 text-[var(--accent-primary)] shrink-0" aria-hidden="true" />
-            <span>{businessHoursLines.join(' • ')}</span>
+        {shopHoursText && (
+          <div className="flex items-start gap-2 text-[13px] text-[var(--text-secondary)] pt-2 border-t border-[var(--border-subtle)]">
+            <Clock className="h-4 w-4 text-[var(--accent-primary)] shrink-0 mt-0.5" aria-hidden="true" />
+            <span>{shopHoursText}</span>
           </div>
         )}
       </Card>
@@ -475,31 +568,20 @@ export function KioskCheckinClient({ slug }: { slug: string }) {
               type="tel"
               value={customerPhone}
               onChange={(e) => setCustomerPhone(e.target.value)}
-              placeholder="+14155550199"
+              placeholder="(415) 555-0199"
               data-testid="kiosk-customer-phone"
             />
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
-            <Input
-              label="Email (Optional)"
-              touchSize
-              type="email"
-              value={customerEmail}
-              onChange={(e) => setCustomerEmail(e.target.value)}
-              placeholder="driver@example.com"
-              data-testid="kiosk-customer-email"
+          <label className="min-h-[48px] flex items-center gap-3 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2.5 text-sm font-medium text-[var(--text-primary)] cursor-pointer">
+            <input
+              type="checkbox"
+              checked={smsOptIn}
+              onChange={(e) => setSmsOptIn(e.target.checked)}
+              className="h-6 w-6 accent-[var(--accent-solid)] shrink-0"
+              data-testid="kiosk-sms-opt-in"
             />
-            <label className="min-h-[48px] flex items-center gap-2.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-sm font-medium text-[var(--text-primary)] cursor-pointer">
-              <input
-                type="checkbox"
-                checked={smsOptIn}
-                onChange={(e) => setSmsOptIn(e.target.checked)}
-                className="h-4 w-4 accent-[var(--accent-solid)] shrink-0"
-                data-testid="kiosk-sms-opt-in"
-              />
-              <span>Text me digital estimate &amp; pickup updates</span>
-            </label>
-          </div>
+            <span>Text me digital estimate &amp; pickup updates</span>
+          </label>
         </Card>
 
         {/* 2. Vehicle Information */}
@@ -511,7 +593,7 @@ export function KioskCheckinClient({ slug }: { slug: string }) {
             </h2>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <Input
               label="Year"
               touchSize
@@ -521,6 +603,17 @@ export function KioskCheckinClient({ slug }: { slug: string }) {
               placeholder="2021"
               data-testid="kiosk-vehicle-year"
             />
+            <Input
+              label="License Plate"
+              touchSize
+              value={licensePlate}
+              onChange={(e) => setLicensePlate(e.target.value.toUpperCase())}
+              placeholder="8SUB901"
+              data-testid="kiosk-license-plate"
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <Input
               label="Make *"
               touchSize
@@ -538,56 +631,6 @@ export function KioskCheckinClient({ slug }: { slug: string }) {
               onChange={(e) => setVehicleModel(e.target.value)}
               placeholder="Outback"
               data-testid="kiosk-vehicle-model"
-            />
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <Input
-              label="Color"
-              touchSize
-              value={vehicleColor}
-              onChange={(e) => setVehicleColor(e.target.value)}
-              placeholder="Silver"
-              data-testid="kiosk-vehicle-color"
-            />
-            <Input
-              label="License Plate"
-              touchSize
-              value={licensePlate}
-              onChange={(e) => setLicensePlate(e.target.value.toUpperCase())}
-              placeholder="8SUB901"
-              data-testid="kiosk-license-plate"
-            />
-            <Input
-              label="Plate State"
-              touchSize
-              maxLength={8}
-              value={plateState}
-              onChange={(e) => setPlateState(e.target.value.toUpperCase())}
-              placeholder="CA"
-              data-testid="kiosk-plate-state"
-            />
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <Input
-              label="VIN (Optional, 17 chars)"
-              touchSize
-              mono
-              maxLength={17}
-              value={vin}
-              onChange={(e) => setVin(e.target.value.toUpperCase())}
-              placeholder="1HGCM82633A004352"
-              data-testid="kiosk-vin"
-            />
-            <Input
-              label="Current Odometer"
-              touchSize
-              inputMode="numeric"
-              value={odometer}
-              onChange={(e) => setOdometer(e.target.value)}
-              placeholder="54210"
-              data-testid="kiosk-odometer"
             />
           </div>
         </Card>
@@ -635,76 +678,209 @@ export function KioskCheckinClient({ slug }: { slug: string }) {
             />
           </div>
 
-          {/* Walkaround Photo References (max 6) */}
-          <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-alt)] p-3 flex flex-col gap-2">
-            <div className="flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[var(--text-primary)]">
-                <Camera className="h-3.5 w-3.5 text-[var(--accent-primary)]" aria-hidden="true" />
-                Walkaround Photo Links ({walkaroundPhotos.length}/{MAX_WALKAROUND_PHOTOS})
+          {/* Native Camera Walkaround Photo Upload (max 6) */}
+          <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-alt)] p-3 flex flex-col gap-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-[13px] font-bold text-[var(--text-primary)]">
+                <Camera className="h-4 w-4 text-[var(--accent-primary)]" aria-hidden="true" />
+                Walkaround Photos ({walkaroundPhotos.length}/{MAX_WALKAROUND_PHOTOS})
               </span>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-5 gap-2">
-              <div className="sm:col-span-2">
-                <Input
-                  placeholder="Label (e.g. Rear Bumper)"
-                  value={photoLabelDraft}
-                  onChange={(e) => setPhotoLabelDraft(e.target.value)}
-                  data-testid="kiosk-photo-label"
-                />
-              </div>
-              <div className="sm:col-span-2">
-                <Input
-                  placeholder="https://... or /api/..."
-                  value={photoUrlDraft}
-                  onChange={(e) => setPhotoUrlDraft(e.target.value)}
-                  data-testid="kiosk-photo-url"
-                />
-              </div>
-              <Button
+              <button
                 type="button"
-                variant="secondary"
-                size="md"
-                onClick={handleAddPhoto}
-                disabled={walkaroundPhotos.length >= MAX_WALKAROUND_PHOTOS}
-                leftIcon={<Plus className="h-4 w-4" aria-hidden="true" />}
-                data-testid="kiosk-add-photo-btn"
+                onClick={() => setShowPhotoUrlFallback((prev) => !prev)}
+                className="min-h-[44px] px-2.5 rounded-lg text-[13px] font-semibold text-[var(--accent-primary)] hover:underline cursor-pointer"
               >
-                Add
-              </Button>
+                {showPhotoUrlFallback ? 'Hide URL Entry' : 'Add photo link instead'}
+              </button>
             </div>
+
+            <input
+              ref={cameraInputRef}
+              type="file"
+              accept="image/*"
+              capture="environment"
+              data-testid="kiosk-camera-file-input"
+              className="hidden"
+              onChange={(e) => {
+                void handleCameraFilesSelected(e.target.files);
+                e.currentTarget.value = '';
+              }}
+            />
+
+            <Button
+              type="button"
+              variant="secondary"
+              size="touch"
+              fullWidth
+              loading={uploadingPhoto}
+              disabled={walkaroundPhotos.length >= MAX_WALKAROUND_PHOTOS}
+              onClick={() => cameraInputRef.current?.click()}
+              leftIcon={<Camera className="h-5 w-5" aria-hidden="true" />}
+              className="!whitespace-normal text-center min-h-[48px]"
+              data-testid="kiosk-camera-upload-btn"
+            >
+              Take / Upload Walkaround Photo
+            </Button>
+
+            {showPhotoUrlFallback && (
+              <div className="grid grid-cols-1 sm:grid-cols-5 gap-2 pt-1">
+                <div className="sm:col-span-2">
+                  <Input
+                    touchSize
+                    placeholder="Label (e.g. Rear Bumper)"
+                    value={photoLabelDraft}
+                    onChange={(e) => setPhotoLabelDraft(e.target.value)}
+                    data-testid="kiosk-photo-label"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <Input
+                    touchSize
+                    placeholder="https://... or /api/..."
+                    value={photoUrlDraft}
+                    onChange={(e) => setPhotoUrlDraft(e.target.value)}
+                    data-testid="kiosk-photo-url"
+                  />
+                </div>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="touch"
+                  onClick={handleAddPhoto}
+                  disabled={walkaroundPhotos.length >= MAX_WALKAROUND_PHOTOS}
+                  leftIcon={<Plus className="h-4 w-4" aria-hidden="true" />}
+                  data-testid="kiosk-add-photo-btn"
+                >
+                  Add
+                </Button>
+              </div>
+            )}
+
             {walkaroundPhotos.length > 0 && (
-              <ul className="flex flex-col gap-1.5 mt-1">
-                {walkaroundPhotos.map((p, idx) => (
-                  <li
-                    key={`${p.label}-${idx}`}
-                    className="flex items-center justify-between gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-xs"
-                  >
-                    <span className="truncate font-medium text-[var(--text-primary)]">
-                      {p.label} — {p.url_or_key}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setWalkaroundPhotos((prev) => prev.filter((_, i) => i !== idx))
-                      }
-                      aria-label={`Remove ${p.label}`}
-                      className="text-[var(--urgent-fg)] hover:underline shrink-0 cursor-pointer"
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 mt-1">
+                {walkaroundPhotos.map((p, idx) => {
+                  const thumbSrc = resolveApiAssetUrl(p.url_or_key) ?? p.url_or_key;
+                  return (
+                    <div
+                      key={`${p.label}-${idx}`}
+                      className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2 flex flex-col gap-1.5"
                     >
-                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                    </button>
-                  </li>
-                ))}
-              </ul>
+                      <img
+                        src={thumbSrc}
+                        alt={p.label}
+                        className="w-full h-24 rounded object-cover bg-[var(--bg-surface-alt)]"
+                      />
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="truncate text-[13px] font-medium text-[var(--text-primary)]">
+                          {p.label}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setWalkaroundPhotos((prev) => prev.filter((_, i) => i !== idx))
+                          }
+                          aria-label={`Remove ${p.label}`}
+                          className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-md text-[var(--urgent-fg)] hover:bg-[var(--urgent-bg)] shrink-0 cursor-pointer"
+                        >
+                          <Trash2 className="h-4 w-4" aria-hidden="true" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             )}
           </div>
         </Card>
 
-        {/* 4. Diagnostic Pre-Authorization & Signature */}
+        {/* Optional Vehicle & Locker Details Accordion */}
+        <Card density="portal" padding="md" className="flex flex-col gap-3">
+          <button
+            type="button"
+            onClick={() => setOptionalDetailsOpen((prev) => !prev)}
+            aria-expanded={optionalDetailsOpen}
+            data-testid="kiosk-optional-details-toggle"
+            className="w-full min-h-[48px] flex items-center justify-between gap-2 text-left font-bold text-sm sm:text-base text-[var(--text-primary)] cursor-pointer"
+          >
+            <span>Optional Vehicle &amp; Locker Details</span>
+            {optionalDetailsOpen ? (
+              <ChevronUp className="h-5 w-5 shrink-0" aria-hidden="true" />
+            ) : (
+              <ChevronDown className="h-5 w-5 shrink-0" aria-hidden="true" />
+            )}
+          </button>
+
+          {optionalDetailsOpen && (
+            <div className="flex flex-col gap-3 pt-2 border-t border-[var(--border-subtle)]">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <Input
+                  label="VIN (Optional, 17 chars)"
+                  touchSize
+                  mono
+                  maxLength={17}
+                  value={vin}
+                  onChange={(e) => setVin(e.target.value.toUpperCase())}
+                  placeholder="1HGCM82633A004352"
+                  data-testid="kiosk-vin"
+                />
+                <Input
+                  label="Vehicle Color"
+                  touchSize
+                  value={vehicleColor}
+                  onChange={(e) => setVehicleColor(e.target.value)}
+                  placeholder="Silver"
+                  data-testid="kiosk-vehicle-color"
+                />
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <Input
+                  label="Plate State"
+                  touchSize
+                  maxLength={8}
+                  value={plateState}
+                  onChange={(e) => setPlateState(e.target.value.toUpperCase())}
+                  placeholder="CA"
+                  data-testid="kiosk-plate-state"
+                />
+                <Input
+                  label="Current Odometer"
+                  touchSize
+                  inputMode="numeric"
+                  value={odometer}
+                  onChange={(e) => setOdometer(e.target.value)}
+                  placeholder="54210"
+                  data-testid="kiosk-odometer"
+                />
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <Input
+                  label="Email (Optional)"
+                  touchSize
+                  type="email"
+                  value={customerEmail}
+                  onChange={(e) => setCustomerEmail(e.target.value)}
+                  placeholder="driver@example.com"
+                  data-testid="kiosk-customer-email"
+                />
+                <Input
+                  label="Key Drop Locker / Slot (Optional)"
+                  touchSize
+                  value={lockerNumber}
+                  onChange={(e) => setLockerNumber(e.target.value)}
+                  placeholder="Locker 3"
+                  data-testid="kiosk-locker-number"
+                />
+              </div>
+            </div>
+          )}
+        </Card>
+
+        {/* 4. Diagnostic Approval Limit & Signature */}
         <Card density="portal" padding="md" className="flex flex-col gap-3">
           <div className="flex items-center gap-2">
             <ShieldCheck className="h-4 w-4 text-[var(--accent-primary)] shrink-0" aria-hidden="true" />
             <h2 className="text-base font-bold text-[var(--text-primary)]">
-              4. Pre-Authorization &amp; Drop-Box Signature
+              4. Diagnostic Approval Limit &amp; Signature
             </h2>
           </div>
 
@@ -715,8 +891,9 @@ export function KioskCheckinClient({ slug }: { slug: string }) {
                 <Button
                   key={preset.cents}
                   type="button"
-                  size="md"
+                  size="touch"
                   variant={selected ? 'primary' : 'secondary'}
+                  className="min-h-[44px] !whitespace-normal text-left"
                   onClick={() => setDiagPresetCents(preset.cents)}
                   data-testid={`kiosk-diag-preset-${preset.cents}`}
                 >
@@ -726,8 +903,9 @@ export function KioskCheckinClient({ slug }: { slug: string }) {
             })}
             <Button
               type="button"
-              size="md"
+              size="touch"
               variant={diagPresetCents === 'custom' ? 'primary' : 'secondary'}
+              className="min-h-[44px]"
               onClick={() => setDiagPresetCents('custom')}
               data-testid="kiosk-diag-preset-custom"
             >
@@ -735,39 +913,29 @@ export function KioskCheckinClient({ slug }: { slug: string }) {
             </Button>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            {diagPresetCents === 'custom' && (
-              <Input
-                label="Custom Pre-Authorized Diag ($)"
-                touchSize
-                inputMode="decimal"
-                value={customDiagDollars}
-                onChange={(e) => setCustomDiagDollars(e.target.value)}
-                data-testid="kiosk-custom-diag-input"
-              />
-            )}
+          {diagPresetCents === 'custom' && (
             <Input
-              label="Key Drop Locker / Slot (Optional)"
+              label="Custom Diagnostic Approval Limit ($)"
               touchSize
-              value={lockerNumber}
-              onChange={(e) => setLockerNumber(e.target.value)}
-              placeholder="Locker 3"
-              data-testid="kiosk-locker-number"
+              inputMode="decimal"
+              value={customDiagDollars}
+              onChange={(e) => setCustomDiagDollars(e.target.value)}
+              data-testid="kiosk-custom-diag-input"
             />
-          </div>
+          )}
 
           {shop.warranty_terms_text && (
-            <p className="text-xs text-[var(--text-secondary)] rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-alt)] p-2.5">
+            <p className="text-[13px] text-[var(--text-secondary)] rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-alt)] p-2.5">
               {shop.warranty_terms_text}
             </p>
           )}
 
-          <label className="min-h-[48px] flex items-start gap-2.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] p-3 text-sm font-medium text-[var(--text-primary)] cursor-pointer">
+          <label className="min-h-[48px] flex items-start gap-3 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] p-3 text-sm font-medium text-[var(--text-primary)] cursor-pointer">
             <input
               type="checkbox"
               checked={authAccepted}
               onChange={(e) => setAuthAccepted(e.target.checked)}
-              className="mt-0.5 h-4 w-4 accent-[var(--accent-solid)] shrink-0"
+              className="mt-0.5 h-6 w-6 accent-[var(--accent-solid)] shrink-0"
               data-testid="kiosk-auth-checkbox"
             />
             <span>
@@ -789,9 +957,10 @@ export function KioskCheckinClient({ slug }: { slug: string }) {
             size="touch-lg"
             fullWidth
             loading={submitting}
+            className="!whitespace-normal text-center leading-snug min-h-[56px]"
             data-testid="kiosk-submit-btn"
           >
-            Complete After-Hours Drop-Off &amp; Get Key-Tag Code
+            Complete Drop-Off &amp; Get Key Code
           </Button>
         </Card>
       </form>

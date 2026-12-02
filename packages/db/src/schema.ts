@@ -2591,3 +2591,18 @@ export const goliveReadinessChecks = pgTable('golive_readiness_checks', {
   runByUserId: uuid('run_by_user_id').references(() => users.id, { onDelete: 'set null' }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
+
+// ============================================================================
+// 32. V1.25 Dad-Proof UX Hardening (Public Kiosk Walkaround Photo Blobs)
+// ============================================================================
+
+export const kioskWalkaroundPhotos = pgTable('kiosk_walkaround_photos', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id, { onDelete: 'cascade' }),
+  mimeType: text('mime_type').notNull(),
+  byteSize: integer('byte_size').notNull(),
+  blobBytes: bytea('blob_bytes').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});

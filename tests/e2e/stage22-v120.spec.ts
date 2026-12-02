@@ -378,9 +378,9 @@ describe('V1.20 Commercial Fleet Portal, PM/DOT Schedules & Consolidated Net-30 
         await staffPage.getByTestId('fleet-save-policy-btn').click();
         await waitForTextMatch(staffPage.getByTestId('fleet-notice-banner'), /saved/i);
 
-        // 4. Create a new PM rule on Transit 350 HD (vIdx === 0) and mark it serviced
+        // 4. Create a new PM rule on Transit 350 HD and mark it serviced
         await staffPage.getByTestId('fleet-tab-pm').click();
-        await staffPage.getByTestId('fleet-add-pm-btn').click();
+        await transitCard.locator('[data-testid^="fleet-add-pm-btn"]').click();
         const addPmModal = staffPage.getByTestId('z65-add-pm-modal');
         await addPmModal.waitFor({ state: 'visible', timeout: 10_000 });
         await staffPage.getByTestId('fleet-pm-tier-select').selectOption('PM_C');

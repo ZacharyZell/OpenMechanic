@@ -5,6 +5,7 @@ import {
   ApplyRoPromoBodySchema,
   assertTeardownReadyForAuth,
   buildSmsShareUri,
+  CustomerApprovalPreviewDtoSchema,
   DiscountTaxScopeSchema,
   ExternalDeepLinkLauncher,
   formatSmsApprovalBody,
@@ -606,7 +607,45 @@ export function registerRepairOrderRoutes(app: FastifyInstance, ctx: AppContext)
         }
       }
 
-      return { roRows: res.rows, poRowsByRo };
+      const wipRes = await client.query<{ open_wip_cents: string }>(
+        `SELECT COALESCE(SUM(li.line_subtotal_cents), 0) AS open_wip_cents
+         FROM repair_orders ro
+         LEFT JOIN line_items li ON li.ro_id = ro.id
+         LEFT JOIN jobs j ON j.id = li.job_id
+         WHERE ro.lane_status IN ('INTAKE', 'INSPECTION', 'AWAITING_AUTH', 'WAITING_PARTS', 'IN_BAY', 'QC_ROAD_TEST', 'READY_PICKUP')
+           AND (j.id IS NULL OR j.approval_status <> 'DECLINED')`,
+      );
+
+      const kioskRes = await client.query<{
+        id: string;
+        key_tag_code: string;
+        customer_name: string;
+        vehicle_year: number | null;
+        vehicle_make: string;
+        vehicle_model: string;
+        status: string;
+        created_at: Date | string;
+      }>(
+        `SELECT id, key_tag_code, customer_name, vehicle_year, vehicle_make, vehicle_model, status, created_at
+         FROM kiosk_dropoffs
+         WHERE status IN ('WAITING_KEYS', 'CHECKED_IN')
+         ORDER BY created_at ASC
+         LIMIT 20`,
+      );
+
+      return {
+        roRows: res.rows,
+        poRowsByRo,
+        openWipCents: toSafeNumber(wipRes.rows[0]?.open_wip_cents ?? '0'),
+        pendingKioskDropoffs: kioskRes.rows.map((k) => ({
+          id: k.id,
+          key_tag_code: k.key_tag_code,
+          customer_name: k.customer_name,
+          vehicle_label: [k.vehicle_year, k.vehicle_make, k.vehicle_model].filter(Boolean).join(' '),
+          status: k.status,
+          created_at: k.created_at instanceof Date ? k.created_at.toISOString() : String(k.created_at),
+        })),
+      };
     });
 
     const now = new Date();
@@ -728,6 +767,9 @@ export function registerRepairOrderRoutes(app: FastifyInstance, ctx: AppContext)
     return reply.send({
       cards,
       repair_orders: cards,
+      open_wip_cents: rows.openWipCents,
+      pending_kiosk_dropoffs_count: rows.pendingKioskDropoffs.length,
+      pending_kiosk_dropoffs: rows.pendingKioskDropoffs,
     });
   });
 
@@ -1895,6 +1937,166 @@ export function registerRepairOrderRoutes(app: FastifyInstance, ctx: AppContext)
     ctx.events.publish(session.shopId, 'ro.updated', {
       roId: id,
       revisionId: result.revision.id,
+    });
+
+    return reply.code(201).send(result);
+  });
+
+  app.get('/v1/repair-orders/:id/approval-preview', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+    const { id } = request.params as { id: string };
+
+    const out = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const detail = await buildFullRoDetail(client, session.shopId, id);
+      const revRes = await client.query<{
+        id: string;
+        revision_number: number;
+      }>(
+        `SELECT id, revision_number
+         FROM ro_revisions
+         WHERE ro_id = $1
+         ORDER BY revision_number DESC
+         LIMIT 1`,
+        [id],
+      );
+      const latestRev = revRes.rows[0];
+      const fs = detail.financial_summary;
+      const custName =
+        detail.customer.company_name ||
+        `${detail.customer.first_name ?? ''} ${detail.customer.last_name ?? ''}`.trim() ||
+        'Customer';
+      const vehicleLabel =
+        [detail.vehicle.year, detail.vehicle.make, detail.vehicle.model].filter(Boolean).join(' ') ||
+        'Vehicle';
+      const placeholderUrl = `${ctx.config.appOrigin.replace(/\/+$/, '')}/approve/preview`;
+      const smsInput = {
+        toPhoneE164: (detail.customer.phone_e164 as string | null) ?? '',
+        shopName: detail.shop.name,
+        roNumber: detail.repair_order.ro_number as number,
+        vehicleLabel,
+        approvalUrl: placeholderUrl,
+        totalFormatted: `$${(fs.grand_total_cents / 100).toFixed(2)}`,
+      };
+
+      const preview = CustomerApprovalPreviewDtoSchema.parse({
+        ro_id: id,
+        ro_number: detail.repair_order.ro_number as number,
+        ro_revision_id: latestRev?.id ?? id,
+        revision_number: latestRev?.revision_number ?? 1,
+        customer_name: custName,
+        recipient_phone: (detail.customer.phone_e164 as string | null) ?? null,
+        recipient_email: (detail.customer.email as string | null) ?? null,
+        magic_link_url: placeholderUrl,
+        sms_preview_text: formatSmsApprovalBody(smsInput),
+        parts_subtotal_cents: fs.parts_subtotal_cents,
+        labor_subtotal_cents: fs.labor_subtotal_cents,
+        fees_subtotal_cents: fs.fees_subtotal_cents,
+        discount_cents: fs.discount_cents,
+        tax_cents: fs.tax_cents,
+        grand_total_cents: fs.grand_total_cents,
+        job_count: detail.jobs.filter((j) => j.approval_status !== 'DECLINED').length,
+      });
+
+      return {
+        ...preview,
+        has_existing_revision: Boolean(latestRev),
+      };
+    });
+
+    return reply.send(out);
+  });
+
+  app.post('/v1/repair-orders/:id/reissue-approval-link', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+    const { id } = request.params as { id: string };
+    const body = z
+      .object({
+        expires_in_hours: z.number().int().min(1).max(720).optional().default(72),
+      })
+      .parse(request.body ?? {});
+
+    const result = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const detail = await buildFullRoDetail(client, session.shopId, id);
+      const revRes = await client.query<{
+        id: string;
+        revision_number: number;
+        parts_subtotal_cents: string | number;
+        labor_subtotal_cents: string | number;
+        fees_subtotal_cents: string | number;
+        discount_cents: string | number;
+        tax_cents: string | number;
+        grand_total_cents: string | number;
+      }>(
+        `SELECT id, revision_number, parts_subtotal_cents, labor_subtotal_cents,
+                fees_subtotal_cents, discount_cents, tax_cents, grand_total_cents
+         FROM ro_revisions
+         WHERE ro_id = $1 AND status IN ('SENT', 'AUTHORIZED')
+         ORDER BY CASE WHEN status = 'SENT' THEN 0 ELSE 1 END, revision_number DESC
+         LIMIT 1`,
+        [id],
+      );
+      const rev = revRes.rows[0];
+      if (!rev) {
+        throw new ApiError(
+          404,
+          'NO_SENT_REVISION',
+          'No estimate revision has been sent yet; create and send an estimate first',
+        );
+      }
+
+      const rawToken = randomBytes(32).toString('base64url');
+      const tokenHash = createHash('sha256').update(rawToken).digest();
+      await client.query(
+        `INSERT INTO approval_tokens (shop_id, ro_id, ro_revision_id, token_hash, expires_at)
+         VALUES ($1, $2, $3, $4, now() + ($5 || ' hours')::interval)`,
+        [session.shopId, id, rev.id, tokenHash, String(body.expires_in_hours)],
+      );
+
+      const portalPath = `/approve/${rawToken}`;
+      const approvalUrl = `${ctx.config.appOrigin.replace(/\/+$/, '')}${portalPath}`;
+      const custName =
+        detail.customer.company_name ||
+        `${detail.customer.first_name ?? ''} ${detail.customer.last_name ?? ''}`.trim() ||
+        'Customer';
+      const vehicleLabel =
+        [detail.vehicle.year, detail.vehicle.make, detail.vehicle.model].filter(Boolean).join(' ') ||
+        'Vehicle';
+      const grandTotalCents = toSafeNumber(rev.grand_total_cents);
+      const smsInput = {
+        toPhoneE164: (detail.customer.phone_e164 as string | null) ?? '',
+        shopName: detail.shop.name,
+        roNumber: detail.repair_order.ro_number as number,
+        vehicleLabel,
+        approvalUrl,
+        totalFormatted: `$${(grandTotalCents / 100).toFixed(2)}`,
+      };
+
+      const preview = CustomerApprovalPreviewDtoSchema.parse({
+        ro_id: id,
+        ro_number: detail.repair_order.ro_number as number,
+        ro_revision_id: String(rev.id),
+        revision_number: Number(rev.revision_number),
+        customer_name: custName,
+        recipient_phone: (detail.customer.phone_e164 as string | null) ?? null,
+        recipient_email: (detail.customer.email as string | null) ?? null,
+        magic_link_url: approvalUrl,
+        sms_preview_text: formatSmsApprovalBody(smsInput),
+        parts_subtotal_cents: toSafeNumber(rev.parts_subtotal_cents),
+        labor_subtotal_cents: toSafeNumber(rev.labor_subtotal_cents),
+        fees_subtotal_cents: toSafeNumber(rev.fees_subtotal_cents),
+        discount_cents: toSafeNumber(rev.discount_cents),
+        tax_cents: toSafeNumber(rev.tax_cents),
+        grand_total_cents: grandTotalCents,
+        job_count: detail.jobs.filter((j) => j.approval_status !== 'DECLINED').length,
+      });
+
+      return {
+        ...preview,
+        portalPath,
+        portalToken: rawToken,
+        approvalUrl,
+        smsShareUri: buildSmsShareUri(smsInput),
+      };
     });
 
     return reply.code(201).send(result);

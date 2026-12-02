@@ -344,7 +344,7 @@ export function EnterpriseHubClient() {
         className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3 tabular-nums"
       >
         <Card density="compact" padding="md">
-          <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+          <div className="text-xs font-bold uppercase tracking-wider text-[var(--text-muted)]">
             Consolidated Revenue
           </div>
           <div className="text-lg sm:text-xl font-extrabold text-[var(--text-primary)] mt-1">
@@ -356,8 +356,8 @@ export function EnterpriseHubClient() {
         </Card>
 
         <Card density="compact" padding="md">
-          <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
-            Consolidated ARO
+          <div className="text-xs font-bold uppercase tracking-wider text-[var(--text-muted)]">
+            Average Repair Order (Avg Ticket)
           </div>
           <div className="text-lg sm:text-xl font-extrabold text-[var(--text-primary)] mt-1">
             {formatCentsBigInt(consolidated?.aro_cents ?? 0)}
@@ -368,19 +368,19 @@ export function EnterpriseHubClient() {
         </Card>
 
         <Card density="compact" padding="md">
-          <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
-            Consolidated GP%
+          <div className="text-xs font-bold uppercase tracking-wider text-[var(--text-muted)]">
+            Gross Profit %
           </div>
           <div className="text-lg sm:text-xl font-extrabold text-[var(--text-primary)] mt-1">
             {formatBpsAsPercentBigInt(consolidated?.total_gp_bps ?? 0)}
           </div>
           <div className="text-xs text-[var(--text-secondary)] mt-0.5">
-            Parts GP: {formatBpsAsPercentBigInt(consolidated?.parts_gp_bps ?? 0)}
+            Parts Margin %: {formatBpsAsPercentBigInt(consolidated?.parts_gp_bps ?? 0)}
           </div>
         </Card>
 
         <Card density="compact" padding="md">
-          <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+          <div className="text-xs font-bold uppercase tracking-wider text-[var(--text-muted)]">
             Effective Labor Rate
           </div>
           <div className="text-lg sm:text-xl font-extrabold text-[var(--text-primary)] mt-1">
@@ -393,7 +393,7 @@ export function EnterpriseHubClient() {
         </Card>
 
         <Card density="compact" padding="md">
-          <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+          <div className="text-xs font-bold uppercase tracking-wider text-[var(--text-muted)]">
             Tech Efficiency %
           </div>
           <div className="text-lg sm:text-xl font-extrabold text-[var(--text-primary)] mt-1">
@@ -405,7 +405,7 @@ export function EnterpriseHubClient() {
         </Card>
 
         <Card density="compact" padding="md">
-          <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+          <div className="text-xs font-bold uppercase tracking-wider text-[var(--text-muted)]">
             Stockroom &amp; Open WIP
           </div>
           <div className="text-lg sm:text-xl font-extrabold text-[var(--text-primary)] mt-1">
@@ -449,7 +449,7 @@ export function EnterpriseHubClient() {
                   </div>
                 </div>
                 <div className="text-right shrink-0">
-                  <div className="text-[11px] text-[var(--text-muted)]">Invoiced</div>
+                  <div className="text-xs text-[var(--text-muted)]">Invoiced</div>
                   <div className="text-base font-extrabold text-[var(--text-primary)]">
                     {formatCentsBigInt(shop.invoiced_total_cents)}
                   </div>
@@ -458,22 +458,34 @@ export function EnterpriseHubClient() {
 
               <dl className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
                 <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2">
-                  <dt className="text-[var(--text-muted)]">ARO</dt>
+                  <dt className="text-[var(--text-muted)]">Avg Ticket</dt>
                   <dd className="font-bold text-[var(--text-primary)] mt-0.5">
                     {formatCentsBigInt(shop.aro_cents)}
                   </dd>
                 </div>
                 <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2">
-                  <dt className="text-[var(--text-muted)]">Total / Parts GP%</dt>
-                  <dd className="font-bold text-[var(--text-primary)] mt-0.5">
-                    {formatBpsAsPercentBigInt(shop.total_gp_bps)} /{' '}
-                    {formatBpsAsPercentBigInt(shop.parts_gp_bps)}
+                  <dt className="text-[var(--text-muted)]">Gross Profit / Parts Margin</dt>
+                  <dd className="font-bold text-[var(--text-primary)] mt-0.5 flex flex-wrap items-center gap-1">
+                    <span>{formatBpsAsPercentBigInt(shop.total_gp_bps)}</span>
+                    <span>/</span>
+                    <span
+                      className={
+                        shop.parts_gp_bps < 2000 ? 'text-[var(--urgent-fg)] font-extrabold' : ''
+                      }
+                    >
+                      {formatBpsAsPercentBigInt(shop.parts_gp_bps)}
+                    </span>
+                    {shop.parts_gp_bps < 2000 && (
+                      <Badge variant="urgent" solid size="sm">
+                        Low Margin Alert
+                      </Badge>
+                    )}
                   </dd>
                 </div>
                 <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2">
-                  <dt className="text-[var(--text-muted)]">ELR / Eff%</dt>
+                  <dt className="text-[var(--text-muted)]">Effective Labor Rate</dt>
                   <dd className="font-bold text-[var(--text-primary)] mt-0.5">
-                    {formatCentsBigInt(shop.effective_labor_rate_cents)} •{' '}
+                    {formatCentsBigInt(shop.effective_labor_rate_cents)}/hr •{' '}
                     {formatBpsAsPercentBigInt(shop.tech_efficiency_bps)}
                   </dd>
                 </div>
@@ -517,17 +529,19 @@ export function EnterpriseHubClient() {
                   <tr>
                     <th className="py-2 pr-3 font-bold">Location</th>
                     <th className="py-2 px-2 font-bold text-right">Invoiced</th>
-                    <th className="py-2 px-2 font-bold text-right">ARO</th>
-                    <th className="py-2 px-2 font-bold text-right">Parts GP%</th>
-                    <th className="py-2 px-2 font-bold text-right">Total GP%</th>
-                    <th className="py-2 px-2 font-bold text-right">ELR</th>
-                    <th className="py-2 px-2 font-bold text-right">Tech Eff%</th>
+                    <th className="py-2 px-2 font-bold text-right">Avg Ticket</th>
+                    <th className="py-2 px-2 font-bold text-right">Parts Margin %</th>
+                    <th className="py-2 px-2 font-bold text-right">Gross Profit %</th>
+                    <th className="py-2 px-2 font-bold text-right">Effective Labor Rate ($/hr)</th>
+                    <th className="py-2 px-2 font-bold text-right">Tech Eff %</th>
                     <th className="py-2 px-2 font-bold text-right">Open WIP</th>
                     <th className="py-2 pl-2 font-bold text-right">Stock Value</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--border-subtle)]">
-                  {shopMetrics.map((shop) => (
+                  {shopMetrics.map((shop) => {
+                    const lowPartsMargin = shop.parts_gp_bps < 2000;
+                    return (
                     <tr key={shop.shop_id}>
                       <td className="py-2 pr-3 font-bold text-[var(--text-primary)]">
                         {shop.shop_name}
@@ -539,7 +553,22 @@ export function EnterpriseHubClient() {
                         {formatCentsBigInt(shop.aro_cents)}
                       </td>
                       <td className="py-2 px-2 text-right">
-                        {formatBpsAsPercentBigInt(shop.parts_gp_bps)}
+                        <div className="inline-flex items-center justify-end gap-1.5">
+                          <span
+                            className={
+                              lowPartsMargin
+                                ? 'font-extrabold text-[var(--urgent-fg)]'
+                                : ''
+                            }
+                          >
+                            {formatBpsAsPercentBigInt(shop.parts_gp_bps)}
+                          </span>
+                          {lowPartsMargin && (
+                            <Badge variant="urgent" solid size="sm">
+                              Low Margin Alert
+                            </Badge>
+                          )}
+                        </div>
                       </td>
                       <td className="py-2 px-2 text-right">
                         {formatBpsAsPercentBigInt(shop.total_gp_bps)}
@@ -557,7 +586,8 @@ export function EnterpriseHubClient() {
                         {formatCentsBigInt(shop.inventory_value_cents)}
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -671,7 +701,7 @@ export function EnterpriseHubClient() {
                     </div>
 
                     <div className="text-right tabular-nums shrink-0">
-                      <div className="text-[11px] text-[var(--text-muted)]">
+                      <div className="text-xs text-[var(--text-muted)]">
                         Transfer Cost
                       </div>
                       <div className="text-base font-extrabold text-[var(--text-primary)]">

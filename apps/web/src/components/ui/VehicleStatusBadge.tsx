@@ -176,7 +176,7 @@ export function VehicleStatusBadge({
       ? 'min-h-[36px] px-3 py-1 text-xs font-bold'
       : size === 'md'
         ? 'px-2.5 py-1 text-xs font-bold'
-        : 'px-2 py-0.5 text-[11px] font-bold';
+        : 'px-2 py-0.5 text-xs font-bold';
 
   return (
     <span

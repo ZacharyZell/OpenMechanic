@@ -57,6 +57,44 @@ export function calculateEfficiencyBps(
   return mulDivHalfUp(flaggedHoursHundredths * 60n, 100n, productiveClockedMinutes);
 }
 
+export interface EvaluateTechEfficiencyStatusInput {
+  flaggedHundredths: bigint;
+  clockedMinutes: bigint;
+  minClockMinutes?: bigint;
+}
+
+export interface EvaluateTechEfficiencyStatusResult {
+  efficiencyBps: bigint;
+  clockedIncomplete: boolean;
+  anomalyFlagged: boolean;
+}
+
+/**
+ * Evaluates technician efficiency in basis points while flagging incomplete
+ * or un-clocked timecards (>300.00% on insufficient clocked minutes, or 0 clocked/flagged)
+ * so reports avoid displaying distorted spikes like 988.9% or 1,029.2%.
+ */
+export function evaluateTechEfficiencyStatus(
+  input: EvaluateTechEfficiencyStatusInput,
+): EvaluateTechEfficiencyStatusResult {
+  const minClockMinutes = input.minClockMinutes ?? 60n;
+  const efficiencyBps = calculateEfficiencyBps(
+    input.flaggedHundredths,
+    input.clockedMinutes,
+  );
+  const anomalyFlagged = efficiencyBps > 30_000n;
+  const clockedIncomplete =
+    input.clockedMinutes <= 0n ||
+    input.flaggedHundredths <= 0n ||
+    (input.clockedMinutes < minClockMinutes && anomalyFlagged);
+
+  return {
+    efficiencyBps,
+    clockedIncomplete,
+    anomalyFlagged,
+  };
+}
+
 /**
  * Selects the highest qualifying efficiency tier where both efficiencyBps and
  * paidClockedMinutes meet minimums, and computes the exact BigInt bonus.

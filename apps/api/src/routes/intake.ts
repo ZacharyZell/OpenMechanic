@@ -5,6 +5,7 @@ import {
   NhtsaVehicleProvider,
   OdometerUnitSchema,
   OldPartsReturnPrefSchema,
+  normalizeUsPhoneToE164,
   normalizeVin,
   validateVinCheckDigit,
 } from '@openmechanic/contracts';
@@ -110,6 +111,16 @@ export function registerIntakeRoutes(
     const session = requireAuth(request, ctx.config);
     const body = CreateCustomerBodySchema.parse(request.body);
 
+    const rawPhone = body.phone_e164?.trim() || null;
+    const normalizedPhone = rawPhone ? normalizeUsPhoneToE164(rawPhone) : null;
+    if (rawPhone && !normalizedPhone) {
+      throw new ApiError(
+        400,
+        'INVALID_PHONE_NUMBER',
+        'Please enter a valid 10-digit US phone number (for example, (415) 555-8899)',
+      );
+    }
+
     const customer = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
       const mktUpdatedAt =
         body.marketing_sms_opt_in || body.marketing_email_opt_in ? new Date().toISOString() : null;
@@ -130,7 +141,7 @@ export function registerIntakeRoutes(
           body.first_name,
           body.last_name,
           body.company_name ?? null,
-          body.phone_e164 ?? null,
+          normalizedPhone,
           body.email ?? null,
           body.sms_opt_in,
           Boolean(body.marketing_sms_opt_in),

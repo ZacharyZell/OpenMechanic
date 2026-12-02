@@ -787,3 +787,14 @@ export const KioskLoanersShuttleSummaryDtoSchema = z
   })
   .strict();
 export type KioskLoanersShuttleSummaryDto = z.infer<typeof KioskLoanersShuttleSummaryDtoSchema>;
+
+
+export const PublicKioskPhotoUploadResponseSchema = z
+  .object({
+    photo_id: UuidSchema,
+    url_or_key: z.string().trim().min(1).max(500),
+    mime_type: z.enum(['image/jpeg', 'image/png', 'image/webp']),
+    byte_size: z.number().int().positive().max(2_097_152),
+  })
+  .strict();
+export type PublicKioskPhotoUploadResponse = z.infer<typeof PublicKioskPhotoUploadResponseSchema>;

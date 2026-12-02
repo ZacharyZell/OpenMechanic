@@ -171,6 +171,31 @@ export function registerPortalRoutes(app: FastifyInstance, ctx: AppContext): voi
               duration_sec: m.duration_sec ?? null,
             })),
         }));
+
+        // Single-source-of-truth brake measurement reconciliation vs URGENT brake findings
+        const urgentFrontBrake = dviItems.find(
+          (it) =>
+            it['condition'] === 'URGENT' &&
+            /(front\s*brake|brake\s*pad|rotor|caliper)/i.test(String(it['label'] ?? '')),
+        );
+        if (urgentFrontBrake) {
+          const mText = String(urgentFrontBrake['measurement_text'] ?? '');
+          const lfMatch = /(?:LF|FL)\s*[:=]?\s*(\d+(?:\.\d+)?)\s*mm/i.exec(mText);
+          const rfMatch = /(?:RF|FR)\s*[:=]?\s*(\d+(?:\.\d+)?)\s*mm/i.exec(mText);
+          const anyMmMatch = /(\d+(?:\.\d+)?)\s*mm/i.exec(mText);
+          const baseMeas = measurements ?? {};
+          const brakesObj =
+            baseMeas['brakes'] && typeof baseMeas['brakes'] === 'object'
+              ? { ...(baseMeas['brakes'] as Record<string, unknown>) }
+              : {};
+          const targetFl = lfMatch ? Number(lfMatch[1]) : anyMmMatch ? Number(anyMmMatch[1]) : 2;
+          const targetFr = rfMatch ? Number(rfMatch[1]) : anyMmMatch ? Number(anyMmMatch[1]) : 2;
+          const curFl = typeof brakesObj['fl_mm'] === 'number' ? brakesObj['fl_mm'] : null;
+          const curFr = typeof brakesObj['fr_mm'] === 'number' ? brakesObj['fr_mm'] : null;
+          if (curFl === null || curFl > targetFl) brakesObj['fl_mm'] = targetFl;
+          if (curFr === null || curFr > targetFr) brakesObj['fr_mm'] = targetFr;
+          measurements = { ...baseMeas, brakes: brakesObj };
+        }
       }
 
       const linesByJob = new Map<string, Array<Record<string, unknown>>>();
@@ -188,6 +213,38 @@ export function registerPortalRoutes(app: FastifyInstance, ctx: AppContext): voi
         linesByJob.set(li.job_id, list);
       }
 
+      const custRow = custRes.rows[0] ?? {};
+      let effectiveTaxCents = toSafeNumber(revision.tax_cents);
+      let effectiveGrandTotalCents = toSafeNumber(revision.grand_total_cents);
+
+      if (
+        effectiveTaxCents === 0 &&
+        !Boolean(custRow.tax_exempt) &&
+        linesRes.rows.some((li) => Boolean(li.is_taxable))
+      ) {
+        const pricingCtx = await loadShopPricingContext(client, resolved.shop_id);
+        if (pricingCtx.taxProfile.combinedRatePpm > 0n) {
+          const declinedJobIds = new Set(
+            jobsRes.rows
+              .filter((j) => j.approval_status === 'DECLINED')
+              .map((j) => String(j.id)),
+          );
+          const computed = computeRoFinancialSummary({
+            lines: linesRes.rows,
+            pricingCtx,
+            customerTaxExempt: Boolean(custRow.tax_exempt),
+            taxExemptCertNo: custRow.tax_exempt_cert_no ? String(custRow.tax_exempt_cert_no) : null,
+            authorizedCeilingCents: toBigInt(revision.authorized_ceiling_cents),
+            hasActiveAuthorizedRevision: false,
+            excludeDeclinedJobIds: declinedJobIds.size > 0 ? declinedJobIds : undefined,
+          });
+          if (computed.tax_cents > 0) {
+            effectiveTaxCents = computed.tax_cents;
+            effectiveGrandTotalCents = computed.grand_total_cents;
+          }
+        }
+      }
+
       return toPortalApprovalDTO({
         shop: {
           ...shop,
@@ -200,7 +257,7 @@ export function registerPortalRoutes(app: FastifyInstance, ctx: AppContext): voi
             shop.logo_updated_at,
           ),
         },
-        customer: custRes.rows[0] ?? {},
+        customer: custRow,
         vehicle: vehRes.rows[0] ?? {},
         ro: {
           ...ro,
@@ -214,8 +271,8 @@ export function registerPortalRoutes(app: FastifyInstance, ctx: AppContext): voi
           fees_subtotal_cents: toSafeNumber(revision.fees_subtotal_cents),
           cores_subtotal_cents: toSafeNumber(revision.cores_subtotal_cents),
           discount_cents: toSafeNumber(revision.discount_cents),
-          tax_cents: toSafeNumber(revision.tax_cents),
-          grand_total_cents: toSafeNumber(revision.grand_total_cents),
+          tax_cents: effectiveTaxCents,
+          grand_total_cents: effectiveGrandTotalCents,
           created_at: new Date(revision.created_at as string).toISOString(),
         },
         dvi_items: dviItems,

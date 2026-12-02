@@ -349,6 +349,15 @@ export const FleetPortalVehicleDTOSchema = z
     worst_pm_status: FleetPmStatusSchema,
     dot_status: FleetDotStatusSchema,
     dot_annual_due_date: IsoCalendarDateSchema.nullable(),
+    active_ro: z
+      .object({
+        id: UuidSchema,
+        ro_number: z.number().int().positive(),
+        lane_status: z.string(),
+        status_label: z.string(),
+      })
+      .nullable()
+      .optional(),
     pm_rules: z.array(FleetPortalPmRuleDTOSchema),
   })
   .strict();
@@ -506,6 +515,44 @@ export const FleetDotComplianceSummaryDtoSchema = z.object({
   vehicles: z.array(FleetPortalVehicleDTOSchema),
 });
 export type FleetDotComplianceSummaryDto = z.infer<typeof FleetDotComplianceSummaryDtoSchema>;
+
+export const FleetPortalInvoiceDetailDtoSchema = z
+  .object({
+    invoice: FleetPortalStatementInvoiceDTOSchema.extend({
+      parts_subtotal_cents: NonNegativeCentsSchema,
+      labor_subtotal_cents: NonNegativeCentsSchema,
+      sublet_subtotal_cents: NonNegativeCentsSchema,
+      fees_subtotal_cents: NonNegativeCentsSchema,
+      cores_subtotal_cents: NonNegativeCentsSchema,
+      discount_cents: NonNegativeCentsSchema,
+      tax_cents: NonNegativeCentsSchema,
+    }).strict(),
+    ro: z
+      .object({
+        id: UuidSchema,
+        ro_number: z.number().int().positive(),
+        fleet_po_number: z.string().nullable(),
+        customer_concern: z.string().nullable(),
+        odometer_in: z.number().int().nullable(),
+        odometer_out: z.number().int().nullable(),
+      })
+      .strict(),
+    vehicle: z
+      .object({
+        id: UuidSchema,
+        year: z.number().int().nullable(),
+        make: z.string().nullable(),
+        model: z.string().nullable(),
+        vin: z.string().nullable(),
+        license_plate: z.string().nullable(),
+      })
+      .strict()
+      .nullable(),
+    lines: z.array(FleetPortalLineItemDTOSchema),
+    payments: z.array(FleetPortalStatementPaymentDTOSchema),
+  })
+  .strict();
+export type FleetPortalInvoiceDetailDto = z.infer<typeof FleetPortalInvoiceDetailDtoSchema>;
 
 export interface RawFleetPortalSource {
   shop: Record<string, unknown>;

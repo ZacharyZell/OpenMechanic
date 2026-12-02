@@ -4,6 +4,7 @@ import { z } from 'zod';
 import {
   PublicVirtualDiagnosisDTOSchema,
   isTechScheduledForWindow,
+  normalizeUsPhoneToE164,
   parseTimeToMinutes,
   toPublicVirtualDiagnosisDTO,
 } from '@openmechanic/contracts';
@@ -147,7 +148,9 @@ export function registerPublicBookingRoutes(app: FastifyInstance, ctx: AppContex
         state_code: shop.state_code,
         warranty_terms_text: shop.warranty_terms_text,
         logo_url: logoUrl,
+        business_hours: businessHours,
       },
+      open_slot_count: slots.filter((s) => s.available).length,
       slots,
     });
   });
@@ -174,7 +177,14 @@ export function registerPublicBookingRoutes(app: FastifyInstance, ctx: AppContex
     const startRaw = (body.scheduled_start ?? body.preferred_start)!;
     const endRaw = body.scheduled_end ?? body.preferred_end;
 
-    const normalizedPhone = normalizeUsPhone(phoneRaw);
+    const normalizedPhone = normalizeUsPhoneToE164(phoneRaw) ?? normalizeUsPhone(phoneRaw);
+    if (!normalizeUsPhoneToE164(phoneRaw)) {
+      throw new ApiError(
+        400,
+        'INVALID_PHONE_NUMBER',
+        'Please enter a valid 10-digit US phone number (for example, 415-555-2211)',
+      );
+    }
     const digits = normalizedPhone.replace(/\D/g, '').slice(-10);
     const preferredStart = new Date(startRaw);
     const preferredEnd = endRaw

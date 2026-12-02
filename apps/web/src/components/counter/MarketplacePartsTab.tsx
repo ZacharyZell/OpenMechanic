@@ -24,6 +24,8 @@ import {
   type MarketplaceOrderResponse,
   type MarketplaceSearchOffer,
 } from '@/lib/api-client';
+import { formatCutoffTime12h } from '@/lib/display-labels';
+import { useCounterShell } from './CounterShell';
 
 export interface MarketplacePartsTabProps {
   roId?: string;
@@ -48,6 +50,7 @@ export function MarketplacePartsTab({
   onAddOfferToJob,
   onOrderCreated,
 }: MarketplacePartsTabProps) {
+  const { uiMode } = useCounterShell();
   const [query, setQuery] = useState('');
   const [brandTier, setBrandTier] = useState<BrandTier | 'ALL'>('ALL');
   const [maxRadius, setMaxRadius] = useState('50');
@@ -296,11 +299,11 @@ export function MarketplacePartsTab({
                         {offer.brand_tier.replace(/_/g, ' ')}
                       </Badge>
                     )}
-                    <span className="mono-code text-[11px] font-bold text-[var(--text-primary)]">
+                    <span className="mono-code text-xs font-bold text-[var(--text-primary)]">
                       {offer.sku}
                     </span>
                     {offer.oem_part_number && (
-                      <span className="mono-code text-[11px] text-[var(--text-muted)]">
+                      <span className="mono-code text-xs text-[var(--text-muted)]">
                         OEM #{offer.oem_part_number}
                       </span>
                     )}
@@ -310,7 +313,7 @@ export function MarketplacePartsTab({
                     {offer.description}
                   </div>
 
-                  <div className="text-[11px] text-[var(--text-secondary)] flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                  <div className="text-xs text-[var(--text-secondary)] flex flex-wrap items-center gap-x-3 gap-y-0.5">
                     <span className="font-semibold text-[var(--text-primary)]">
                       {offer.vendor_name ?? 'Local Shop Stock'}
                       {offer.branch_name ? ` · ${offer.branch_name}` : ''}
@@ -318,7 +321,7 @@ export function MarketplacePartsTab({
                     {offer.brand && <span>Brand: {offer.brand}</span>}
                     {offer.cutoff_time_local && (
                       <span className="tabular-nums">
-                        Cutoff {offer.cutoff_time_local}
+                        Order by {formatCutoffTime12h(offer.cutoff_time_local)}
                         {offer.cutoff_passed ? ' (Next Window)' : ''}
                       </span>
                     )}
@@ -331,7 +334,7 @@ export function MarketplacePartsTab({
                 </div>
 
                 <div className="text-right tabular-nums shrink-0">
-                  <div className="text-[11px] text-[var(--text-muted)]">
+                  <div className="text-xs text-[var(--text-muted)]">
                     Cost {formatCents(offer.unit_cost_cents)}
                     {offer.core_cents > 0 &&
                       ` (+${formatCents(offer.core_cents)} core)`}
@@ -339,12 +342,14 @@ export function MarketplacePartsTab({
                   <div className="text-sm font-bold text-[var(--text-primary)]">
                     Sell {formatCents(offer.sell_price_cents)}
                   </div>
-                  {offer.vendor_id && offer.marketplace_commission_bps > 0 && (
-                    <div className="text-[10px] text-[var(--text-muted)]">
-                      Attr. fee: {formatCents(offer.estimated_marketplace_fee_cents)} (
-                      {(offer.marketplace_commission_bps / 100).toFixed(1)}%)
-                    </div>
-                  )}
+                  {uiMode === 'pro' &&
+                    offer.vendor_id &&
+                    offer.marketplace_commission_bps > 0 && (
+                      <div className="text-xs text-[var(--text-muted)]">
+                        Partner fee: {formatCents(offer.estimated_marketplace_fee_cents)} (
+                        {(offer.marketplace_commission_bps / 100).toFixed(1)}%)
+                      </div>
+                    )}
                 </div>
               </div>
 

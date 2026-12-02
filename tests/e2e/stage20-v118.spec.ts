@@ -444,7 +444,10 @@ describe('V1.18 Weekly-First Payroll Engine, Pay Plans, CA § 226.2 & Self-Servi
         const weeklyBar = page.getByTestId('z63-weekly-bar');
         await waitForTextMatch(weeklyBar, /WEEKLY/i);
         await waitForTextMatch(weeklyBar, /Monday/i);
-        await waitForTextMatch(page.getByTestId('payroll-226-disclaimer'), /226\.2/);
+        await waitForTextMatch(
+          page.getByTestId('payroll-226-disclaimer'),
+          /Informational shop payroll and commission summary only/i,
+        );
 
         // Verify default WEEKLY Mon-Sun settings in Payroll Settings modal
         await page.getByTestId('payroll-settings-btn').click();
@@ -498,15 +501,15 @@ describe('V1.18 Weekly-First Payroll Engine, Pay Plans, CA § 226.2 & Self-Servi
         const periodTable = page.getByTestId('z63-period-table');
         await periodTable.waitFor({ state: 'visible', timeout: 10_000 });
 
-        // Verify CA § 226.2 columns on Period Review Table
+        // Verify CA § 226.2 columns on Period Review Table (plain-English headers)
         const headerText = await periodTable.locator('thead').innerText();
         for (const col of [
-          'Billed',
-          'Flagged',
-          'Clocked (Prod)',
-          'Non-Prod / Break',
-          'Eff %',
-          'Gross Breakdown',
+          'Customer Billed',
+          'Tech Flagged',
+          'Hours Clocked',
+          'Rest & Meal Breaks',
+          'Efficiency',
+          'Gross Pay Breakdown',
         ]) {
           expect(headerText).toContain(col);
         }
@@ -585,7 +588,10 @@ describe('V1.18 Weekly-First Payroll Engine, Pay Plans, CA § 226.2 & Self-Servi
         await page.getByTestId(`payroll-print-stub-btn-${seed.techAId}`).click();
         const stubModal = page.getByTestId('z63-pay-stub-modal');
         await stubModal.waitFor({ state: 'visible' });
-        await waitForTextMatch(page.getByTestId('z63-printable-stub-modal'), /226\.2/);
+        await waitForTextMatch(
+          page.getByTestId('z63-printable-stub-modal'),
+          /Informational shop payroll and commission summary only/i,
+        );
         await saveLocatorCloseup(
           stubModal.locator('> div').first(),
           SCREENSHOT_DIR,
@@ -670,7 +676,10 @@ describe('V1.18 Weekly-First Payroll Engine, Pay Plans, CA § 226.2 & Self-Servi
         await bayStubsModal.waitFor({ state: 'visible', timeout: 10_000 });
         const detailCard = page.getByTestId('my-stub-detail-card');
         await detailCard.waitFor({ state: 'visible', timeout: 10_000 });
-        await waitForTextMatch(page.getByTestId('bay-my-stubs-disclaimer'), /226\.2/);
+        await waitForTextMatch(
+          page.getByTestId('bay-my-stubs-disclaimer'),
+          /Informational shop payroll and commission summary only/i,
+        );
 
         const modalText = await bayStubsModal.innerText();
         expect(modalText).not.toContain('advisor@shopa.local');

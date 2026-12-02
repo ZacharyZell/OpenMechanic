@@ -83,3 +83,28 @@ export function minBigInt(a: bigint, b: bigint): bigint {
 export function maxBigInt(a: bigint, b: bigint): bigint {
   return a > b ? a : b;
 }
+
+/**
+ * Parses a human currency input string (e.g. "45.00", "$45.00", "$1,234.5", ".50")
+ * into non-negative BigInt integer cents using pure string digit manipulation.
+ * Never uses IEEE-754 parseFloat and rejects invalid or negative inputs with null.
+ */
+export function parseCurrencyInputToCents(raw: string): bigint | null {
+  if (typeof raw !== 'string') {
+    return null;
+  }
+  let cleaned = raw.replace(/[$,\s]/g, '').trim();
+  if (cleaned === '') {
+    return null;
+  }
+  if (cleaned.startsWith('.')) {
+    cleaned = `0${cleaned}`;
+  }
+  if (cleaned.endsWith('.')) {
+    cleaned = `${cleaned}0`;
+  }
+  if (!/^\d+(?:\.\d+)?$/.test(cleaned)) {
+    return null;
+  }
+  return parseDecimalScaled(cleaned, 2);
+}

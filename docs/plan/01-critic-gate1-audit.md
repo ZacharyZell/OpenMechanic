@@ -1475,6 +1475,88 @@ All Part XLIII Gate 1 guardrails and V1.23 Gate 2 multi-org `SECURITY DEFINER`, 
 ### 3. Final Release Clearance
 All Part XLV Gate 1 guardrails and V1.24 Gate 2 migration/RLS, AES-256-GCM backup-drill, zero-write CSV dry-run, print calibration, zero-secret pre-flight, Android `1.24.0` (`12400`), test, documentation, and visual checks are satisfied. **OpenMechanic V1.24 (`v0.24.0`) is cleared for release.**
 
+---
+
+## Part XLVII: V1.25 (`v0.25.0` / `Z70`) Plain-English, Mainstream-Familiar & "Dad-Proof" UX Overhaul — Gate 1 (Pre-Build) Audit
+
+**Target Plan & Research:**
+- [docs/research/22-real-user-usability-audit.md](file:///Users/zacharyzell/OpenMechanic/docs/research/22-real-user-usability-audit.md)
+- [docs/plan/19-v125-dad-proof-ux-overhaul-plan.md](file:///Users/zacharyzell/OpenMechanic/docs/plan/19-v125-dad-proof-ux-overhaul-plan.md)
+
+**Verdict:** **`[V1.25 GATE 1: APPROVED]`** *(Cleared for Stage 2 implementation subject to the Non-Negotiable Stage 2 Engineering Guardrails below; critical RLS, route-path, and E2E compatibility catches resolved from direct codebase inspection.)*
+
+### 1. Cross-Codebase Audit Findings & Discrepancy Resolutions
+1. **All 12 P0 Blockers & P1/P2 Audit Findings Covered Without Scope Bloat:**
+   - Verified every P0 blocker in [22-real-user-usability-audit.md](file:///Users/zacharyzell/OpenMechanic/docs/research/22-real-user-usability-audit.md) has an explicit minimal fix in [19-v125-dad-proof-ux-overhaul-plan.md](file:///Users/zacharyzell/OpenMechanic/docs/plan/19-v125-dad-proof-ux-overhaul-plan.md): `$45.00 -> 0.450000` (`parseCurrencyInputToCents` + smart `CurrencyInput`), `/counter/intake` blank default + E.164 normalization, `/approve` unreviewed multi-job default + CA parts tax + `2 mm` diagram/DVI sync + seeded DVI photo, `/fleet/[token]` `$50.00` Shop Supplies breakdown + `rule.dot_status` fix + inline `scrollIntoView` mobile PO error + plain-English example, `get_org_shop_rollup_metrics` open-WIP flagged-hour fix + `clockedIncomplete` + separated Closed Revenue vs. Open WIP, `repair-info` HD torque safety gate + DTC fallback, `Elena Vance` `Due on Receipt` sync + `OVERDUE` A/R, `/bay` Shift Clock-In/Breaks (reusing `0018`'s existing `entry_kind` values `SHIFT_CLOCK`, `REST_BREAK`, `MEAL_BREAK`, `NON_PRODUCTIVE_BREAK`) + `TECH` counter guard, and `/kiosk` wrapped CTA + native photo upload + collapsed optional fields.
+   - Verified `P1/P2` ergonomics (`Simple` mode 9 core links above `1280×800` fold, `ModalSheet` portal backdrop, unified Backups/Inbox/Cores, `>= 13px` operational font floor, `>= 16px` mobile `<input>`s, `>= 44px` bay/DVI/OBD/repair-info/fleet targets, `display-labels.ts` jargon/enum scrub).
+2. **`0025_v125_ux_hardening.sql` `kiosk_walkaround_photos` `om_portal` vs. `om_app` Contradiction Caught:**
+   - Plan §3.1 L84 includes conflicting phrasing mentioning both an `om_portal` policy and `REVOKE ALL FROM PUBLIC, om_portal`. Direct inspection of [kiosk-loaners-shuttle.ts](file:///Users/zacharyzell/OpenMechanic/apps/api/src/routes/kiosk-loaners-shuttle.ts#L420-L461) confirms public kiosk submissions resolve `shop_id` via `resolvePublicKioskShop` (`portalPool` calling `SECURITY DEFINER`) and execute inserts inside `runTenantTx(ctx, shop.shop_id, 'portal_guest', ...)` (`appPool` = `om_app`).
+   - Guardrail #1 locks in strict `om_app`-only `ENABLE + FORCE ROW LEVEL SECURITY` (UUID-regex `CASE` guard), `REVOKE ALL FROM PUBLIC, om_portal;`, and `GRANT SELECT, INSERT, DELETE ON public.kiosk_walkaround_photos TO om_app;`.
+3. **Parts Core Returns Endpoint Path Correction (`apps/api/src/routes/parts.ts`):**
+   - Plan §4 #5 L178 references `GET /v1/parts/core-returns`, whereas codebase inspection confirms `Parts -> Cores & Returns` calls **`GET /v1/core-returns`** ([parts.ts:1211](file:///Users/zacharyzell/OpenMechanic/apps/api/src/routes/parts.ts#L1211) & `api-client.ts:2627`) while `Warranty, Cores & Sublets` calls `GET /v1/parts-cores` (`api-client.ts:4948`). `api-builder` MUST update `GET /v1/core-returns` (or unify safely without breaking existing `/v1/core-returns` callers) rather than targeting a nonexistent `/v1/parts/core-returns` path.
+4. **E2E Backward Compatibility & Existing Selector Impact (`tests/e2e/stage*.spec.ts`):**
+   - Verified `stage8-v16.spec.ts:555` (`z1-gp-strip` visible in `Simple` mode) and `stage3-visual-qa.spec.ts:649-688` (`portal-review-authorize-btn` / `portal-option-`) remain preserved by Plan §2.1 #5.
+   - Audited all `nav-*` selectors across `tests/e2e/`: moving secondary links into `More Shop Tools` (`data-testid="sidebar-more-tools-toggle"`) in `Simple` mode directly affects **7 specs**: `stage12-v110.spec.ts` (`nav-scheduler`, `nav-campaigns`), `stage14-v112.spec.ts` (`nav-data-hub`), `stage15-v113.spec.ts` (`nav-inventory`; `nav-inbox` stays top-level), `stage16-v114.spec.ts` (`nav-repair-info`), `stage23-v121.spec.ts` (`nav-warranties`), `stage24-v122.spec.ts` (`nav-loaners`), and `stage26-v124.spec.ts` (`nav-golive`). All 7 MUST be updated to open `sidebar-more-tools-toggle` (keeping `TECH` hidden checks `count() === 0` intact).
+5. **Disjoint Ownership, Schema Check & Hygiene:**
+   - Verified `jobs.work_status` exists (`packages/db/src/schema.ts:546`), `0018_payroll_engine.sql` immutability triggers allow normal active `SHIFT_CLOCK` / break punches (`is_locked_for_payroll = false`), disjoint Stage 2B directory scopes (`api-builder`, `counter-ui-builder`, `bay-portal-ui-builder`) have zero overlapping files (with `counter-ui-builder` owning shared `components/ui/**` & `lib/**`), `seedTwoShops()` stays at `0` diff lines, `DEBRAND_CLEAN` & `NO_SECRET_LITERALS` are clean, and `parseCurrencyInputToCents` uses `BigInt` string parsing only.
+
+### 2. Non-Negotiable Stage 2 Engineering Guardrails
+1. **Idempotent `0025_v125_ux_hardening.sql` & Strict `om_app` RLS:**
+   - Use `IF NOT EXISTS` on new indexes/tables (`uq_tech_time_entries_single_active_shift`, `uq_tech_time_entries_single_active_break`, `kiosk_walkaround_photos`); safely close any duplicate open shift/break rows with `is_locked_for_payroll = false` BEFORE creating unique indexes.
+   - On `kiosk_walkaround_photos`: enforce `ENABLE + FORCE ROW LEVEL SECURITY`, `om_app`-only policy with UUID-regex `CASE` guard (`~* '^[0-9a-f]{8}-...'`), `REVOKE ALL FROM PUBLIC, om_portal;`, `GRANT SELECT, INSERT, DELETE ... TO om_app;`, MIME allowlist + 2 MiB size cap, and serve public `/v1/public/kiosk/:slug/photos/:photoId` with `X-Content-Type-Options: nosniff` + magic-byte validation inside `runTenantTx(..., 'portal_guest', ...)`.
+   - Keep **`0` diff lines** inside `seedTwoShops()` (`packages/db/src/seed.ts`); put all `RO #1001` / `RO #1102` / `3.7` / `techA` timecard / DVI photo updates idempotently inside `seedGenuineMotorsDemoExtras` / `seedV120FleetDemo` and re-run full `apps/api/tests` + `tests/rls/` to confirm zero existing financial assertions break.
+2. **Backend Path, Security & `BigInt` Accuracy (`api-builder`):**
+   - Target `GET /v1/core-returns` (`apps/api/src/routes/parts.ts:1211`) alongside `/v1/parts-cores` when unifying open core counts; preserve existing `403` / `TECH` denials across counter-only routes (`parts`, `customers`, `settings`, `import`, `golive`, `enterprise`, `reports`) while allowing `TECH` read/diagnostics access on `/v1/repair-info/*`, `/v1/bay/*`, `/v1/tech/*`, `/v1/dvi/*`, `/v1/obd/*`, and `/v1/vehicle-specs*`.
+   - Keep all currency/tax/WIP/rollup calculations in `BigInt` (`parseCurrencyInputToCents` string parser, `computeRoFinancialSummary`, `get_org_shop_rollup_metrics`) — zero IEEE-754 float math.
+3. **Disjoint UI Scope, `DEBRAND_CLEAN` & Existing E2E Selector Contracts (`counter-ui-builder` & `bay-portal-ui-builder`):**
+   - Strictly respect disjoint paths (`counter-ui-builder` lands shared `components/ui/**` & `lib/**` exports cleanly so `bay-portal-ui-builder` consumes them without touching `ui/` or `lib/`).
+   - Keep `data-testid="z1-gp-strip"` mounted and visible in `Simple` mode (showing privacy-safe `"Shop Margins Hidden · Show"` toggle), keep `data-testid="sidebar-more-tools-toggle"` unambiguous, and ensure `rg -i genuine apps/web/src apps/api/src` returns **`0` matches**.
+4. **Stage 3 E2E Backward Compatibility & Verification Gates (`qa-v125-verifier`):**
+   - Update only the 7 existing E2E specs (`stage12`, `stage14`, `stage15`, `stage16`, `stage23`, `stage24`, `stage26`) for `sidebar-more-tools-toggle` where secondary `nav-*` links moved, and pass **all** existing E2E specs + `tests/e2e/stage27-v125.spec.ts` (`0` Axe violations Light & Dark, `0px` horizontal overflow at `1440/720/390/344px`, `0` tap targets `< 44×44px` on bay/DVI/OBD/repair-info/fleet mobile, `>= 16px` mobile `<input>`s on `/book` & `/kiosk`, `0` operational text `< 12px`, and all `8` `Z70-*.png` close-ups).
+
+### 3. Gate 1 Decision
+**`[V1.25 GATE 1: APPROVED]`** — Stage 2 builders (`db-v12-builder`, `api-builder`, `counter-ui-builder`, `bay-portal-ui-builder`) are cleared to execute V1.25 under Plan `19-v125-dad-proof-ux-overhaul-plan.md` and these Stage 2 Guardrails.
+
+---
+
+## Part XLVIII: V1.25 Gate 2 Pre-Ship Audit (`v0.25.0` / `Z70`)
+
+**Verdict:** **`[V1.25 SHIP: APPROVED]`**
+
+### 1. Part XLVII Gate 1 Guardrail Compliance Audit
+1. **Guardrail #1 (`0025_v125_ux_hardening.sql` Strict `om_app` RLS, Partial Unique Indexes & Rollup Fix):**
+   - Verified directly in [0025_v125_ux_hardening.sql](file:///Users/zacharyzell/OpenMechanic/packages/db/migrations/0025_v125_ux_hardening.sql): closes duplicate open shift/break entries (`is_locked_for_payroll = false`) before creating `uq_tech_time_entries_single_active_shift` and `uq_tech_time_entries_single_active_break`; reconciles retail `customers.net_terms_days = payment_terms_days`; creates `kiosk_walkaround_photos` with `ENABLE + FORCE ROW LEVEL SECURITY`, strict `om_app`-only UUID-regex `CASE` policy (`USING` & `WITH CHECK`), `REVOKE ALL FROM PUBLIC, om_portal;`, and `GRANT SELECT, INSERT, DELETE ... TO om_app;`; and updates `get_org_shop_rollup_metrics` so `completed_line_flagged_hundredths` counts completed work (`j.work_status = 'COMPLETED'`, active/finished lanes) only when `ts.tech_clocked_minutes > 0`.
+   - Fresh uncached `@openmechanic/rls-tests` run (`4/4` files, `46/46` passed) proved `kiosk_walkaround_photos` enforces `FORCE RLS`, `om_portal` `42501` denial, Shop A/B isolation, `22P02`-safe non-UUID/empty/NULL handling, and `0.012 ms` `idx_kiosk_walkaround_photos_shop_created` index scan (`0` `Seq Scan`).
+   - Verified `0` diff lines inside `seedTwoShops()` in [seed.ts](file:///Users/zacharyzell/OpenMechanic/packages/db/src/seed.ts) (`git diff -U0` hunks only at lines `3120` and `5589`).
+2. **Guardrail #2 (Backend Path Accuracy, Public Photo Security & `BigInt` Currency Math):**
+   - Verified [parts.ts](file:///Users/zacharyzell/OpenMechanic/apps/api/src/routes/parts.ts#L1211-L1234) unifies `GET /v1/core-returns` across `core_returns` and `parts_core_returns` deduped by `ro_line_item_id`.
+   - Verified [kiosk-loaners-shuttle.ts](file:///Users/zacharyzell/OpenMechanic/apps/api/src/routes/kiosk-loaners-shuttle.ts#L1907-L2011) serves `POST /v1/public/kiosk/:slug/photos` (rate-limited, PNG/JPEG/WEBP magic-byte check) and `GET /v1/public/kiosk/:slug/photos/:photoId` inside `runTenantTx(..., 'portal_guest', ...)` with `X-Content-Type-Options: nosniff` and `Cache-Control: private, max-age=3600`.
+   - Verified [repair-info.ts](file:///Users/zacharyzell/OpenMechanic/apps/api/src/routes/repair-info.ts#L173-L175) attaches `is_generic_sop`, `torque_verified_for_vehicle`, and `torque_safety_warning`, and verified [rounding.ts](file:///Users/zacharyzell/OpenMechanic/packages/finance/src/rounding.ts#L92-L107) + [RoLineItemGrid.tsx](file:///Users/zacharyzell/OpenMechanic/apps/web/src/components/counter/RoLineItemGrid.tsx#L25) use `parseCurrencyInputToCents` string-decimal `BigInt` parsing (zero float drift).
+3. **Guardrail #3 & #4 (Disjoint Scope, Plain-English Copy, Hygiene, E2E & Android):**
+   - Verified `0` diff lines in [enums.ts](file:///Users/zacharyzell/OpenMechanic/packages/contracts/src/enums.ts), [display-labels.ts](file:///Users/zacharyzell/OpenMechanic/packages/contracts/src/display-labels.ts) cleanly humanizes enum codes/phone/PO patterns/DTC summaries, `DEBRAND_CLEAN` (`0` `/genuine/i` hits in `apps/web/src`, `apps/api/src`, `README.md`, `docs/CROSS-PLATFORM.md`, `apps/android/app/build.gradle.kts`), and `NO_SECRET_LITERALS_OK`.
+   - Verified [apps/android/app/build.gradle.kts](file:///Users/zacharyzell/OpenMechanic/apps/android/app/build.gradle.kts) bumped to `versionCode = 12500` / `versionName = "1.25.0"`, `README.md` embeds `104/104` verified PNGs (`MISSING=0`), and [docs/CROSS-PLATFORM.md](file:///Users/zacharyzell/OpenMechanic/docs/CROSS-PLATFORM.md#L360) includes Section 25.
+
+### 2. Independent Build, Test & Visual Verification Evidence
+- **Direct Verification (`task-2067`):**
+  - `pnpm typecheck`: `9/9` packages (`0` errors).
+  - `pnpm build`: `9/9` packages (`34/34` Next.js static pages).
+  - `pnpm test`: `53` files / `292` tests passed (`@openmechanic/contracts` `8/60`, `@openmechanic/adapters` `2/20`, `@openmechanic/finance` `12/52`, `@openmechanic/db` `1/7`, `@openmechanic/api` `25/93`, `@openmechanic/worker` `1/14`, `@openmechanic/rls-tests` `4/46`).
+  - Fresh uncached V1.25 runs: `@openmechanic/rls-tests` (`4/4`, `46/46`, `idx_kiosk_walkaround_photos_shop_created` `0.012 ms`), `apps/api/tests/v125.test.ts` (`1/1`, `3/3` in `2.37s`), Android `./gradlew :app:testDebugUnitTest` (`BUILD SUCCESSFUL`; `#583` `21/21` JUnit), and `tests/e2e/stage27-v125.spec.ts` (`1/1` file, `4/4` tests in `54.28s` covering Light/Dark Axe `0` violations across 13 routes, `1440/720/390/344px` `0px` overflow, `>= 44x44px` mobile touch targets, `>= 16px` mobile inputs, `0` `< 12px` operational text, and all 5 persona workflows). Cross-verified full `pnpm --filter @openmechanic/e2e test:e2e` report (`#581`: `26/26` specs, `68/68` tests).
+- **1:1 Visual Inspection of ALL 8 `Z70-*.png` Screenshots (`docs/screenshots/`):**
+  - [Z70-simple-sidebar-dispatch-1280.png](file:///Users/zacharyzell/OpenMechanic/docs/screenshots/Z70-simple-sidebar-dispatch-1280.png): `Simple` mode renders `9` clean top-level links + `More Shop Tools` + `Switch To` above `1280×800` fold with `0` scroll, single `+ Check In Car`, `Live` green dot, `Open WIP on Floor: $16,622.00`, and `Night-Drop Keys Waiting (2)`.
+  - [Z70-ro-currency-approval-preview.png](file:///Users/zacharyzell/OpenMechanic/docs/screenshots/Z70-ro-currency-approval-preview.png): `Review & Send Estimate · RO #1104` modal backdrop covers 100% of sidebar and viewport (`ModalSheet` portal fix), displaying `$89.00` parts, `$8.23` tax, `$97.23` grand total, `(415) 555-8899`, and `Send & Copy Link`.
+  - [Z70-reports-ar-multishop-honest.png](file:///Users/zacharyzell/OpenMechanic/docs/screenshots/Z70-reports-ar-multishop-honest.png): Separates `CLOSED INVOICED REVENUE $2,797.19` from `OPEN ESTIMATES / WIP ON FLOOR $21,937.00`, surfaces `Who Owes Me Money (Unpaid Invoices / A/R)` with `Elena Vance Due on Receipt $1,370.04 OVERDUE`, and shows `Casey Chen 103.8% Eff.` / `Marcus Reyes Clocked hrs incomplete`.
+  - [Z70-repair-info-hd-torque-gate.png](file:///Users/zacharyzell/OpenMechanic/docs/screenshots/Z70-repair-info-hd-torque-gate.png): Displays `← Back to Bay Workbench`, prominent amber `Generic Shop Reference — Verify Vehicle-Specific Torque in OEM / ALLDATA / Mitchell 1 Before Tightening` safety banner on `2023 Ford Transit 350 HD`, and `>= 44px` controls.
+  - [Z70-bay-shift-clock-344.png](file:///Users/zacharyzell/OpenMechanic/docs/screenshots/Z70-bay-shift-clock-344.png): Full un-truncated `Genuine Motors` header, `ON SHIFT`, `Rest Break` / `Meal Break` / `Clock Out` buttons, and `Bay 3 RO #1102` visible above the `344×740` fold (`My Bay Queue` + scrollable `Timecard` tab container, `scrollWidth <= clientWidth`).
+  - [Z70-bay-dvi-obd-344.png](file:///Users/zacharyzell/OpenMechanic/docs/screenshots/Z70-bay-dvi-obd-344.png): Clean 1-column OBD-II transport buttons on `344px` with readable labels (`Practice / Demo Vehicle Scan`, `Import Scan File / Hex`) and clear sticky footer clearance.
+  - [Z70-customer-approve-kiosk-390.png](file:///Users/zacharyzell/OpenMechanic/docs/screenshots/Z70-customer-approve-kiosk-390.png): `Digital Estimate & Inspection` at `390px` showing red `FL`/`FR` brake indicators matching `2 mm` urgent DVI finding, `1 selected · Est. tax $41.16` (`$1,596.16`) default, and clean typography.
+  - [Z70-fleet-po-inline-390.png](file:///Users/zacharyzell/OpenMechanic/docs/screenshots/Z70-fleet-po-inline-390.png): `Parts $525.00 · Labor $560.00 · Shop Supplies $50.00 · Tax $48.56` totaling `$1,183.56`, plain-English `e.g., NBF-PO-2026-01` placeholder, inline error `Fleet PO # is required (e.g., NBF-PO-2026-01).` directly beneath the input, and `Return Old Parts?` (`Let shop dispose (standard)`).
+
+### 3. Final Release Clearance
+All Part XLVII Gate 1 guardrails and V1.25 Gate 2 usability/safety/financial/RLS/E2E/Android/visual checks are satisfied. **OpenMechanic V1.25 (`v0.25.0`) is cleared for release.**
+
+
+
 
 
 

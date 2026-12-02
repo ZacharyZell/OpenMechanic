@@ -4,6 +4,7 @@ import {
   BPS_SCALE,
   calculateEfficiencyBps,
   calculatePartsGpBps,
+  evaluateTechEfficiencyStatus,
   hoursToHundredths,
   mulDivHalfUp,
   qtyToMicro,
@@ -184,6 +185,8 @@ export function registerReportsRoutes(app: FastifyInstance, ctx: AppContext): vo
         closed_invoice_count: invCount,
         invoiced_count: invCount,
         invoiced_total_cents: Number(invoicedTotalCents),
+        invoiced_revenue_cents: Number(invoicedTotalCents),
+        estimated_pipeline_cents: Number(nonCoreRevenueCents),
         aro_cents: Number(aroCents),
         parts_retail_cents: Number(partsRetailCents),
         parts_cost_cents: Number(partsCostCents),
@@ -254,11 +257,14 @@ export function registerReportsRoutes(app: FastifyInstance, ctx: AppContext): vo
     const billedRes = await client.query<{
       tech_id: string;
       billed_hours: string;
-      flagged_hours: string;
+      completed_flagged_hours: string;
     }>(
       `SELECT COALESCE(li.tech_user_id, j.tech_user_id) AS tech_id,
               COALESCE(SUM(li.billed_hours), 0) AS billed_hours,
-              COALESCE(SUM(li.flagged_hours), 0) AS flagged_hours
+              COALESCE(SUM(li.flagged_hours) FILTER (
+                WHERE j.work_status = 'COMPLETED'
+                  AND ro.lane_status IN ('IN_BAY', 'QC_ROAD_TEST', 'READY_PICKUP', 'INVOICED', 'CLOSED')
+              ), 0) AS completed_flagged_hours
        FROM line_items li
        JOIN jobs j ON j.id = li.job_id
        JOIN repair_orders ro ON ro.id = li.ro_id
@@ -276,7 +282,7 @@ export function registerReportsRoutes(app: FastifyInstance, ctx: AppContext): vo
     for (const row of billedRes.rows) {
       billedByTech.set(row.tech_id, {
         billedHundredths: hoursToHundredths(row.billed_hours),
-        lineFlaggedHundredths: hoursToHundredths(row.flagged_hours),
+        lineFlaggedHundredths: hoursToHundredths(row.completed_flagged_hours),
       });
     }
 
@@ -303,12 +309,18 @@ export function registerReportsRoutes(app: FastifyInstance, ctx: AppContext): vo
         const flaggedHundredths =
           punchFlaggedHundredths > 0n
             ? punchFlaggedHundredths
-            : (lineStats?.lineFlaggedHundredths ?? 0n);
+            : clockedMinutes > 0
+              ? (lineStats?.lineFlaggedHundredths ?? 0n)
+              : 0n;
 
         const flaggedHours = Number(flaggedHundredths) / 100;
         const billedHours = Number(billedHundredths) / 100;
 
         // Efficiency = (flagged_hours * 60) / clocked_minutes * 100
+        const effEval = evaluateTechEfficiencyStatus({
+          flaggedHundredths,
+          clockedMinutes: BigInt(clockedMinutes),
+        });
         const effBps = calculateEfficiencyBps(flaggedHundredths, BigInt(clockedMinutes));
         const efficiencyPct = Number(effBps) / 100;
 
@@ -325,6 +337,8 @@ export function registerReportsRoutes(app: FastifyInstance, ctx: AppContext): vo
           clocked_minutes: clockedMinutes,
           non_productive_minutes: nonProductiveMinutes,
           efficiency_pct: efficiencyPct,
+          clocked_incomplete: effEval.clockedIncomplete,
+          anomaly_flagged: effEval.anomalyFlagged,
         };
       });
 
@@ -605,6 +619,9 @@ export function registerReportsRoutes(app: FastifyInstance, ctx: AppContext): vo
         }
         group.total_ar_cents += balance;
 
+        const isInvoiceOverdue =
+          daysPastDue > 0 || (row.payment_terms_days === 0 && daysPastDue >= 1);
+
         group.invoices.push({
           invoice_id: row.invoice_id,
           invoice_number: row.invoice_number,
@@ -617,34 +634,51 @@ export function registerReportsRoutes(app: FastifyInstance, ctx: AppContext): vo
           finalized_at: row.finalized_at,
           ar_due_date: row.ar_due_date,
           days_past_due: Math.max(0, daysPastDue),
+          is_overdue: isInvoiceOverdue,
           status: row.status,
         });
       }
 
       let grandTotalAr = 0n;
-      const accounts = Array.from(byCustomer.values()).map((g) => {
-        grandTotalAr += g.total_ar_cents;
-        const utilPct =
-          g.fleet_credit_limit_cents > 0n
-            ? Number(mulDivHalfUp(g.total_ar_cents, 1000n, g.fleet_credit_limit_cents)) / 10
-            : 0;
-        return {
-          customer_id: g.customer_id,
-          customer_name: g.customer_name,
-          customer_type: g.customer_type,
-          payment_terms_days: g.payment_terms_days,
-          fleet_credit_limit_cents: Number(g.fleet_credit_limit_cents),
-          current_cents: Number(g.current_cents),
-          days_1_30_cents: Number(g.days_1_30_cents),
-          days_31_60_cents: Number(g.days_31_60_cents),
-          days_61_90_cents: Number(g.days_61_90_cents),
-          days_90_plus_cents: Number(g.days_90_plus_cents),
-          total_ar_cents: Number(g.total_ar_cents),
-          open_invoice_count: g.invoices.length,
-          credit_utilization_pct: utilPct,
-          invoices: g.invoices,
-        };
-      });
+      const accounts = Array.from(byCustomer.values())
+        .map((g) => {
+          grandTotalAr += g.total_ar_cents;
+          const utilPct =
+            g.fleet_credit_limit_cents > 0n
+              ? Number(mulDivHalfUp(g.total_ar_cents, 1000n, g.fleet_credit_limit_cents)) / 10
+              : 0;
+          const maxDaysPastDue = g.invoices.reduce(
+            (mx, inv) => Math.max(mx, Number(inv['days_past_due'] ?? 0)),
+            0,
+          );
+          const hasOverdue = g.invoices.some((inv) => Boolean(inv['is_overdue']));
+          return {
+            customer_id: g.customer_id,
+            customer_name: g.customer_name,
+            customer_type: g.customer_type,
+            payment_terms_days: g.payment_terms_days,
+            net_terms_days: g.payment_terms_days,
+            fleet_credit_limit_cents: Number(g.fleet_credit_limit_cents),
+            current_cents: Number(g.current_cents),
+            days_1_30_cents: Number(g.days_1_30_cents),
+            days_31_60_cents: Number(g.days_31_60_cents),
+            days_61_90_cents: Number(g.days_61_90_cents),
+            days_90_plus_cents: Number(g.days_90_plus_cents),
+            total_ar_cents: Number(g.total_ar_cents),
+            open_invoice_count: g.invoices.length,
+            credit_utilization_pct: utilPct,
+            max_days_past_due: maxDaysPastDue,
+            has_overdue: hasOverdue,
+            invoices: g.invoices,
+          };
+        })
+        .sort((a, b) => {
+          if (a.has_overdue !== b.has_overdue) return a.has_overdue ? -1 : 1;
+          if (b.max_days_past_due !== a.max_days_past_due) {
+            return b.max_days_past_due - a.max_days_past_due;
+          }
+          return b.total_ar_cents - a.total_ar_cents;
+        });
 
       return {
         as_of: new Date().toISOString(),

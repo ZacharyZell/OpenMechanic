@@ -8,8 +8,11 @@ import {
   CheckCircle2,
   ClipboardCheck,
   Clock,
+  Coffee,
   Cpu,
   ExternalLink,
+  LogIn,
+  LogOut,
   OctagonAlert,
   Pause,
   Play,
@@ -17,11 +20,13 @@ import {
   ScanBarcode,
   ShieldAlert,
   Tag,
+  Utensils,
   Wallet,
   Wrench,
 } from 'lucide-react';
 import type {
   ExternalRepairLink,
+  TechShiftStateDto,
   VehicleSafetyAlertsResult,
 } from '@openmechanic/contracts';
 import {
@@ -36,7 +41,9 @@ import {
 } from '@/components/ui';
 import {
   ApiError,
+  apiFetch,
   bayApi,
+  formatCents,
   getEventsStreamUrl,
   intakeApi,
   type BayQueueItem,
@@ -158,13 +165,16 @@ function buildExternalRepairLinks(vehicle: {
   });
 }
 
+type ExtendedTechTimecardResponse = TechTimecardResponse & Partial<TechShiftStateDto>;
+
 export function BayWorkbench() {
   const [queue, setQueue] = useState<BayQueueItem[]>([]);
-  const [timecard, setTimecard] = useState<TechTimecardResponse | null>(null);
+  const [timecard, setTimecard] = useState<ExtendedTechTimecardResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<'queue' | 'timecard'>('queue');
+  const [bayFilterMode, setBayFilterMode] = useState<'all' | 'my_active'>('all');
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [scannerOpen, setScannerOpen] = useState(false);
   const [myStubsOpen, setMyStubsOpen] = useState(false);
@@ -207,14 +217,14 @@ export function BayWorkbench() {
     void loadData();
   }, [loadData]);
 
-  // Live elapsed timer tick every second when an active timer is running
+  // Live elapsed timer tick every second when an active timer, shift, or break is running
   useEffect(() => {
-    if (!timecard?.activeTimer) return;
+    if (!timecard?.activeTimer && !timecard?.active_shift && !timecard?.active_break) return;
     const interval = window.setInterval(() => {
       setNowMs(Date.now());
     }, 1000);
     return () => window.clearInterval(interval);
-  }, [timecard?.activeTimer]);
+  }, [timecard?.activeTimer, timecard?.active_shift, timecard?.active_break]);
 
   // Subscribe to SSE real-time updates (PO receiving, timer changes, lane updates)
   useEffect(() => {
@@ -231,6 +241,61 @@ export function BayWorkbench() {
       es.close();
     };
   }, [loadData]);
+
+  async function handleShiftClockIn() {
+    setBusyKey('shift:clock-in');
+    setErrorMsg(null);
+    try {
+      await apiFetch('/v1/tech/shift/clock-in', { method: 'POST', body: {} });
+      await loadData();
+    } catch (err) {
+      setErrorMsg(err instanceof ApiError ? err.message : 'Failed to clock in for shift');
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function handleShiftClockOut() {
+    setBusyKey('shift:clock-out');
+    setErrorMsg(null);
+    try {
+      await apiFetch('/v1/tech/shift/clock-out', { method: 'POST', body: {} });
+      await loadData();
+    } catch (err) {
+      setErrorMsg(err instanceof ApiError ? err.message : 'Failed to clock out of shift');
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function handleShiftBreakStart(breakKind: 'REST_BREAK' | 'MEAL_BREAK') {
+    setBusyKey(`shift:break:${breakKind}`);
+    setErrorMsg(null);
+    try {
+      await apiFetch('/v1/tech/shift/break-start', {
+        method: 'POST',
+        body: { break_kind: breakKind },
+      });
+      await loadData();
+    } catch (err) {
+      setErrorMsg(err instanceof ApiError ? err.message : 'Failed to start break');
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function handleShiftBreakEnd() {
+    setBusyKey('shift:break-end');
+    setErrorMsg(null);
+    try {
+      await apiFetch('/v1/tech/shift/break-end', { method: 'POST', body: {} });
+      await loadData();
+    } catch (err) {
+      setErrorMsg(err instanceof ApiError ? err.message : 'Failed to end break');
+    } finally {
+      setBusyKey(null);
+    }
+  }
 
   async function handleStartTimer(roId: string, jobId: string) {
     setBusyKey(`start:${jobId}`);
@@ -302,11 +367,36 @@ export function BayWorkbench() {
     }
   }
 
+  const activeTimerRoId = timecard?.activeTimer?.ro_id ?? null;
+
+  const isMyActiveBayItem = useCallback(
+    (item: BayQueueItem) =>
+      item.ro_id === activeTimerRoId ||
+      Boolean(item.bay_label && item.bay_label.trim() !== '') ||
+      item.lane_status === 'IN_BAY',
+    [activeTimerRoId],
+  );
+
+  const myActiveBayCount = useMemo(
+    () => queue.filter(isMyActiveBayItem).length,
+    [queue, isMyActiveBayItem],
+  );
+
   const displayedQueue = useMemo(() => {
-    if (!vinFilter) return queue;
-    const target = vinFilter.trim().toUpperCase();
-    return queue.filter((q) => (q.vin ?? '').trim().toUpperCase() === target);
-  }, [queue, vinFilter]);
+    let list = queue;
+    if (vinFilter) {
+      const target = vinFilter.trim().toUpperCase();
+      list = list.filter((q) => (q.vin ?? '').trim().toUpperCase() === target);
+    }
+    if (bayFilterMode === 'my_active') {
+      list = list.filter(isMyActiveBayItem);
+    }
+    return [...list].sort((a, b) => {
+      const aActive = a.ro_id === activeTimerRoId ? 2 : isMyActiveBayItem(a) ? 1 : 0;
+      const bActive = b.ro_id === activeTimerRoId ? 2 : isMyActiveBayItem(b) ? 1 : 0;
+      return bActive - aActive;
+    });
+  }, [queue, vinFilter, bayFilterMode, activeTimerRoId, isMyActiveBayItem]);
 
   async function handleBayVinDetected(vin: string) {
     const clean = vin.trim().toUpperCase();
@@ -362,16 +452,139 @@ export function BayWorkbench() {
     });
   }, [repairInfoRo]);
 
+  const activeShift = timecard?.active_shift ?? null;
+  const activeBreak = timecard?.active_break ?? null;
+  const currentWeekPending = timecard?.current_week_pending ?? null;
+
   return (
-    <div className="flex flex-col gap-4 pb-8">
-      <BayOnboardingBanner />
-      {/* Sticky Active Job Timer Bar & Summary (data-testid="z6-timecard") */}
+    <div className="flex flex-col gap-2.5 sm:gap-4 pb-8">
+      <div className="order-1 flex items-center justify-between gap-2">
+        <h1 className="text-lg sm:text-2xl font-extrabold text-[var(--text-primary)] tracking-tight">
+          Bay Workbench
+        </h1>
+        <span className="text-[13px] font-semibold text-[var(--text-secondary)] tabular-nums">
+          {queue.length} Assigned RO{queue.length === 1 ? '' : 's'}
+        </span>
+      </div>
+
+      <div className="order-1">
+        <BayOnboardingBanner />
+      </div>
+
+      {/* Top-Level Shift Clock-In / Rest Break / Meal Break / Clock Out Bar */}
+      <section
+        data-testid="bay-shift-clock-bar"
+        aria-label="Shift clock-in and breaks"
+        className="order-1 rounded-xl border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-2 sm:px-4 sm:py-3 flex flex-wrap items-center justify-between gap-2"
+      >
+        <div className="flex items-center gap-2.5 min-w-0">
+          <Badge
+            variant={activeBreak ? 'monitor' : activeShift ? 'pass' : 'neutral'}
+            solid={Boolean(activeShift || activeBreak)}
+            size="md"
+          >
+            <Clock className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>
+              {activeBreak
+                ? activeBreak.entry_kind === 'MEAL_BREAK'
+                  ? 'ON MEAL BREAK'
+                  : 'ON REST BREAK'
+                : activeShift
+                  ? 'ON SHIFT'
+                  : 'OFF DUTY'}
+            </span>
+          </Badge>
+          <div className="text-[13px] sm:text-sm font-semibold text-[var(--text-primary)] tabular-nums truncate">
+            {activeBreak
+              ? `Break elapsed: ${formatElapsed(activeBreak.started_at, nowMs)}`
+              : activeShift
+                ? `Shift elapsed: ${formatElapsed(activeShift.started_at, nowMs)}`
+                : 'Clock in to start your shift'}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {!activeShift ? (
+            <Button
+              type="button"
+              variant="pass"
+              size="touch"
+              className="min-h-[48px]"
+              loading={busyKey === 'shift:clock-in'}
+              onClick={() => void handleShiftClockIn()}
+              leftIcon={<LogIn className="h-4 w-4" aria-hidden="true" />}
+              data-testid="bay-shift-clock-in-btn"
+            >
+              Shift Clock-In
+            </Button>
+          ) : (
+            <>
+              {activeBreak ? (
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="touch"
+                  className="min-h-[48px]"
+                  loading={busyKey === 'shift:break-end'}
+                  onClick={() => void handleShiftBreakEnd()}
+                  leftIcon={<Play className="h-4 w-4" aria-hidden="true" />}
+                  data-testid="bay-shift-break-end-btn"
+                >
+                  End Break
+                </Button>
+              ) : (
+                <>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="touch"
+                    className="min-h-[48px]"
+                    loading={busyKey === 'shift:break:REST_BREAK'}
+                    onClick={() => void handleShiftBreakStart('REST_BREAK')}
+                    leftIcon={<Coffee className="h-4 w-4" aria-hidden="true" />}
+                    data-testid="bay-shift-rest-break-btn"
+                  >
+                    Rest Break
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="touch"
+                    className="min-h-[48px]"
+                    loading={busyKey === 'shift:break:MEAL_BREAK'}
+                    onClick={() => void handleShiftBreakStart('MEAL_BREAK')}
+                    leftIcon={<Utensils className="h-4 w-4" aria-hidden="true" />}
+                    data-testid="bay-shift-meal-break-btn"
+                  >
+                    Meal Break
+                  </Button>
+                </>
+              )}
+              <Button
+                type="button"
+                variant="urgent"
+                size="touch"
+                className="min-h-[48px]"
+                loading={busyKey === 'shift:clock-out'}
+                onClick={() => void handleShiftClockOut()}
+                leftIcon={<LogOut className="h-4 w-4" aria-hidden="true" />}
+                data-testid="bay-shift-clock-out-btn"
+              >
+                Clock Out
+              </Button>
+            </>
+          )}
+        </div>
+      </section>
+
+      {/* Sticky Active Job Timer Bar & Summary (data-testid="z6-timecard")
+          Placed after Assigned Bay Queue on < 640px so first vehicle card sits above 740px fold */}
       <section
         data-testid="z6-timecard"
         aria-label="Active job timer and hours summary"
-        className="sticky top-0 z-20 rounded-xl border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] p-3.5 sm:p-4 flex flex-col gap-3"
+        className="order-3 sm:order-2 sm:sticky sm:top-0 z-20 rounded-xl border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] p-3 sm:p-4 flex flex-col gap-2.5 sm:gap-3"
       >
-        <div className="flex flex-wrap items-center justify-between gap-[14px]">
+        <div className="flex flex-wrap items-center justify-between gap-2.5 sm:gap-[14px]">
           <div className="flex items-center gap-2.5 min-w-0">
             <Badge
               variant={activeTimer ? 'pass' : 'neutral'}
@@ -379,7 +592,7 @@ export function BayWorkbench() {
               size="md"
             >
               <Clock className="h-4 w-4 shrink-0" aria-hidden="true" />
-              <span>{activeTimer ? 'CLOCKED IN' : 'IDLE'}</span>
+              <span>{activeTimer ? 'JOB RUNNING' : 'IDLE'}</span>
             </Badge>
             <div className="min-w-0">
               <div className="text-base sm:text-lg font-bold text-[var(--text-primary)] truncate">
@@ -389,7 +602,7 @@ export function BayWorkbench() {
                     }`
                   : 'No Active Job Timer'}
               </div>
-              <div className="text-xs sm:text-sm text-[var(--text-secondary)] tabular-nums">
+              <div className="text-[13px] sm:text-sm text-[var(--text-secondary)] tabular-nums">
                 {activeTimer ? (
                   <>
                     Clocked Elapsed:{' '}
@@ -402,36 +615,36 @@ export function BayWorkbench() {
                     </strong>
                   </>
                 ) : (
-                  'Tap "Switch Timer Here" on any assigned job below (single-active-job mutex).'
+                  'Tap Start Job on one car at a time.'
                 )}
               </div>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-[14px]">
-            <div className="rounded-lg border-2 border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-1.5 flex items-center gap-4 tabular-nums">
+          <div className="flex flex-wrap items-center gap-2 sm:gap-[14px] w-full sm:w-auto">
+            <div className="rounded-lg border-2 border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2.5 sm:px-3 py-1.5 flex flex-wrap items-center gap-3 sm:gap-4 tabular-nums w-full sm:w-auto justify-between sm:justify-start">
               <div>
-                <div className="text-xs font-semibold text-[var(--text-muted)]">
+                <div className="text-[13px] font-semibold text-[var(--text-muted)]">
                   Clocked (Actual)
                 </div>
                 <div className="text-base font-bold text-[var(--text-primary)]">
                   {formatMinutesAsHours(summary.clocked_minutes)}h
                 </div>
               </div>
-              <div className="border-l-2 border-[var(--border-strong)] pl-4">
-                <div className="text-xs font-semibold text-[var(--text-muted)]">
+              <div className="border-l-2 border-[var(--border-strong)] pl-3 sm:pl-4">
+                <div className="text-[13px] font-semibold text-[var(--text-muted)]">
                   Flagged (Flat-Rate)
                 </div>
                 <div className="text-base font-bold text-[var(--accent-primary)]">
                   {summary.flagged_hours.toFixed(2)}h
                 </div>
               </div>
-              <div className="border-l-2 border-[var(--border-strong)] pl-4">
-                <div className="text-xs font-semibold text-[var(--text-muted)]">
+              <div className="border-l-2 border-[var(--border-strong)] pl-3 sm:pl-4">
+                <div className="text-[13px] font-semibold text-[var(--text-muted)]">
                   Flagged vs. Clocked
                 </div>
                 <div
-                  className="text-base font-bold text-[var(--pass-fg)]"
+                  className="text-sm sm:text-base font-bold text-[var(--pass-fg)]"
                   data-testid="bay-flagged-vs-clocked-pill"
                 >
                   {efficiencyPct}% ({summary.flagged_hours.toFixed(2)}h /{' '}
@@ -513,66 +726,97 @@ export function BayWorkbench() {
         </div>
       )}
 
-      {/* Surface Switcher: Assigned Bay Queue vs. Timecard */}
-      <div className="flex flex-wrap items-center justify-between gap-[14px]">
-        <div className="flex flex-wrap items-center gap-[14px]">
-          <Button
-            variant={activeTab === 'queue' ? 'primary' : 'secondary'}
-            size="touch"
-            onClick={() => setActiveTab('queue')}
-            leftIcon={<Wrench className="h-4 w-4" aria-hidden="true" />}
-          >
-            <span className="tabular-nums">My Bay Queue ({queue.length})</span>
-          </Button>
-          <Button
-            variant={activeTab === 'timecard' ? 'primary' : 'secondary'}
-            size="touch"
-            onClick={() => setActiveTab('timecard')}
-            leftIcon={<ClipboardCheck className="h-4 w-4" aria-hidden="true" />}
-          >
-            Timecard &amp; Flags
-          </Button>
+      {/* Surface Switcher: Assigned Bay Queue vs. Timecard + My Active Bay Filter */}
+      <div className="order-1 sm:order-3 flex flex-col gap-2">
+        <div className="flex items-center gap-2 overflow-x-auto max-w-full pb-0.5 sm:pb-0 sm:flex-wrap sm:justify-between sm:gap-[14px]">
+          <div className="flex items-center gap-2 sm:gap-[14px] shrink-0">
+            <Button
+              variant={activeTab === 'queue' ? 'primary' : 'secondary'}
+              size="touch"
+              className="min-h-[44px] shrink-0"
+              onClick={() => setActiveTab('queue')}
+              leftIcon={<Wrench className="h-4 w-4" aria-hidden="true" />}
+            >
+              <span className="tabular-nums">My Bay Queue ({queue.length})</span>
+            </Button>
+            <Button
+              variant={activeTab === 'timecard' ? 'primary' : 'secondary'}
+              size="touch"
+              className="min-h-[44px] shrink-0"
+              onClick={() => setActiveTab('timecard')}
+              leftIcon={<ClipboardCheck className="h-4 w-4" aria-hidden="true" />}
+            >
+              Timecard &amp; Flags
+            </Button>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0 sm:flex-wrap">
+            <Button
+              type="button"
+              variant="secondary"
+              size="touch"
+              className="min-h-[44px] sm:min-h-[48px] shrink-0"
+              onClick={() => setMyStubsOpen(true)}
+              leftIcon={<Wallet className="h-4 w-4" aria-hidden="true" />}
+              data-testid="bay-my-stubs-btn"
+            >
+              My Pay Stubs
+            </Button>
+            <Link
+              href="/bay/onboarding"
+              data-testid="bay-onboarding-launcher"
+              className="min-h-[44px] sm:min-h-[48px] px-3.5 rounded-xl border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-alt)] text-sm font-bold text-[var(--text-primary)] inline-flex items-center gap-1.5 shrink-0 whitespace-nowrap"
+            >
+              <BookOpen className="h-4 w-4" aria-hidden="true" />
+              <span>Bay Guide</span>
+            </Link>
+            <Button
+              type="button"
+              variant="secondary"
+              size="touch"
+              className="min-h-[44px] sm:min-h-[48px] shrink-0"
+              onClick={() => setScannerOpen(true)}
+              leftIcon={<ScanBarcode className="h-4 w-4" aria-hidden="true" />}
+              data-testid="bay-scan-vin-btn"
+            >
+              Scan VIN
+            </Button>
+            <Button
+              variant="secondary"
+              size="touch"
+              className="min-h-[44px] sm:min-h-[48px] shrink-0"
+              onClick={() => void loadData()}
+              leftIcon={<RefreshCw className="h-4 w-4" aria-hidden="true" />}
+            >
+              Refresh
+            </Button>
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            type="button"
-            variant="secondary"
-            size="touch"
-            className="min-h-[48px]"
-            onClick={() => setMyStubsOpen(true)}
-            leftIcon={<Wallet className="h-4 w-4" aria-hidden="true" />}
-            data-testid="bay-my-stubs-btn"
-          >
-            My Pay Stubs
-          </Button>
-          <Link
-            href="/bay/onboarding"
-            data-testid="bay-onboarding-launcher"
-            className="min-h-[48px] px-3.5 rounded-xl border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-alt)] text-sm font-bold text-[var(--text-primary)] inline-flex items-center gap-1.5"
-          >
-            <BookOpen className="h-4 w-4" aria-hidden="true" />
-            <span>Bay Guide</span>
-          </Link>
-          <Button
-            type="button"
-            variant="secondary"
-            size="touch"
-            onClick={() => setScannerOpen(true)}
-            leftIcon={<ScanBarcode className="h-4 w-4" aria-hidden="true" />}
-            data-testid="bay-scan-vin-btn"
-          >
-            Scan VIN
-          </Button>
-          <Button
-            variant="secondary"
-            size="touch"
-            onClick={() => void loadData()}
-            leftIcon={<RefreshCw className="h-4 w-4" aria-hidden="true" />}
-          >
-            Refresh
-          </Button>
-        </div>
+        {activeTab === 'queue' && queue.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Bay queue filter">
+            <Button
+              type="button"
+              variant={bayFilterMode === 'my_active' ? 'primary' : 'secondary'}
+              size="touch"
+              className="min-h-[44px] text-[13px] sm:text-sm"
+              onClick={() => setBayFilterMode('my_active')}
+              data-testid="bay-filter-my-active"
+            >
+              My Active Bay ({myActiveBayCount})
+            </Button>
+            <Button
+              type="button"
+              variant={bayFilterMode === 'all' ? 'primary' : 'secondary'}
+              size="touch"
+              className="min-h-[44px] text-[13px] sm:text-sm"
+              onClick={() => setBayFilterMode('all')}
+              data-testid="bay-filter-all"
+            >
+              All Assigned ({queue.length})
+            </Button>
+          </div>
+        )}
       </div>
 
       {vinFilter && (
@@ -623,7 +867,8 @@ export function BayWorkbench() {
             <Button
               type="button"
               variant="secondary"
-              size="compact"
+              size="touch"
+              className="min-h-[44px]"
               onClick={() => {
                 setVinFilter(null);
                 setScannedVehicleLabel(null);
@@ -636,7 +881,7 @@ export function BayWorkbench() {
       )}
 
       {loading ? (
-        <div className="flex flex-col gap-3">
+        <div className="order-2 sm:order-4 flex flex-col gap-3">
           {[1, 2].map((n) => (
             <div
               key={n}
@@ -645,7 +890,10 @@ export function BayWorkbench() {
           ))}
         </div>
       ) : activeTab === 'queue' ? (
-        <section aria-label="Assigned Bay Queue" className="flex flex-col gap-4">
+        <section
+          aria-label="Assigned Bay Queue"
+          className="order-2 sm:order-4 flex flex-col gap-4"
+        >
           {displayedQueue.length === 0 ? (
             <Card density="touch" padding="lg" className="text-center">
               <Wrench
@@ -808,7 +1056,7 @@ export function BayWorkbench() {
                                 data-testid={`switch-timer-${job.id}`}
                                 leftIcon={<Play className="h-5 w-5" aria-hidden="true" />}
                               >
-                                Switch Timer Here
+                                {activeTimer ? 'Switch Job' : 'Start Job'}
                               </Button>
                             )}
                           </div>
@@ -823,47 +1071,67 @@ export function BayWorkbench() {
         </section>
       ) : (
         /* Timecard Tab */
-        <section aria-label="Pay Period Timecard" className="flex flex-col gap-4">
+        <section
+          aria-label="Pay Period Timecard"
+          className="order-2 sm:order-4 flex flex-col gap-4"
+        >
           <Card density="touch" padding="md" className="flex flex-col gap-3">
-            <CardTitle className="text-lg">Pay Period Summary</CardTitle>
+            <CardTitle className="text-lg">
+              This Week&apos;s Pending Hours &amp; Est. Pay
+            </CardTitle>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 tabular-nums">
               <div className="rounded-xl border-2 border-[var(--border-strong)] bg-[var(--bg-canvas)] p-3">
-                <div className="text-xs font-semibold text-[var(--text-muted)]">
+                <div className="text-[13px] font-semibold text-[var(--text-muted)]">
                   Clocked Hours
                 </div>
                 <div className="text-xl font-bold text-[var(--text-primary)] mt-1">
-                  {formatMinutesAsHours(summary.clocked_minutes)}h
+                  {formatMinutesAsHours(
+                    currentWeekPending?.clocked_minutes ?? summary.clocked_minutes,
+                  )}
+                  h
                 </div>
               </div>
               <div className="rounded-xl border-2 border-[var(--border-strong)] bg-[var(--bg-canvas)] p-3">
-                <div className="text-xs font-semibold text-[var(--text-muted)]">
-                  Non-Prod / Breaks
+                <div className="text-[13px] font-semibold text-[var(--text-muted)]">
+                  Rest &amp; Meal Breaks
                 </div>
                 <div className="text-xl font-bold text-[var(--text-primary)] mt-1">
-                  {summary.non_productive_minutes}m
+                  {(currentWeekPending?.rest_break_minutes ??
+                    summary.rest_break_minutes ??
+                    0) +
+                    (currentWeekPending?.unpaid_meal_minutes ??
+                      summary.unpaid_meal_minutes ??
+                      0)}
+                  m
                 </div>
-                {(typeof summary.rest_break_minutes === 'number' ||
-                  typeof summary.unpaid_meal_minutes === 'number') && (
-                  <div className="text-[11px] text-[var(--text-secondary)] mt-0.5">
-                    Rest {summary.rest_break_minutes ?? 0}m · Meal{' '}
-                    {summary.unpaid_meal_minutes ?? 0}m
-                  </div>
-                )}
+                <div className="text-[13px] text-[var(--text-secondary)] mt-0.5">
+                  Rest{' '}
+                  {currentWeekPending?.rest_break_minutes ??
+                    summary.rest_break_minutes ??
+                    0}
+                  m · Meal{' '}
+                  {currentWeekPending?.unpaid_meal_minutes ??
+                    summary.unpaid_meal_minutes ??
+                    0}
+                  m
+                </div>
               </div>
               <div className="rounded-xl border-2 border-[var(--border-strong)] bg-[var(--bg-canvas)] p-3">
-                <div className="text-xs font-semibold text-[var(--text-muted)]">
-                  Flagged Hours
+                <div className="text-[13px] font-semibold text-[var(--text-muted)]">
+                  Flat-Rate Hours Flagged
                 </div>
                 <div className="text-xl font-bold text-[var(--accent-primary)] mt-1">
-                  {summary.flagged_hours.toFixed(2)}h
+                  {(currentWeekPending?.flagged_hours ?? summary.flagged_hours).toFixed(2)}h
                 </div>
               </div>
               <div className="rounded-xl border-2 border-[var(--border-strong)] bg-[var(--bg-canvas)] p-3">
-                <div className="text-xs font-semibold text-[var(--text-muted)]">
-                  Efficiency
+                <div className="text-[13px] font-semibold text-[var(--text-muted)]">
+                  {currentWeekPending ? 'Est. Pay' : 'Efficiency'}
                 </div>
                 <div className="text-xl font-bold text-[var(--pass-fg)] mt-1">
-                  {efficiencyPct}%
+                  {currentWeekPending
+                    ? formatCents(currentWeekPending.estimated_gross_cents)
+                    : `${efficiencyPct}%`}
                 </div>
               </div>
             </div>
@@ -872,7 +1140,9 @@ export function BayWorkbench() {
             <div className="rounded-xl border-2 border-[var(--monitor-solid)] bg-[var(--monitor-bg)] text-[var(--monitor-fg)] p-3 flex items-start gap-2.5 text-sm">
               <AlertTriangle className="h-5 w-5 shrink-0 mt-0.5" aria-hidden="true" />
               <div>
-                {timecard?.payrollDisclaimer || CA_LABOR_CODE_FALLBACK_NOTE}
+                {timecard?.payroll_notice ||
+                  timecard?.payrollDisclaimer ||
+                  CA_LABOR_CODE_FALLBACK_NOTE}
               </div>
             </div>
           </Card>
@@ -901,14 +1171,28 @@ export function BayWorkbench() {
                                 : 'accent'
                           }
                         >
-                          {entry.entry_kind.replace(/_/g, ' ')}
+                          {entry.entry_kind === 'SHIFT_CLOCK'
+                            ? 'Shift Clock'
+                            : entry.entry_kind === 'JOB_WORK'
+                              ? 'Job Work'
+                              : entry.entry_kind === 'REST_BREAK'
+                                ? 'Rest Break'
+                                : entry.entry_kind === 'MEAL_BREAK'
+                                  ? 'Meal Break'
+                                  : entry.entry_kind === 'NON_PRODUCTIVE_BREAK'
+                                    ? 'Shop Time'
+                                    : entry.entry_kind === 'FLAT_RATE_FLAG'
+                                      ? 'Flat-Rate Flag'
+                                      : entry.entry_kind === 'FLAG_ADJUSTMENT'
+                                        ? 'Flag Adjustment'
+                                        : String(entry.entry_kind).replace(/_/g, ' ')}
                         </Badge>
-                        <span className="text-xs text-[var(--text-secondary)] tabular-nums">
+                        <span className="text-[13px] text-[var(--text-secondary)] tabular-nums">
                           {new Date(entry.started_at).toLocaleString()}
                         </span>
                       </div>
                       {(entry.override_reason || entry.adjusted_by_user_id) && (
-                        <div className="text-xs font-semibold text-[var(--monitor-fg)] bg-[var(--monitor-bg)] border border-[var(--monitor-solid)] rounded-md px-2 py-1 inline-flex items-center gap-1.5 w-fit">
+                        <div className="text-[13px] font-semibold text-[var(--monitor-fg)] bg-[var(--monitor-bg)] border border-[var(--monitor-solid)] rounded-md px-2 py-1 inline-flex items-center gap-1.5 w-fit">
                           <ShieldAlert className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                           <span>
                             Advisor Override: {entry.override_reason || 'Adjusted'}

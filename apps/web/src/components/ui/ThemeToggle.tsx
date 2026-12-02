@@ -26,9 +26,11 @@ export function ThemeToggle({
       type="button"
       onClick={toggleTheme}
       aria-pressed={isDark}
-      aria-label={`Switch theme (current: ${
-        theme === 'daylight' ? 'Daylight Light' : 'Under-Lift Dark'
-      })`}
+      aria-label={
+        isDark
+          ? 'Under-Lift — switch to Daylight light mode'
+          : 'Daylight — switch to Under-Lift dark mode'
+      }
       title={
         theme === 'daylight'
           ? 'Switch to Under-Lift Dark'

@@ -120,11 +120,11 @@ export function PayrollSettingsModal({
     <ModalSheet
       open={open}
       onClose={onClose}
-      title="Weekly & Statutory Payroll Settings"
+      title="Payroll Rules & Export Settings"
       description={
         shopTimezone
-          ? `DST-safe payroll boundaries computed in shop timezone (${shopTimezone}).`
-          : 'Weekly-first Mon–Sun defaults, OT rules, CA Labor Code § 226.2, and CSV export provider.'
+          ? `Weekly pay periods calculated in shop timezone (${shopTimezone}).`
+          : 'Weekly Mon–Sun defaults, overtime rules, California paid break tracking, and Gusto/ADP/QuickBooks export format.'
       }
       size="lg"
       testId="z63-payroll-settings-modal"
@@ -226,7 +226,7 @@ export function PayrollSettingsModal({
           <Input
             type="text"
             inputMode="decimal"
-            label="CA § 226.2 Minimum Wage Floor ($/hr)"
+            label="Minimum Hourly Base Rate Floor ($/hr)"
             value={minWageDollars}
             disabled={!canEdit}
             onChange={(e) => setMinWageDollars(e.target.value)}
@@ -287,10 +287,10 @@ export function PayrollSettingsModal({
           />
           <span>
             <strong className="text-[var(--text-primary)] block">
-              Separate CA Labor Code § 226.2 Rest &amp; Non-Productive Pay
+              Track Paid Rest Breaks &amp; Shop Time Separately
             </strong>
             <span className="text-[var(--text-secondary)]">
-              Tracks rest breaks and non-productive shop time separately from piece/flat-rate earnings and enforces minimum-wage or regular-rate top-up.
+              Tracks rest breaks and non-flat-rate shop time separately from flagged flat-rate earnings so California § 226.2 minimums are met automatically.
             </span>
           </span>
         </label>

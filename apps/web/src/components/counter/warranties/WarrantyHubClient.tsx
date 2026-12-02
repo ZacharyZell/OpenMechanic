@@ -206,8 +206,8 @@ export function WarrantyHubClient() {
                 </Badge>
               )}
             </div>
-            <p className="text-xs text-[var(--text-secondary)]">
-              Track vendor core return aging, defective RMA &amp; warranty labor recovery, extended warranty split billing (`WARRANTY_ESC`), and sublet vendor margins.
+            <p className="text-xs sm:text-sm text-[var(--text-secondary)]">
+              Track vendor core return aging, defective RMA &amp; warranty labor recovery, extended warranty split billing, and sublet vendor margins.
             </p>
           </div>
 
@@ -264,14 +264,14 @@ export function WarrantyHubClient() {
           </Card>
 
           <Card density="compact" padding="sm">
-            <div className="text-[11px] font-semibold text-[var(--text-muted)]">
+            <div className="text-xs font-semibold text-[var(--text-muted)]">
               Warranty Receivables
             </div>
             <div className="text-xl font-extrabold text-[var(--accent-primary)] mt-0.5">
               {formatCentsBigInt(summary?.warranty_receivable_cents ?? 0)}
             </div>
-            <div className="text-[11px] text-[var(--text-secondary)]">
-              {summary?.pending_warranty_claims_count ?? 0} awaiting WARRANTY_ESC split
+            <div className="text-xs text-[var(--text-secondary)]">
+              {summary?.pending_warranty_claims_count ?? 0} awaiting warranty split payment
             </div>
           </Card>
 
@@ -710,7 +710,7 @@ export function WarrantyHubClient() {
                               leftIcon={<Receipt className="h-3.5 w-3.5" aria-hidden="true" />}
                               data-testid={`post-warranty-split-pay-btn-${claim.id}`}
                             >
-                              Post Split Payment (WARRANTY_ESC)
+                              Post Warranty Split Payment
                             </Button>
                           )}
                         </div>
@@ -718,24 +718,24 @@ export function WarrantyHubClient() {
 
                       <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5">
                         <div>
-                          <div className="text-[11px] text-[var(--text-muted)]">Authorized Total</div>
+                          <div className="text-xs text-[var(--text-muted)]">Authorized Total</div>
                           <div className="font-bold">
                             {formatCentsBigInt(claim.authorized_total_cents)}
                           </div>
                         </div>
                         <div>
-                          <div className="text-[11px] text-[var(--text-muted)]">Deductible</div>
+                          <div className="text-xs text-[var(--text-muted)]">Deductible</div>
                           <div className="font-bold">{formatCentsBigInt(claim.deductible_cents)}</div>
                         </div>
                         <div>
-                          <div className="text-[11px] text-[var(--text-muted)]">Invoice Total / Due</div>
+                          <div className="text-xs text-[var(--text-muted)]">Invoice Total / Due</div>
                           <div className="font-bold">
                             {formatCentsBigInt(claim.invoice_grand_total_cents)} (Due{' '}
                             {formatCentsBigInt(claim.invoice_balance_due_cents)})
                           </div>
                         </div>
                         <div>
-                          <div className="text-[11px] text-[var(--text-muted)]">Warranty (WARRANTY_ESC)</div>
+                          <div className="text-xs text-[var(--text-muted)]">Warranty Escrow Share</div>
                           <div className="font-extrabold text-[var(--pass-fg)]">
                             {formatCentsBigInt(claim.warranty_payable_cents)}
                           </div>
@@ -935,7 +935,7 @@ export function WarrantyHubClient() {
         onSubmit={async (claimId, body, idempotencyKey) => {
           await warrantyHubApi.splitPayWarrantyClaim(claimId, body, idempotencyKey);
           await loadAll();
-          setNoticeMsg('Posted WARRANTY_ESC warranty split payment.');
+          setNoticeMsg('Warranty split payment recorded.');
         }}
       />
 

@@ -53,7 +53,7 @@ export function RevenueTrendChart({
             <div className="text-xs font-bold text-[var(--text-primary)]">
               {activeBucket.label}: {formatCents(activeBucket.revenue_cents)}
             </div>
-            <div className="text-[11px] font-medium text-[var(--text-secondary)]">
+            <div className="text-xs font-medium text-[var(--text-secondary)]">
               {activeBucket.ro_count} RO{activeBucket.ro_count === 1 ? '' : 's'} ·{' '}
               {activeBucket.gp_pct.toFixed(1)}% GP
             </div>
@@ -69,8 +69,7 @@ export function RevenueTrendChart({
         <div className="w-full overflow-hidden">
           <svg
             viewBox={`0 0 ${svgWidth} ${svgHeight}`}
-            role="img"
-            aria-label="Shop Sales Over Time bar chart"
+            aria-hidden="true"
             className="w-full h-auto block"
           >
             {/* Baseline & Midline */}
@@ -112,11 +111,7 @@ export function RevenueTrendChart({
                   key={`${bucket.period_start}-${idx}`}
                   className="cursor-pointer"
                   onMouseEnter={() => setSelectedIdx(idx)}
-                  onFocus={() => setSelectedIdx(idx)}
                   onClick={() => setSelectedIdx(idx)}
-                  tabIndex={0}
-                  role="button"
-                  aria-label={`${bucket.label}: ${formatCents(bucket.revenue_cents)}, ${bucket.ro_count} repair orders`}
                 >
                   {isActive && (
                     <rect
@@ -154,7 +149,7 @@ export function RevenueTrendChart({
                     x={xCenter}
                     y={svgHeight - 8}
                     textAnchor="middle"
-                    fontSize={11}
+                    fontSize={12}
                     fontWeight={isActive ? 700 : 500}
                     fill="var(--text-secondary)"
                   >
@@ -165,21 +160,41 @@ export function RevenueTrendChart({
             })}
           </svg>
 
-          <div className="flex flex-wrap items-center gap-4 pt-2 text-xs text-[var(--text-secondary)]">
-            <span className="inline-flex items-center gap-1.5">
-              <span
-                className="h-2.5 w-2.5 rounded-sm inline-block bg-[var(--accent-solid)]"
-                aria-hidden="true"
-              />
-              <span>Labor</span>
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span
-                className="h-2.5 w-2.5 rounded-sm inline-block bg-[var(--pass-solid)]"
-                aria-hidden="true"
-              />
-              <span>Parts</span>
-            </span>
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+            <div className="flex flex-wrap items-center gap-4 text-xs text-[var(--text-secondary)]">
+              <span className="inline-flex items-center gap-1.5">
+                <span
+                  className="h-2.5 w-2.5 rounded-sm inline-block bg-[var(--accent-solid)]"
+                  aria-hidden="true"
+                />
+                <span>Labor</span>
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span
+                  className="h-2.5 w-2.5 rounded-sm inline-block bg-[var(--pass-solid)]"
+                  aria-hidden="true"
+                />
+                <span>Parts</span>
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-1" role="group" aria-label="Select time period">
+              {safeBuckets.map((bucket, idx) => (
+                <button
+                  key={`btn-${bucket.period_start}-${idx}`}
+                  type="button"
+                  onClick={() => setSelectedIdx(idx)}
+                  aria-pressed={activeIdx === idx}
+                  className={[
+                    'px-2 py-1 rounded text-xs font-semibold cursor-pointer border',
+                    activeIdx === idx
+                      ? 'bg-[var(--accent-solid)] text-[var(--accent-solid-fg)] border-[var(--accent-solid)]'
+                      : 'bg-[var(--bg-canvas)] text-[var(--text-secondary)] border-[var(--border-subtle)] hover:bg-[var(--bg-surface-alt)]',
+                  ].join(' ')}
+                >
+                  {bucket.label}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
       )}

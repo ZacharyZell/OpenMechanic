@@ -821,18 +821,18 @@ export function InteractiveWiringViewer({
                             {pin.wire_color}
                           </Badge>
                         </div>
-                        <div className="text-[11px] text-[var(--text-secondary)]">
+                        <div className="text-[13px] text-[var(--text-secondary)]">
                           {pin.connector_name} · {pin.signal_type}
                         </div>
                         {(pin.expected_voltage || pin.expected_ohms) && (
-                          <div className="text-[11px] mono-code font-semibold text-[var(--accent-primary)]">
+                          <div className="text-[13px] mono-code font-semibold text-[var(--accent-primary)]">
                             {[pin.expected_voltage, pin.expected_ohms]
                               .filter(Boolean)
                               .join(' · ')}
                           </div>
                         )}
                         {pin.notes && (
-                          <div className="text-[11px] text-[var(--text-muted)]">
+                          <div className="text-[13px] text-[var(--text-muted)]">
                             {pin.notes}
                           </div>
                         )}

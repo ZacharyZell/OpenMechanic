@@ -92,7 +92,66 @@ function formatWiringDiagramRow(r: Record<string, unknown>) {
   });
 }
 
-function formatProcedureRow(r: Record<string, unknown>) {
+const HEAVY_DUTY_VEHICLE_REGEX =
+  /\b(transit\s*350|2500|3500|4500|5500|f-?250|f-?350|f-?450|f-?550|sprinter|promaster|savana|express\s*3500|hd|super\s*duty|dually)\b/i;
+const CRITICAL_CHASSIS_FASTENER_REGEX =
+  /(wheel|lug|hub|caliper|axle|spindle|rotor|bracket|pinch|knuckle|suspension)/i;
+
+function applyTorqueSafetyGate(
+  r: Record<string, unknown>,
+  vehicleCtx?: { make?: string; model?: string },
+) {
+  const isGenericSop = r.make === null && r.model === null;
+  const hasVehicleFilter = Boolean(vehicleCtx?.make?.trim() || vehicleCtx?.model?.trim());
+  const vehicleLabel = `${vehicleCtx?.make ?? ''} ${vehicleCtx?.model ?? ''}`.trim();
+  const isHeavyDuty = hasVehicleFilter && HEAVY_DUTY_VEHICLE_REGEX.test(vehicleLabel);
+  const rawSpecs = Array.isArray(r.torque_specs_jsonb) ? r.torque_specs_jsonb : [];
+
+  let torqueVerifiedForVehicle = !isGenericSop;
+  let torqueSafetyWarning: string | null = null;
+
+  if (isGenericSop && hasVehicleFilter) {
+    torqueVerifiedForVehicle = false;
+    torqueSafetyWarning =
+      'Generic SOP Template — Verify Vehicle-Specific Torque in OEM / ALLDATA / Mitchell 1 Before Tightening';
+  } else if (isGenericSop) {
+    torqueVerifiedForVehicle = false;
+    torqueSafetyWarning =
+      'Generic Shop Reference — Verify Vehicle-Specific Torque in OEM / ALLDATA / Mitchell 1 Before Tightening';
+  }
+
+  const sanitizedSpecs =
+    isGenericSop && hasVehicleFilter
+      ? rawSpecs.map((spec) => {
+          const rec = (spec && typeof spec === 'object' ? spec : {}) as Record<string, unknown>;
+          const fastener = String(rec['fastener'] ?? '');
+          const shouldRedact = isHeavyDuty || CRITICAL_CHASSIS_FASTENER_REGEX.test(fastener);
+          if (!shouldRedact) return rec;
+          return {
+            ...rec,
+            spec_ft_lb: null,
+            spec_nm: null,
+            spec_in_lb: null,
+            sequence_note: isHeavyDuty
+              ? 'Verify OEM spec (typical HD 8-lug trucks require 140–200+ ft-lb)'
+              : 'Verify vehicle-specific OEM torque spec before tightening',
+          };
+        })
+      : rawSpecs;
+
+  return {
+    isGenericSop,
+    torqueVerifiedForVehicle,
+    torqueSafetyWarning,
+    sanitizedSpecs,
+  };
+}
+
+function formatProcedureRow(
+  r: Record<string, unknown>,
+  vehicleCtx?: { make?: string; model?: string },
+) {
+  const gate = applyTorqueSafetyGate(r, vehicleCtx);
   return RepairProcedureDtoSchema.parse({
     id: r.id,
     shop_id: r.shop_id ?? null,
@@ -105,12 +164,15 @@ function formatProcedureRow(r: Record<string, unknown>) {
     engine: r.engine ?? null,
     estimated_hours: Number(r.estimated_hours ?? 1),
     special_tools_jsonb: Array.isArray(r.special_tools_jsonb) ? r.special_tools_jsonb : [],
-    torque_specs_jsonb: Array.isArray(r.torque_specs_jsonb) ? r.torque_specs_jsonb : [],
+    torque_specs_jsonb: gate.sanitizedSpecs,
     cautions_jsonb: Array.isArray(r.cautions_jsonb) ? r.cautions_jsonb : [],
     steps_jsonb: Array.isArray(r.steps_jsonb) ? r.steps_jsonb : [],
     source_type: r.source_type,
     source_fsm_document_id: r.source_fsm_document_id ?? null,
     is_active: Boolean(r.is_active),
+    is_generic_sop: gate.isGenericSop,
+    torque_verified_for_vehicle: gate.torqueVerifiedForVehicle,
+    torque_safety_warning: gate.torqueSafetyWarning,
     created_at: toIso(r.created_at),
     updated_at: toIso(r.updated_at),
   });
@@ -685,7 +747,9 @@ export function registerRepairInfoRoutes(
       );
 
       return {
-        items: listRes.rows.map((r) => formatProcedureRow(r)),
+        items: listRes.rows.map((r) =>
+          formatProcedureRow(r, { make: query.make, model: query.model }),
+        ),
         total: Number(countRes.rows[0]?.total ?? '0'),
       };
     });
@@ -696,6 +760,7 @@ export function registerRepairInfoRoutes(
   app.get('/v1/repair-info/procedures/:id', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
     const { id } = z.object({ id: UuidSchema }).parse(request.params);
+    const query = (request.query ?? {}) as { make?: string; model?: string };
 
     const procedure = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
       const res = await client.query('SELECT * FROM repair_procedures WHERE id = $1', [id]);
@@ -703,7 +768,7 @@ export function registerRepairInfoRoutes(
       if (!row) {
         throw new ApiError(404, 'PROCEDURE_NOT_FOUND', 'Repair procedure not found');
       }
-      return formatProcedureRow(row);
+      return formatProcedureRow(row, { make: query.make, model: query.model });
     });
 
     return reply.send({ procedure });
@@ -1004,7 +1069,7 @@ export function registerRepairInfoRoutes(
       q?: string;
     };
 
-    const items = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+    const out = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
       const clauses: string[] = ['is_active = true'];
       const params: unknown[] = [];
 
@@ -1018,7 +1083,7 @@ export function registerRepairInfoRoutes(
       }
       if (query.model?.trim()) {
         params.push(query.model.trim().toLowerCase());
-        clauses.push(`(model IS NULL OR lower(model) = $${params.length})`);
+        clauses.push(`(model IS NULL OR lower(model) = $${params.length} OR $${params.length} ILIKE '%' || model || '%')`);
       }
       if (query.q?.trim()) {
         params.push(`%${query.q.trim()}%`);
@@ -1030,14 +1095,23 @@ export function registerRepairInfoRoutes(
       const res = await client.query(
         `SELECT * FROM dtc_diagnostic_trees
          WHERE ${clauses.join(' AND ')}
-         ORDER BY CASE WHEN shop_id IS NOT NULL THEN 0 ELSE 1 END, dtc_code ASC
+         ORDER BY CASE WHEN shop_id IS NOT NULL THEN 0 ELSE 1 END,
+                  CASE WHEN make IS NOT NULL THEN 0 ELSE 1 END,
+                  dtc_code ASC
          LIMIT 100`,
         params,
       );
-      return res.rows.map((r) => formatDtcTreeRow(r));
+      const items = res.rows.map((r) => formatDtcTreeRow(r));
+      const exactVehicleMatches = items.filter((t) => t.make !== null).length;
+      const genericMatches = items.filter((t) => t.make === null).length;
+      return {
+        items,
+        exact_vehicle_matches: exactVehicleMatches,
+        generic_matches: genericMatches,
+      };
     });
 
-    return reply.send({ items });
+    return reply.send(out);
   });
 
   app.get('/v1/repair-info/dtc-trees/:id', async (request, reply) => {
@@ -1074,49 +1148,81 @@ export function registerRepairInfoRoutes(
       query.year && Number.isFinite(Number(query.year)) ? Math.trunc(Number(query.year)) : null;
 
     const data = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
-      const clauses: string[] = [];
-      const params: unknown[] = [];
+      const buildWhere = (includeVehicleFilters: boolean) => {
+        const clauses: string[] = [];
+        const params: unknown[] = [];
 
-      if (query.dtc_code?.trim()) {
-        params.push(query.dtc_code.trim().toLowerCase());
-        clauses.push(`lower(dtc_code) = $${params.length}`);
-      }
-      if (query.make?.trim()) {
-        params.push(query.make.trim().toLowerCase());
-        clauses.push(`lower(make) = $${params.length}`);
-      }
-      if (query.model?.trim()) {
-        params.push(query.model.trim().toLowerCase());
-        clauses.push(`lower(model) = $${params.length}`);
-      }
-      if (yearNum !== null) {
-        params.push(yearNum);
-        clauses.push(
-          `(year_from IS NULL OR year_from <= $${params.length}) AND (year_to IS NULL OR year_to >= $${params.length})`,
-        );
-      }
-      if (query.q?.trim()) {
-        params.push(`%${query.q.trim()}%`);
-        clauses.push(
-          `(dtc_code ILIKE $${params.length} OR make ILIKE $${params.length} OR model ILIKE $${params.length} OR symptom ILIKE $${params.length} OR fix_title ILIKE $${params.length})`,
-        );
-      }
+        if (query.dtc_code?.trim()) {
+          params.push(query.dtc_code.trim().toLowerCase());
+          clauses.push(`lower(dtc_code) = $${params.length}`);
+        }
+        if (includeVehicleFilters && query.make?.trim()) {
+          params.push(query.make.trim().toLowerCase());
+          clauses.push(`lower(make) = $${params.length}`);
+        }
+        if (includeVehicleFilters && query.model?.trim()) {
+          params.push(query.model.trim().toLowerCase());
+          clauses.push(`lower(model) = $${params.length}`);
+        }
+        if (includeVehicleFilters && yearNum !== null) {
+          params.push(yearNum);
+          clauses.push(
+            `(year_from IS NULL OR year_from <= $${params.length}) AND (year_to IS NULL OR year_to >= $${params.length})`,
+          );
+        }
+        if (query.q?.trim()) {
+          params.push(`%${query.q.trim()}%`);
+          clauses.push(
+            `(dtc_code ILIKE $${params.length} OR make ILIKE $${params.length} OR model ILIKE $${params.length} OR symptom ILIKE $${params.length} OR fix_title ILIKE $${params.length})`,
+          );
+        }
+        return {
+          whereSql: clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '',
+          params,
+        };
+      };
 
-      const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+      const primary = buildWhere(true);
       const countRes = await client.query<{ total: string }>(
-        `SELECT count(*) AS total FROM confirmed_fixes ${whereSql}`,
-        params,
+        `SELECT count(*) AS total FROM confirmed_fixes ${primary.whereSql}`,
+        primary.params,
       );
-      const listRes = await client.query(
-        `SELECT * FROM confirmed_fixes ${whereSql}
+      let listRes = await client.query(
+        `SELECT * FROM confirmed_fixes ${primary.whereSql}
          ORDER BY success_count DESC, last_confirmed_at DESC
-         LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
-        [...params, limit, offset],
+         LIMIT $${primary.params.length + 1} OFFSET $${primary.params.length + 2}`,
+        [...primary.params, limit, offset],
       );
+      let total = Number(countRes.rows[0]?.total ?? '0');
+      let crossVehicleReference = false;
+
+      if (
+        listRes.rows.length === 0 &&
+        (query.dtc_code?.trim() || query.q?.trim()) &&
+        (query.make?.trim() || query.model?.trim() || yearNum !== null)
+      ) {
+        const fallback = buildWhere(false);
+        const fbCount = await client.query<{ total: string }>(
+          `SELECT count(*) AS total FROM confirmed_fixes ${fallback.whereSql}`,
+          fallback.params,
+        );
+        listRes = await client.query(
+          `SELECT * FROM confirmed_fixes ${fallback.whereSql}
+           ORDER BY success_count DESC, last_confirmed_at DESC
+           LIMIT $${fallback.params.length + 1} OFFSET $${fallback.params.length + 2}`,
+          [...fallback.params, limit, offset],
+        );
+        total = Number(fbCount.rows[0]?.total ?? '0');
+        crossVehicleReference = listRes.rows.length > 0;
+      }
 
       return {
-        items: listRes.rows.map((r) => formatConfirmedFixRow(r)),
-        total: Number(countRes.rows[0]?.total ?? '0'),
+        items: listRes.rows.map((r) => ({
+          ...formatConfirmedFixRow(r),
+          ...(crossVehicleReference ? { cross_vehicle_reference: true } : {}),
+        })),
+        total,
+        cross_vehicle_reference: crossVehicleReference,
       };
     });
 

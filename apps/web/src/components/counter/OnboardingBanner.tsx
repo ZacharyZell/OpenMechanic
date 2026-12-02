@@ -25,13 +25,18 @@ function roleBannerLabel(roleCode: string): string {
   }
 }
 
-export function OnboardingBanner() {
+export function OnboardingBanner({
+  collapsible = true,
+}: {
+  collapsible?: boolean;
+}) {
   const { session } = useCounterShell();
   const [ownerState, setOwnerState] =
     useState<OnboardingStateResponse | null>(null);
   const [roleState, setRoleState] =
     useState<RoleOnboardingStateResponse | null>(null);
   const [dismissing, setDismissing] = useState(false);
+  const [expanded, setExpanded] = useState(!collapsible);
 
   const roleCode = session?.activeShop.role_code ?? '';
   const isOwnerOrManager = roleCode === 'OWNER' || roleCode === 'MANAGER';
@@ -96,14 +101,26 @@ export function OnboardingBanner() {
             {ownerState.progress_total} steps ready ({ownerState.progress_pct}%)
           </span>
           <Badge variant="accent" size="sm" mono className="tabular-nums">
-            {ownerState.progress_pct}% COMPLETE
+            {ownerState.progress_pct}% READY
           </Badge>
-          <span className="text-xs text-[var(--text-secondary)]">
-            Configure shop rates, canned jobs, QuickBooks, and bays in minutes.
-          </span>
+          {expanded && (
+            <span className="text-xs text-[var(--text-secondary)]">
+              Configure shop rates, canned jobs, QuickBooks, and bays in minutes.
+            </span>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {collapsible && (
+            <button
+              type="button"
+              onClick={() => setExpanded((prev) => !prev)}
+              data-testid="onboarding-banner-toggle"
+              className="min-h-[36px] px-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-xs font-semibold text-[var(--text-secondary)] hover:bg-[var(--bg-surface-alt)] cursor-pointer"
+            >
+              {expanded ? 'Hide Details' : 'View Setup'}
+            </button>
+          )}
           <Link
             href="/counter/onboarding"
             data-testid="onboarding-banner-continue"

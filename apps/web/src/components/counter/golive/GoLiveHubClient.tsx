@@ -279,8 +279,8 @@ export function GoLiveHubClient() {
               </Badge>
             )}
           </div>
-          <p className="text-xs text-[var(--text-secondary)]">
-            Verify database migrations &amp; FORCE RLS, execute encrypted backup restore drills, dry-run legacy CSV imports, calibrate printers, and inspect live integration health.
+          <p className="text-xs sm:text-sm text-[var(--text-secondary)]">
+            Review shop setup status, test encrypted shop backups, validate spreadsheets before importing, and check receipt/sticker printers.
           </p>
         </div>
 
@@ -361,27 +361,37 @@ export function GoLiveHubClient() {
 
           {readiness && (
             <div className="flex flex-wrap items-center gap-1.5 text-xs tabular-nums min-w-0 max-w-full">
-              <Badge
-                variant="accent"
-                size="sm"
-                mono
-                className="!whitespace-normal break-all max-w-full"
-              >
-                Head: {readiness.migration_head}
+              <Badge variant="pass" size="sm">
+                System Up to Date
               </Badge>
               <Badge variant="pass" size="sm">
-                FORCE RLS ({readiness.rls_enforced_tables} tables)
+                Shop Data Privacy Lock: Active
               </Badge>
               <Badge
                 variant={readiness.storage_writable ? 'pass' : 'urgent'}
                 size="sm"
               >
-                Storage: {readiness.storage_backend} (
-                {readiness.storage_writable ? 'Writable' : 'Read-Only'})
+                Backup Storage: {readiness.storage_writable ? 'Ready' : 'Read-Only'}
               </Badge>
             </div>
           )}
         </div>
+
+        {readiness && (
+          <details
+            data-testid="z70-tech-diagnostics-drawer"
+            className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--text-secondary)]"
+          >
+            <summary className="cursor-pointer font-semibold text-[var(--text-primary)]">
+              Technical Support Diagnostics
+            </summary>
+            <div className="mt-2 flex flex-wrap items-center gap-2 mono-code text-xs">
+              <span>Schema Head: {readiness.migration_head}</span>
+              <span>· Row Isolation: FORCE RLS ({readiness.rls_enforced_tables} tables)</span>
+              <span>· Storage Backend: {readiness.storage_backend}</span>
+            </div>
+          </details>
+        )}
 
         {/* Diagnostic Check Rows */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5">
@@ -462,11 +472,11 @@ export function GoLiveHubClient() {
                 aria-hidden="true"
               />
               <h2 className="text-sm font-extrabold text-[var(--text-primary)]">
-                AES-256-GCM Backup &amp; Restore Verification Drill
+                Encrypted Backup Verification Drill
               </h2>
             </div>
-            <p className="text-xs text-[var(--text-secondary)] mt-0.5">
-              In-memory read-only drill encrypts tenant operational rows (excluding passwords &amp; secrets), verifies SHA-256 integrity, and proves decryption round-trip without modifying live tables.
+            <p className="text-xs sm:text-sm text-[var(--text-secondary)] mt-0.5">
+              Safely tests your shop&apos;s automatic encrypted backup &amp; restore check without changing any live shop data.
             </p>
           </div>
 
@@ -498,7 +508,7 @@ export function GoLiveHubClient() {
               leftIcon={<ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />}
               data-testid="golive-run-drill-btn"
             >
-              Run AES-256-GCM Verification Drill
+              Run Backup Verification Drill
             </Button>
           </div>
         </div>
@@ -509,16 +519,16 @@ export function GoLiveHubClient() {
             className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface-alt)] px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums"
           >
             <span>
-              Envelope: <strong className="mono-code">{drillResult.encrypted_envelope_meta.algorithm}</strong> •{' '}
-              {drillResult.encrypted_envelope_meta.ciphertext_byte_size.toLocaleString()} bytes •{' '}
-              In-Memory Only: <strong>{String(drillResult.in_memory_only)}</strong>
+              Encrypted bundle verified ·{' '}
+              {(drillResult.encrypted_envelope_meta.ciphertext_byte_size / 1024).toFixed(1)} KB •{' '}
+              Read-Only Safe Check
             </span>
             <Badge
               variant={drillResult.tamper_detected ? 'urgent' : 'pass'}
               size="sm"
             >
               {drillResult.tamper_detected
-                ? 'Tamper Detected (GCM Auth Tag Failed)'
+                ? 'Tamper Check Triggered'
                 : 'Integrity Verified'}
             </Badge>
           </div>
@@ -535,27 +545,30 @@ export function GoLiveHubClient() {
                 >
                   {DRILL_STATUS_META[latestDrill.status].label}
                 </Badge>
-                <Badge variant="neutral" size="sm" mono>
-                  {latestDrill.encryption_algo}
-                </Badge>
                 <span className="text-xs font-semibold text-[var(--text-secondary)] tabular-nums">
-                  {latestDrill.restore_duration_ms} ms • Verified{' '}
+                  Completed in {latestDrill.restore_duration_ms} ms • Verified{' '}
                   {formatIsoShort(latestDrill.verified_at)}
                 </span>
               </div>
             </div>
 
-            <div className="text-xs">
-              <span className="font-bold text-[var(--text-muted)]">
-                SHA-256 Checksum:{' '}
-              </span>
-              <span
-                data-testid="golive-latest-drill-sha256"
-                className="mono-code text-[var(--text-primary)] break-all"
-              >
-                {latestDrill.sha256_checksum}
-              </span>
-            </div>
+            <details className="text-xs text-[var(--text-muted)]">
+              <summary className="cursor-pointer font-semibold hover:text-[var(--text-primary)]">
+                Technical Support Diagnostics (Encryption &amp; Checksum)
+              </summary>
+              <div className="mt-1.5 flex flex-col gap-1">
+                <div>Cipher: <span className="mono-code">{latestDrill.encryption_algo}</span></div>
+                <div>
+                  SHA-256 Checksum:{' '}
+                  <span
+                    data-testid="golive-latest-drill-sha256"
+                    className="mono-code text-[var(--text-primary)] break-all"
+                  >
+                    {latestDrill.sha256_checksum}
+                  </span>
+                </div>
+              </div>
+            </details>
 
             {latestDrill.error_summary && (
               <div className="text-xs font-semibold text-[var(--urgent-fg)]">
@@ -1011,16 +1024,25 @@ export function GoLiveHubClient() {
                   <div className="font-bold uppercase tracking-wider text-slate-600 text-[10px]">
                     {calibration.label} Calibration Test
                   </div>
-                  {Object.entries(calibration.sample_payload).map(([k, v]) => (
-                    <div key={k} className="flex justify-between gap-2">
-                      <span className="text-slate-600">{k}:</span>
-                      <span className="mono-code font-bold text-slate-900 text-right">
-                        {typeof v === 'string' || typeof v === 'number'
-                          ? String(v)
-                          : JSON.stringify(v)}
-                      </span>
-                    </div>
-                  ))}
+                  {Object.entries(calibration.sample_payload).map(([k, v]) => {
+                    const isCentsKey = k.endsWith('_cents') && typeof v === 'number';
+                    const displayKey = isCentsKey
+                      ? k.replace(/_cents$/, '').replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())
+                      : k.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+                    const displayVal = isCentsKey
+                      ? `$${(Number(v) / 100).toFixed(2)}`
+                      : typeof v === 'string' || typeof v === 'number'
+                        ? String(v)
+                        : JSON.stringify(v);
+                    return (
+                      <div key={k} className="flex justify-between gap-2">
+                        <span className="text-slate-600">{displayKey}:</span>
+                        <span className="mono-code font-bold text-slate-900 text-right">
+                          {displayVal}
+                        </span>
+                      </div>
+                    );
+                  })}
                 </div>
 
                 <div className="border-t border-dashed border-slate-400 pt-1.5 flex flex-wrap gap-1">

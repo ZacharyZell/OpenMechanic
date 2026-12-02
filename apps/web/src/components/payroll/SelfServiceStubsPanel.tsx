@@ -202,14 +202,14 @@ export function SelfServiceStubsPanel({
                     {getPayPlanLabel(detail.pay_plan_type)}
                   </div>
                   {detail.plan_summary.commission_basis && (
-                    <div className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                    <div className="text-xs text-[var(--text-muted)] mt-0.5">
                       Commission Basis: {getCommissionBasisLabel(detail.plan_summary.commission_basis)} (
                       {formatBpsAsPercentBigInt(detail.plan_summary.commission_rate_bps, 2)})
                     </div>
                   )}
                 </div>
                 <div className="text-right tabular-nums">
-                  <div className="text-[11px] font-semibold uppercase text-[var(--text-muted)]">
+                  <div className="text-xs font-semibold uppercase text-[var(--text-muted)]">
                     Gross Pay
                   </div>
                   <div className="text-xl font-extrabold text-[var(--text-primary)]">
@@ -218,50 +218,50 @@ export function SelfServiceStubsPanel({
                 </div>
               </div>
 
-              {/* CA § 226.2 Separated Time Metrics */}
+              {/* Separated Time & Pay Metrics */}
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 tabular-nums">
                 <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2">
-                  <div className="text-[11px] text-[var(--text-muted)] font-semibold">
-                    Flagged Hrs
+                  <div className="text-xs text-[var(--text-muted)] font-semibold">
+                    Flat-Rate Hours Flagged
                   </div>
                   <div className="text-sm font-bold text-[var(--accent-primary)]">
                     {formatHoursNumberBigInt(detail.flagged_hours)}h
                   </div>
                 </div>
                 <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2">
-                  <div className="text-[11px] text-[var(--text-muted)] font-semibold">
-                    Productive
+                  <div className="text-xs text-[var(--text-muted)] font-semibold">
+                    Hours Clocked (Prod.)
                   </div>
                   <div className="text-sm font-bold text-[var(--text-primary)]">
                     {formatMinutesAsHoursBigInt(detail.productive_minutes)}h
                   </div>
                 </div>
                 <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2">
-                  <div className="text-[11px] text-[var(--text-muted)] font-semibold">
-                    Non-Prod
+                  <div className="text-xs text-[var(--text-muted)] font-semibold">
+                    Shop / Non-Prod Time
                   </div>
                   <div className="text-sm font-bold text-[var(--text-primary)]">
                     {formatMinutesAsHoursBigInt(detail.non_productive_minutes)}h
                   </div>
                 </div>
                 <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2">
-                  <div className="text-[11px] text-[var(--text-muted)] font-semibold">
-                    Rest Break
+                  <div className="text-xs text-[var(--text-muted)] font-semibold">
+                    Paid Rest Breaks
                   </div>
                   <div className="text-sm font-bold text-[var(--text-primary)]">
                     {detail.rest_break_minutes}m
                   </div>
                 </div>
                 <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2">
-                  <div className="text-[11px] text-[var(--text-muted)] font-semibold">
-                    Unpaid Meal
+                  <div className="text-xs text-[var(--text-muted)] font-semibold">
+                    Unpaid Meal Breaks
                   </div>
                   <div className="text-sm font-bold text-[var(--text-primary)]">
                     {detail.unpaid_meal_minutes}m
                   </div>
                 </div>
                 <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2">
-                  <div className="text-[11px] text-[var(--text-muted)] font-semibold">
+                  <div className="text-xs text-[var(--text-muted)] font-semibold">
                     Efficiency
                   </div>
                   <div className="text-sm font-bold text-[var(--pass-fg)]">
@@ -320,7 +320,7 @@ export function SelfServiceStubsPanel({
                             <div className="font-semibold text-[var(--text-primary)]">
                               {job.job_title}
                             </div>
-                            <div className="text-[11px] text-[var(--text-secondary)]">
+                            <div className="text-xs text-[var(--text-secondary)]">
                               {job.vehicle_label}
                               {job.override_reason ? ` · ${job.override_reason}` : ''}
                             </div>

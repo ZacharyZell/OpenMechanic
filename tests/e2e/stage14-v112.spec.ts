@@ -278,6 +278,10 @@ describe('V1.12 Automotive Data Hub, NHTSA Bulk TSBs, Wholesaler Punchout & Comm
 
     try {
       await loginOwner(page, webUrl);
+      const moreTools = page.getByTestId('sidebar-more-tools-toggle');
+      if (await moreTools.isVisible() && (await moreTools.getAttribute('aria-expanded')) === 'false') {
+        await moreTools.click();
+      }
       await page.getByTestId('nav-data-hub').click();
       await page.waitForURL('**/counter/data-hub');
 

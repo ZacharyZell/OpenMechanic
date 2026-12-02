@@ -15,8 +15,15 @@ import type {
   OldPartsReturnPref,
   TeardownMeta,
 } from '@openmechanic/contracts';
-import { Badge, Button, Input, Select } from '@/components/ui';
+import { Badge, Button, CurrencyInput, Input, Select } from '@/components/ui';
 import { formatCents } from '@/lib/api-client';
+import {
+  AUTH_CHANNEL_LABELS,
+  OLD_PARTS_PREF_LABELS,
+  formatEnumDisplayLabel,
+  formatUsPhoneDisplay,
+  normalizeUsPhoneToE164,
+} from '@/lib/display-labels';
 import type { NormalizedRoDetail } from './ro-types';
 
 export interface RoBarLockBannerProps {
@@ -25,6 +32,8 @@ export interface RoBarLockBannerProps {
   onToggleTeardown: (enabled: boolean, meta: TeardownMeta) => Promise<void>;
   onSaveTeardownMeta: (meta: TeardownMeta) => Promise<void>;
   onSendApproval: (teardownMeta?: TeardownMeta) => Promise<void>;
+  onCopyApprovalLink?: () => Promise<void>;
+  onPreviewCustomer?: () => Promise<void>;
   onRecordManualAuth: (input: {
     ro_revision_id: string;
     channel: AuthorizationChannel;
@@ -56,6 +65,8 @@ export function RoBarLockBanner({
   onToggleTeardown,
   onSaveTeardownMeta,
   onSendApproval,
+  onCopyApprovalLink,
+  onPreviewCustomer,
   onRecordManualAuth,
 }: RoBarLockBannerProps) {
   const { ro, shop, revisions, financials, authorizations, customer } = detail;
@@ -66,14 +77,14 @@ export function RoBarLockBanner({
   const latestSentRev = revisions.find((r) => r.status === 'SENT');
   const latestAuthEvent = authorizations[0];
 
-  const [teardownCost, setTeardownCost] = useState(
-    centsToDollarInput(ro.teardown_meta_jsonb?.teardown_cost_cents),
+  const [teardownCostCents, setTeardownCostCents] = useState(
+    ro.teardown_meta_jsonb?.teardown_cost_cents ?? 0,
   );
-  const [reassemblyCost, setReassemblyCost] = useState(
-    centsToDollarInput(ro.teardown_meta_jsonb?.reassembly_cost_cents),
+  const [reassemblyCostCents, setReassemblyCostCents] = useState(
+    ro.teardown_meta_jsonb?.reassembly_cost_cents ?? 0,
   );
-  const [destroyedPartsCost, setDestroyedPartsCost] = useState(
-    centsToDollarInput(ro.teardown_meta_jsonb?.destroyed_parts_cents),
+  const [destroyedPartsCostCents, setDestroyedPartsCostCents] = useState(
+    ro.teardown_meta_jsonb?.destroyed_parts_cents ?? 0,
   );
   const [maxReassemblyHours, setMaxReassemblyHours] = useState(
     String(ro.teardown_meta_jsonb?.max_reassembly_hours ?? 1.5),
@@ -92,20 +103,16 @@ export function RoBarLockBanner({
       '',
   );
   const [authorizerContact, setAuthorizerContact] = useState(
-    customer.phone_e164 ?? customer.email ?? '',
+    formatUsPhoneDisplay(customer.phone_e164) || customer.email || '',
   );
   const [oldPartsAck, setOldPartsAck] = useState<OldPartsReturnPref>(
     ro.old_parts_return_pref,
   );
 
   useEffect(() => {
-    setTeardownCost(centsToDollarInput(ro.teardown_meta_jsonb?.teardown_cost_cents));
-    setReassemblyCost(
-      centsToDollarInput(ro.teardown_meta_jsonb?.reassembly_cost_cents),
-    );
-    setDestroyedPartsCost(
-      centsToDollarInput(ro.teardown_meta_jsonb?.destroyed_parts_cents),
-    );
+    setTeardownCostCents(ro.teardown_meta_jsonb?.teardown_cost_cents ?? 0);
+    setReassemblyCostCents(ro.teardown_meta_jsonb?.reassembly_cost_cents ?? 0);
+    setDestroyedPartsCostCents(ro.teardown_meta_jsonb?.destroyed_parts_cents ?? 0);
     setMaxReassemblyHours(
       String(ro.teardown_meta_jsonb?.max_reassembly_hours ?? 1.5),
     );
@@ -115,9 +122,9 @@ export function RoBarLockBanner({
   function buildTeardownMeta(): TeardownMeta {
     const hours = Number.parseFloat(maxReassemblyHours);
     return {
-      teardown_cost_cents: dollarInputToCents(teardownCost),
-      reassembly_cost_cents: dollarInputToCents(reassemblyCost),
-      destroyed_parts_cents: dollarInputToCents(destroyedPartsCost),
+      teardown_cost_cents: Math.max(0, teardownCostCents),
+      reassembly_cost_cents: Math.max(0, reassemblyCostCents),
+      destroyed_parts_cents: Math.max(0, destroyedPartsCostCents),
       max_reassembly_hours: Number.isFinite(hours) && hours >= 0 ? hours : 0,
       non_restorable_ack: nonRestorableAck,
     };
@@ -140,7 +147,7 @@ export function RoBarLockBanner({
     <section
       aria-label="BAR estimate authorization and revision lock"
       data-testid="z3-bar-lock"
-      className={`rounded-lg border-2 px-3.5 py-3 flex flex-col gap-2.5 ${bannerTone}`}
+      className={`min-w-0 w-full max-w-full rounded-lg border-2 px-3.5 py-3 flex flex-col gap-2.5 ${bannerTone}`}
     >
       <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex flex-wrap items-center gap-2 min-w-0">
@@ -185,7 +192,7 @@ export function RoBarLockBanner({
               {requiresReauth &&
                 ` · Proposed: ${formatCents(financials.grand_total_cents)} (+${formatCents(barCeiling.overage_cents)} overrun)`}
               {latestAuthEvent &&
-                ` · By ${latestAuthEvent.authorizer_name} (${latestAuthEvent.channel})`}
+                ` · By ${latestAuthEvent.authorizer_name} (${formatEnumDisplayLabel(AUTH_CHANNEL_LABELS, latestAuthEvent.channel)})`}
             </span>
           ) : (
             <span className="text-xs font-medium">
@@ -208,7 +215,7 @@ export function RoBarLockBanner({
               data-testid="bar-teardown-toggle"
               className="h-3.5 w-3.5 accent-[var(--accent-solid)]"
             />
-            <span>Teardown (16 CCR § 3353)</span>
+            <span>Teardown Estimate Disclosures</span>
           </label>
 
           {latestSentRev && (
@@ -224,28 +231,57 @@ export function RoBarLockBanner({
             </Button>
           )}
 
-          <Button
-            type="button"
-            variant={requiresReauth ? 'urgent' : 'primary'}
-            size="compact"
-            loading={busy}
-            disabled={teardownBlocked}
-            onClick={() =>
-              void onSendApproval(ro.is_teardown ? buildTeardownMeta() : undefined)
-            }
-            leftIcon={<Send className="h-3.5 w-3.5" aria-hidden="true" />}
-            data-testid="send-customer-approval"
-          >
-            {requiresReauth
-              ? `Send Revision v${nextRevisionNum} (+${formatCents(barCeiling.overage_cents)})`
-              : activeAuthorizedRev
-                ? 'Send Supplement Approval'
-                : 'Send Customer Approval'}
-          </Button>
+          {latestSentRev && !requiresReauth ? (
+            <>
+              {onCopyApprovalLink && (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="compact"
+                  loading={busy}
+                  onClick={() => void onCopyApprovalLink()}
+                  data-testid="ro-copy-approval-link"
+                >
+                  Copy Approval Link
+                </Button>
+              )}
+              {onPreviewCustomer && (
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="compact"
+                  loading={busy}
+                  onClick={() => void onPreviewCustomer()}
+                  data-testid="ro-preview-customer-link"
+                >
+                  Preview as Customer
+                </Button>
+              )}
+            </>
+          ) : (
+            <Button
+              type="button"
+              variant={requiresReauth ? 'urgent' : 'primary'}
+              size="compact"
+              loading={busy}
+              disabled={teardownBlocked}
+              onClick={() =>
+                void onSendApproval(ro.is_teardown ? buildTeardownMeta() : undefined)
+              }
+              leftIcon={<Send className="h-3.5 w-3.5" aria-hidden="true" />}
+              data-testid="send-customer-approval"
+            >
+              {requiresReauth
+                ? `Send Revision v${nextRevisionNum} (+${formatCents(barCeiling.overage_cents)})`
+                : activeAuthorizedRev
+                  ? 'Send Supplement Approval'
+                  : 'Send Customer Approval'}
+            </Button>
+          )}
         </div>
       </div>
 
-      {/* 16 CCR § 3353(c) 5-Field Teardown Panel */}
+      {/* Mandatory Teardown Disclosures (5 Fields) */}
       {ro.is_teardown && (
         <div
           data-testid="bar-teardown-panel"
@@ -253,7 +289,7 @@ export function RoBarLockBanner({
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-bold uppercase tracking-wide text-[var(--text-primary)]">
-              16 CCR § 3353(c) Mandatory Teardown Disclosures (5 Fields)
+              Mandatory Teardown Disclosures (5 Fields · 16 CCR § 3353(c))
             </span>
             <Button
               type="button"
@@ -267,34 +303,22 @@ export function RoBarLockBanner({
           </div>
 
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-            <Input
-              label="1. Teardown Cost ($)"
-              type="number"
-              step="0.01"
-              min="0"
-              className="tabular-nums"
-              value={teardownCost}
-              onChange={(e) => setTeardownCost(e.target.value)}
+            <CurrencyInput
+              label="1. Teardown Cost"
+              valueCents={teardownCostCents}
+              onChangeCents={(cents) => setTeardownCostCents(cents ?? 0)}
               data-testid="teardown-cost-input"
             />
-            <Input
-              label="2. Reassembly Cost ($)"
-              type="number"
-              step="0.01"
-              min="0"
-              className="tabular-nums"
-              value={reassemblyCost}
-              onChange={(e) => setReassemblyCost(e.target.value)}
+            <CurrencyInput
+              label="2. Reassembly Cost"
+              valueCents={reassemblyCostCents}
+              onChangeCents={(cents) => setReassemblyCostCents(cents ?? 0)}
               data-testid="teardown-reassembly-input"
             />
-            <Input
-              label="3. Destroyed Parts ($)"
-              type="number"
-              step="0.01"
-              min="0"
-              className="tabular-nums"
-              value={destroyedPartsCost}
-              onChange={(e) => setDestroyedPartsCost(e.target.value)}
+            <CurrencyInput
+              label="3. Destroyed Parts"
+              valueCents={destroyedPartsCostCents}
+              onChangeCents={(cents) => setDestroyedPartsCostCents(cents ?? 0)}
               data-testid="teardown-destroyed-input"
             />
             <Input
@@ -367,16 +391,19 @@ export function RoBarLockBanner({
               placeholder="+14155550199"
             />
             <Select
-              label="Old Parts Ack"
+              label="Old Parts Return"
               value={oldPartsAck}
               onChange={(e) =>
                 setOldPartsAck(e.target.value as OldPartsReturnPref)
               }
               options={[
-                { value: 'NOT_REQUESTED', label: 'Not Requested' },
-                { value: 'RETURN_REQUESTED', label: 'Return Requested' },
-                { value: 'WAIVED', label: 'Waived' },
-                { value: 'EXEMPT_CORE_OR_WARRANTY', label: 'Core/Warranty Exempt' },
+                { value: 'NOT_REQUESTED', label: OLD_PARTS_PREF_LABELS.NOT_REQUESTED },
+                { value: 'RETURN_REQUESTED', label: OLD_PARTS_PREF_LABELS.RETURN_REQUESTED },
+                { value: 'WAIVED', label: OLD_PARTS_PREF_LABELS.WAIVED },
+                {
+                  value: 'EXEMPT_CORE_OR_WARRANTY',
+                  label: OLD_PARTS_PREF_LABELS.EXEMPT_CORE_OR_WARRANTY,
+                },
               ]}
             />
           </div>
@@ -400,7 +427,9 @@ export function RoBarLockBanner({
                   ro_revision_id: latestSentRev.id,
                   channel: authChannel,
                   authorizer_name: authorizerName.trim(),
-                  authorizer_contact: authorizerContact.trim(),
+                  authorizer_contact:
+                    normalizeUsPhoneToE164(authorizerContact) ??
+                    authorizerContact.trim(),
                   old_parts_return_ack: oldPartsAck,
                 });
                 setShowManualAuth(false);

@@ -11,7 +11,6 @@ import {
   MessageSquare,
   Plus,
   RefreshCw,
-  Send,
 } from 'lucide-react';
 import type { Customer, Vehicle } from '@openmechanic/contracts';
 import {
@@ -29,19 +28,13 @@ import {
   ApiError,
   apiFetch,
   appointmentsApi,
-  commsApi,
   getEventsStreamUrl,
   intakeApi,
   scheduleApi,
   settingsApi,
   type AppointmentRecord,
   type AppointmentStatus,
-  type CustomerMessageRecord,
-  type MessageChannel,
-  type MessageDirection,
-  type TeamMemberSummary,
 } from '@/lib/api-client';
-import { buildCrossPlatformSmsUri } from '@/lib/platform';
 
 interface BayCapacityStat {
   bay_label: string;
@@ -70,11 +63,7 @@ export default function ScheduleAndCommsPage() {
   const [draggedApptId, setDraggedApptId] = useState<string | null>(null);
   const [timelineDropSlot, setTimelineDropSlot] = useState<string | null>(null);
 
-  const [messages, setMessages] = useState<CustomerMessageRecord[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
-  const [unreadOnly, setUnreadOnly] = useState(false);
-  const [advisorFilter, setAdvisorFilter] = useState('ALL');
-  const [team, setTeam] = useState<TeamMemberSummary[]>([]);
 
   // Book Appointment modal state
   const [bookModalOpen, setBookModalOpen] = useState(false);
@@ -94,18 +83,11 @@ export default function ScheduleAndCommsPage() {
   const [bookWaiter, setBookWaiter] = useState(false);
   const [bookConcern, setBookConcern] = useState('');
 
-  // Comms composer state
-  const [msgCustomerId, setMsgCustomerId] = useState('');
-  const [msgChannel, setMsgChannel] = useState<MessageChannel>('SMS');
-  const [msgDirection, setMsgDirection] = useState<MessageDirection>('OUTBOUND');
-  const [msgBody, setMsgBody] = useState('');
-  const [lastSmsUri, setLastSmsUri] = useState<string | null>(null);
-
   const loadScheduleAndComms = useCallback(async () => {
     setLoading(true);
     setErrorMsg(null);
     try {
-      const [apptRes, reqRes, msgRes, custRes, teamRes, settingsRes] =
+      const [apptRes, reqRes, inboxRes, custRes, settingsRes] =
         await Promise.all([
           apiFetch<{
             appointments: AppointmentRecord[];
@@ -116,23 +98,10 @@ export default function ScheduleAndCommsPage() {
           apiFetch<{ appointments: AppointmentRecord[] }>(
             '/v1/appointments?status=REQUESTED',
           ).catch(() => ({ appointments: [] as AppointmentRecord[] })),
-          apiFetch<{
-            messages: CustomerMessageRecord[];
-            unread_count?: number;
-          }>(
-            `/v1/messages${
-              unreadOnly || advisorFilter !== 'ALL'
-                ? `?${new URLSearchParams({
-                    ...(unreadOnly ? { unread_only: 'true' } : {}),
-                    ...(advisorFilter !== 'ALL'
-                      ? { advisor_id: advisorFilter }
-                      : {}),
-                  }).toString()}`
-                : ''
-            }`,
-          ),
+          apiFetch<{ total_unread?: number; unread_threads_count?: number }>(
+            '/v1/inbox/threads',
+          ).catch(() => ({ total_unread: 0, unread_threads_count: 0 })),
           intakeApi.listCustomers().catch(() => ({ customers: [] })),
-          settingsApi.getTeam().catch(() => ({ team: [] })),
           settingsApi.getSettings().catch(() => null),
         ]);
 
@@ -145,27 +114,24 @@ export default function ScheduleAndCommsPage() {
       if (maybeSlug) {
         setPublicSlug(maybeSlug);
       }
-      setMessages(msgRes.messages ?? []);
-      setUnreadCount(Number(msgRes.unread_count ?? 0));
+      setUnreadCount(
+        Number(inboxRes.total_unread ?? inboxRes.unread_threads_count ?? 0),
+      );
       setCustomers(custRes.customers ?? []);
-      setTeam(teamRes.team ?? []);
 
       if (!bookCustomerId && custRes.customers[0]) {
         setBookCustomerId(custRes.customers[0].id);
-      }
-      if (!msgCustomerId && custRes.customers[0]) {
-        setMsgCustomerId(custRes.customers[0].id);
       }
     } catch (err) {
       setErrorMsg(
         err instanceof ApiError
           ? err.message
-          : 'Unable to load schedule & comms inbox.',
+          : 'Unable to load shop schedule.',
       );
     } finally {
       setLoading(false);
     }
-  }, [statusFilter, unreadOnly, advisorFilter, bookCustomerId, msgCustomerId]);
+  }, [statusFilter, bookCustomerId]);
 
   useEffect(() => {
     void loadScheduleAndComms();
@@ -201,6 +167,7 @@ export default function ScheduleAndCommsPage() {
     source.addEventListener('appointment.updated', refresh);
     source.addEventListener('schedule.request_created', refresh);
     source.addEventListener('comms.message_created', refresh);
+    source.addEventListener('inbox.updated', refresh);
     return () => source.close();
   }, [loadScheduleAndComms]);
 
@@ -338,44 +305,16 @@ export default function ScheduleAndCommsPage() {
     }
   }
 
-  async function handleSendMessage(e: React.FormEvent) {
-    e.preventDefault();
-    if (!msgCustomerId || !msgBody.trim()) return;
-    setBusy(true);
-    setErrorMsg(null);
-    try {
-      const res = await commsApi.sendMessage({
-        customer_id: msgCustomerId,
-        channel: msgChannel,
-        direction: msgDirection,
-        body: msgBody.trim(),
-      });
-      const selectedCust = customers.find((c) => c.id === msgCustomerId);
-      setLastSmsUri(
-        res.smsShareUri ??
-          buildCrossPlatformSmsUri(selectedCust?.phone_e164 ?? '', msgBody.trim()),
-      );
-      setMsgBody('');
-      await loadScheduleAndComms();
-    } catch (err) {
-      setErrorMsg(
-        err instanceof ApiError ? err.message : 'Failed to record message.',
-      );
-    } finally {
-      setBusy(false);
-    }
-  }
-
   return (
     <div data-testid="z14-schedule-comms" className="flex flex-col gap-4 min-w-0">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-lg sm:text-xl font-bold text-[var(--text-primary)] flex items-center gap-2">
             <CalendarClock className="h-5 w-5 text-[var(--accent-primary)]" aria-hidden="true" />
-            <span>Bay Schedule &amp; 2-Way Advisor Comms Inbox</span>
+            <span>Appointments &amp; Bay Schedule</span>
           </h1>
-          <p className="text-xs text-[var(--text-secondary)]">
-            Monitor bay capacity, book appointments, 1-click check-in into active ROs, and manage advisor-routed SMS/call threads.
+          <p className="text-xs sm:text-sm text-[var(--text-secondary)]">
+            Track bay capacity, confirm online booking requests, and check customers in with 1 click.
           </p>
         </div>
 
@@ -410,6 +349,14 @@ export default function ScheduleAndCommsPage() {
               List
             </button>
           </div>
+          <Link
+            href="/counter/inbox"
+            data-testid="schedule-open-sms-inbox-link"
+            className="min-h-[34px] px-3 py-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-alt)] text-xs font-bold text-[var(--text-primary)] inline-flex items-center gap-1.5"
+          >
+            <MessageSquare className="h-3.5 w-3.5 text-[var(--accent-primary)]" aria-hidden="true" />
+            <span>Open SMS Inbox ({unreadCount} Unread)</span>
+          </Link>
           <Button
             type="button"
             variant="secondary"
@@ -642,9 +589,9 @@ export default function ScheduleAndCommsPage() {
         )}
       </Card>
 
-      {/* Main Split: Appointments (7 cols) + Advisor Comms Inbox (5 cols) */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-        <Card density="compact" padding="md" className="lg:col-span-7 flex flex-col gap-3">
+      {/* Main Schedule View */}
+      <div className="grid grid-cols-1 gap-4 items-start">
+        <Card density="compact" padding="md" className="flex flex-col gap-3">
           <CardHeader className="mb-0">
             <CardTitle>Appointments ({appointments.length})</CardTitle>
             <div className="flex flex-wrap gap-1.5">
@@ -896,183 +843,6 @@ export default function ScheduleAndCommsPage() {
               ))}
             </div>
           )}
-        </Card>
-
-        {/* Advisor-Routed 2-Way SMS / Comms Inbox */}
-        <Card density="compact" padding="md" className="lg:col-span-5 flex flex-col gap-3">
-          <CardHeader className="mb-0">
-            <div className="flex items-center gap-2">
-              <MessageSquare className="h-4 w-4 text-[var(--accent-primary)]" />
-              <CardTitle>Advisor Comms Inbox</CardTitle>
-            </div>
-            <Badge variant={unreadCount > 0 ? 'urgent' : 'pass'} size="sm">
-              {unreadCount} Unread
-            </Badge>
-          </CardHeader>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setUnreadOnly((prev) => !prev)}
-              className={[
-                'min-h-[32px] px-2.5 rounded border text-xs font-semibold cursor-pointer',
-                unreadOnly
-                  ? 'bg-[var(--accent-solid)] text-[var(--accent-solid-fg)] border-[var(--accent-solid)]'
-                  : 'bg-[var(--bg-canvas)] text-[var(--text-secondary)] border-[var(--border-subtle)]',
-              ].join(' ')}
-            >
-              Unread Only
-            </button>
-            <select
-              value={advisorFilter}
-              onChange={(e) => setAdvisorFilter(e.target.value)}
-              aria-label="Filter messages by advisor"
-              className="flex-1 min-h-[32px] px-2 rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-xs"
-            >
-              <option value="ALL">All Advisors</option>
-              {team.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.full_name} ({m.role_code})
-                </option>
-              ))}
-            </select>
-          </div>
-
-          {/* Message Feed */}
-          <div className="max-h-72 overflow-y-auto flex flex-col gap-2">
-            {messages.length === 0 ? (
-              <div className="py-6 text-center text-xs text-[var(--text-muted)]">
-                No customer messages match filter.
-              </div>
-            ) : (
-              messages.map((m) => (
-                <div
-                  key={m.id}
-                  data-testid={`comms-msg-${m.id}`}
-                  className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5 flex flex-col gap-1 text-xs"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-1">
-                    <div className="flex items-center gap-1.5">
-                      <Badge
-                        variant={m.direction === 'INBOUND' ? 'monitor' : 'accent'}
-                        size="sm"
-                      >
-                        {m.direction}
-                      </Badge>
-                      <Badge variant="outline" mono size="sm">
-                        {m.channel}
-                      </Badge>
-                      <span className="font-bold">
-                        {m.customer_name ?? 'Customer'}
-                      </span>
-                    </div>
-                    {m.ro_id && m.ro_number && (
-                      <Link
-                        href={`/counter/ro/${m.ro_id}`}
-                        className="mono-code text-[11px] font-bold text-[var(--accent-primary)] hover:underline"
-                      >
-                        RO #{m.ro_number}
-                      </Link>
-                    )}
-                  </div>
-                  <p className="text-[var(--text-primary)]">{m.body}</p>
-                  <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
-                    <span>{new Date(m.created_at).toLocaleString()}</span>
-                    {!m.read_at && (
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          await commsApi.markRead(m.id);
-                          await loadScheduleAndComms();
-                        }}
-                        className="text-[var(--accent-primary)] font-semibold hover:underline cursor-pointer"
-                      >
-                        Mark Read
-                      </button>
-                    )}
-                  </div>
-                </div>
-              ))
-            )}
-          </div>
-
-          {/* Send / Log Message Form */}
-          <form
-            onSubmit={(e) => void handleSendMessage(e)}
-            className="pt-2 border-t border-[var(--border-subtle)] flex flex-col gap-2"
-          >
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-              <Select
-                label="Customer"
-                value={msgCustomerId}
-                onChange={(e) => setMsgCustomerId(e.target.value)}
-                data-testid="comms-customer-select"
-                options={
-                  customers.length > 0
-                    ? customers.map((c) => ({
-                        value: c.id,
-                        label:
-                          c.company_name ||
-                          [c.first_name, c.last_name].filter(Boolean).join(' ') ||
-                          'Customer',
-                      }))
-                    : [{ value: '', label: 'No customers' }]
-                }
-              />
-              <Select
-                label="Channel"
-                value={msgChannel}
-                onChange={(e) => setMsgChannel(e.target.value as MessageChannel)}
-                options={[
-                  { value: 'SMS', label: 'SMS' },
-                  { value: 'CALL_NOTE', label: 'Phone Call Note' },
-                  { value: 'EMAIL', label: 'Email' },
-                ]}
-              />
-              <Select
-                label="Direction"
-                value={msgDirection}
-                onChange={(e) =>
-                  setMsgDirection(e.target.value as MessageDirection)
-                }
-                options={[
-                  { value: 'OUTBOUND', label: 'Outbound' },
-                  { value: 'INBOUND', label: 'Inbound' },
-                ]}
-              />
-            </div>
-
-            <div className="flex gap-2 items-end">
-              <div className="flex-1">
-                <Input
-                  value={msgBody}
-                  onChange={(e) => setMsgBody(e.target.value)}
-                  placeholder="Write SMS update or call summary..."
-                  data-testid="comms-body-input"
-                />
-              </div>
-              <Button
-                type="submit"
-                variant="primary"
-                size="md"
-                loading={busy}
-                disabled={!msgCustomerId || !msgBody.trim()}
-                leftIcon={<Send className="h-4 w-4" aria-hidden="true" />}
-                data-testid="comms-send-btn"
-              >
-                Send
-              </Button>
-            </div>
-
-            {lastSmsUri && (
-              <a
-                href={lastSmsUri}
-                className="text-xs font-semibold text-[var(--accent-primary)] hover:underline"
-              >
-                Open in OS Messages app (sms:) →
-              </a>
-            )}
-          </form>
         </Card>
       </div>
 

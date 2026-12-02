@@ -24,18 +24,24 @@ export function OutboxHeaderButton() {
     <Button
       variant={failedCount > 0 || conflictCount > 0 ? 'urgent' : totalAttention > 0 ? 'monitor' : 'secondary'}
       size="touch"
+      className="min-h-[44px] px-2.5 sm:px-4"
       onClick={() => setDrawerOpen(true)}
       data-testid="outbox-trigger-btn"
       aria-label={`Open media outbox (${totalAttention} pending)`}
       leftIcon={<CloudUpload className="h-4 w-4" aria-hidden="true" />}
     >
-      <span className="tabular-nums">
+      <span className="hidden sm:inline tabular-nums">
         {isSyncing
           ? `Syncing (${totalAttention})`
           : totalAttention > 0
             ? `Outbox (${totalAttention})`
             : 'Outbox'}
       </span>
+      {totalAttention > 0 && (
+        <span className="sm:hidden tabular-nums text-[13px] font-bold">
+          {totalAttention}
+        </span>
+      )}
     </Button>
   );
 }

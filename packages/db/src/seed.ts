@@ -1,4 +1,8 @@
 import { createHash } from 'node:crypto';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { deflateSync } from 'node:zlib';
 import type { Pool, PoolClient } from 'pg';
 import { NHTSA_ODI_TSB_SAMPLES } from './data/nhtsa-tsb-sample.js';
 import { US_MAINTENANCE_SCHEDULES } from './data/maintenance-schedules.js';
@@ -1304,10 +1308,10 @@ export async function seedGenuineMotorsDemoExtras(pool: Pool, seed: SeedResult):
           rr: { tread_32nds: 3, pressure_psi: 31, dot_code: '1922' },
         },
         brakes: {
-          fl_mm: 8,
-          fr_mm: 8,
-          rl_mm: 3,
-          rr_mm: 3,
+          fl_mm: 2,
+          fr_mm: 2,
+          rl_mm: 5,
+          rr_mm: 5,
         },
         battery: {
           measured_cca: 610,
@@ -1320,7 +1324,12 @@ export async function seedGenuineMotorsDemoExtras(pool: Pool, seed: SeedResult):
       await client.query(
         `UPDATE inspections
          SET measurements_jsonb = $1::jsonb
-         WHERE id = $2 AND shop_id = $3 AND measurements_jsonb = '{}'::jsonb`,
+         WHERE id = $2
+           AND shop_id = $3
+           AND (
+             measurements_jsonb = '{}'::jsonb
+             OR measurements_jsonb->'brakes'->>'fl_mm' = '8'
+           )`,
         [JSON.stringify(measurementsPayload), ro1001InspectionId, seed.shopAId],
       );
 
@@ -2139,7 +2148,7 @@ export async function seedGenuineMotorsDemoExtras(pool: Pool, seed: SeedResult):
         model: 'Accord',
         engine: '1.5L Turbo I4',
         oilViscosity: '0W-20 Full Synthetic',
-        oilCapacityQuarts: '3.7 qt',
+        oilCapacityQuarts: '3.7',
         oilFilterPart: 'Honda 15400-PLM-A02 / WIX 57356',
         drainPlugTorque: 29,
         lugNutTorque: 80,
@@ -2157,7 +2166,7 @@ export async function seedGenuineMotorsDemoExtras(pool: Pool, seed: SeedResult):
         model: 'Civic',
         engine: '2.0L I4',
         oilViscosity: '0W-20 Full Synthetic',
-        oilCapacityQuarts: '4.4 qt',
+        oilCapacityQuarts: '4.4',
         oilFilterPart: 'Honda 15400-PLM-A02 / WIX 57356',
         drainPlugTorque: 29,
         lugNutTorque: 80,
@@ -2175,7 +2184,7 @@ export async function seedGenuineMotorsDemoExtras(pool: Pool, seed: SeedResult):
         model: 'CR-V',
         engine: '1.5L Turbo I4',
         oilViscosity: '0W-20 Full Synthetic',
-        oilCapacityQuarts: '3.7 qt',
+        oilCapacityQuarts: '3.7',
         oilFilterPart: 'Honda 15400-PLM-A02 / WIX 57356',
         drainPlugTorque: 29,
         lugNutTorque: 80,
@@ -3121,6 +3130,9 @@ export async function seedGenuineMotorsDemoExtras(pool: Pool, seed: SeedResult):
 
   // V1.24 Real-Shop Go-Live Hardening & Production Readiness
   await seedV124GoLiveDemo(pool, seed);
+
+  // V1.25 Dad-Proof UX Overhaul Data Alignment & DVI Media Fixture
+  await seedV125UxDemo(pool, seed);
 }
 
 export interface SeedV113DemoExtrasResult {
@@ -4152,7 +4164,7 @@ export async function seedV120FleetDemo(
              $1, $2, $3, $4, $5, $6,
              'Bay 3', 'AWAITING_AUTH', 62480,
              '60k PM-B chassis inspection, rear brake pad replacement, and tire rotation',
-             118500
+             118356
            ) RETURNING id`,
           [seed.shopAId, roNumber, customerId, transitVehicleId, seed.advisorAId, seed.techAId],
         )
@@ -4200,8 +4212,8 @@ export async function seedV120FleetDemo(
         parts_subtotal_cents: 52500,
         labor_subtotal_cents: 56000,
         fees_subtotal_cents: 5000,
-        tax_cents: 5000,
-        grand_total_cents: 118500,
+        tax_cents: 4856,
+        grand_total_cents: 118356,
       };
       const snapHash = createHash('sha256').update(JSON.stringify(snap)).digest('hex');
 
@@ -4212,7 +4224,7 @@ export async function seedV120FleetDemo(
            fees_subtotal_cents, tax_cents, grand_total_cents, created_by_user_id
          ) VALUES (
            $1, $2, 1, 'INITIAL_ESTIMATE', 'SENT', $3::jsonb, $4,
-           118500, 52500, 56000, 5000, 5000, 118500, $5
+           118356, 52500, 56000, 5000, 4856, 118356, $5
          )`,
         [seed.shopAId, awaitingAuthRoId, JSON.stringify(snap), snapHash, seed.advisorAId],
       );
@@ -5801,6 +5813,388 @@ export async function seedV124GoLiveDemo(
       shopAId,
       backupDrillId,
       readinessSnapshotId,
+    };
+  } catch (err) {
+    if (isPool) {
+      try {
+        await client.query('ROLLBACK');
+      } catch {
+        // ignore rollback error
+      }
+    }
+    throw err;
+  } finally {
+    if (isPool) {
+      client.release();
+    }
+  }
+}
+
+
+function crc32Png(buf: Buffer): number {
+  let crc = 0xffffffff;
+  for (let i = 0; i < buf.length; i += 1) {
+    crc ^= buf[i]!;
+    for (let bit = 0; bit < 8; bit += 1) {
+      crc = (crc & 1) !== 0 ? (crc >>> 1) ^ 0xedb88320 : crc >>> 1;
+    }
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function makePngChunk(type: string, data: Buffer): Buffer {
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(data.length, 0);
+  const typeBuf = Buffer.from(type, 'ascii');
+  const crcBuf = Buffer.alloc(4);
+  crcBuf.writeUInt32BE(crc32Png(Buffer.concat([typeBuf, data])), 0);
+  return Buffer.concat([len, typeBuf, data, crcBuf]);
+}
+
+function buildDemoBrakeInspectionPngBuffer(width = 32, height = 24): Buffer {
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 2; // RGB
+  ihdr[10] = 0;
+  ihdr[11] = 0;
+  ihdr[12] = 0;
+
+  const rowStride = 1 + width * 3;
+  const raw = Buffer.alloc(rowStride * height);
+  for (let y = 0; y < height; y += 1) {
+    const rowStart = y * rowStride;
+    raw[rowStart] = 0; // filter none
+    for (let x = 0; x < width; x += 1) {
+      const px = rowStart + 1 + x * 3;
+      const dx = x - width / 2;
+      const dy = y - height / 2;
+      const distSq = dx * dx + dy * dy;
+      if (distSq <= 64 && distSq >= 16) {
+        // Metallic brake rotor ring
+        raw[px] = 165;
+        raw[px + 1] = 175;
+        raw[px + 2] = 188;
+      } else if (x >= width / 2 + 4 && y >= 5 && y <= 18) {
+        // Red/amber brake pad wear indicator callout
+        raw[px] = 214;
+        raw[px + 1] = 69;
+        raw[px + 2] = 48;
+      } else {
+        raw[px] = 34;
+        raw[px + 1] = 42;
+        raw[px + 2] = 54;
+      }
+    }
+  }
+
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    makePngChunk('IHDR', ihdr),
+    makePngChunk('IDAT', deflateSync(raw)),
+    makePngChunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+export interface SeedV125UxDemoResult {
+  shopAId: string;
+  ro1001MediaId: string | null;
+  flagEntriesSeeded: number;
+}
+
+/**
+ * Idempotently aligns demo fixtures for V1.25 Dad-Proof UX:
+ * 1. Ensures RO #1001 Front Brake DVI item has >= 1 UPLOADED PNG inspection_media photo.
+ * 2. Syncs RO #1001 ro_revisions CA 9.25% parts tax (tax_cents = 20581, grand_total_cents = 798081).
+ * 3. Strips duplicate ' qt' suffix in vehicle_service_specs rows if present.
+ * 4. Seeds realistic FLAT_RATE_FLAG + SHIFT_CLOCK entries for techA (~9.00h / 8.67h = ~103.8%).
+ * 5. Ensures Elena Vance (RETAIL) uses Due on Receipt (payment_terms_days = 0, net_terms_days = 0).
+ * 6. Aligns RO #1102 fleet revision tax_cents = 4856, grand_total_cents = 118356.
+ * Leaves seedTwoShops() completely untouched.
+ */
+export async function seedV125UxDemo(
+  poolOrClient: Pool | PoolClient,
+  seed?: Partial<SeedResult>,
+): Promise<SeedV125UxDemoResult> {
+  const isPool = !(
+    'release' in poolOrClient && typeof (poolOrClient as PoolClient).release === 'function'
+  );
+  const client: PoolClient = isPool
+    ? await (poolOrClient as Pool).connect()
+    : (poolOrClient as PoolClient);
+
+  try {
+    if (isPool) {
+      await client.query('BEGIN');
+    }
+
+    const shopAId =
+      seed?.shopAId ??
+      (
+        await client.query<{ id: string }>(
+          `SELECT id FROM public.shops ORDER BY created_at ASC LIMIT 1`,
+        )
+      ).rows[0]!.id;
+
+    const techAId =
+      seed?.techAId ??
+      (
+        await client.query<{ id: string }>(
+          `SELECT id FROM public.users WHERE lower(btrim(email)) = 'tech@shopa.local' LIMIT 1`,
+        )
+      ).rows[0]?.id ??
+      null;
+
+    const fiftyLineRoId =
+      seed?.fiftyLineRoId ??
+      (
+        await client.query<{ id: string }>(
+          `SELECT id FROM public.repair_orders WHERE shop_id = $1 AND ro_number = 1001 LIMIT 1`,
+          [shopAId],
+        )
+      ).rows[0]?.id ??
+      null;
+
+    // 1. Ensure RO #1001 inspection has 2mm front brake measurements & 1 real UPLOADED PNG photo
+    let ro1001MediaId: string | null = null;
+    if (fiftyLineRoId) {
+      const inspRes = await client.query<{ id: string }>(
+        `SELECT id FROM public.inspections WHERE shop_id = $1 AND ro_id = $2 ORDER BY created_at ASC LIMIT 1`,
+        [shopAId, fiftyLineRoId],
+      );
+      const inspectionId = inspRes.rows[0]?.id;
+      if (inspectionId) {
+        const frontBrakeItem = (
+          await client.query<{ id: string }>(
+            `SELECT id FROM public.inspection_items
+             WHERE shop_id = $1 AND inspection_id = $2
+               AND label ILIKE '%Front Brake%'
+             ORDER BY sort_order ASC LIMIT 1`,
+            [shopAId, inspectionId],
+          )
+        ).rows[0];
+
+        if (frontBrakeItem) {
+          const existingMedia = await client.query<{ id: string; s3_key: string }>(
+            `SELECT id, s3_key FROM public.inspection_media
+             WHERE shop_id = $1 AND inspection_id = $2 AND inspection_item_id = $3
+               AND upload_status = 'UPLOADED' AND needs_advisor_review = false
+             ORDER BY created_at ASC LIMIT 1`,
+            [shopAId, inspectionId, frontBrakeItem.id],
+          );
+
+          const pngBuf = buildDemoBrakeInspectionPngBuffer();
+          const mediaKey =
+            existingMedia.rows[0]?.s3_key ??
+            `shops/${shopAId}/inspections/${inspectionId}/demo-front-brake-pads.png`;
+
+          // Write PNG + metadata sidecar for LocalDiskMediaStore when MEDIA_STORAGE_DIR is configured
+          const candidateDirs = Array.from(
+            new Set(
+              [
+                process.env['MEDIA_STORAGE_DIR']?.trim(),
+                join(tmpdir(), 'openmechanic-media'),
+              ].filter((d): d is string => Boolean(d)),
+            ),
+          );
+          const eTag = `"${createHash('md5').update(pngBuf).digest('hex')}"`;
+          for (const baseDir of candidateDirs) {
+            try {
+              const objPath = resolve(baseDir, 'objects', mediaKey);
+              await mkdir(dirname(objPath), { recursive: true });
+              await writeFile(objPath, pngBuf);
+              await writeFile(
+                `${objPath}.meta.json`,
+                JSON.stringify({
+                  contentType: 'image/png',
+                  eTag,
+                  byteSize: pngBuf.length,
+                }),
+                'utf8',
+              );
+            } catch {
+              // ignore non-writable fallback paths
+            }
+          }
+
+          if (existingMedia.rows[0]) {
+            ro1001MediaId = existingMedia.rows[0].id;
+          } else {
+            const clientMediaUuid = createHash('sha256')
+              .update(`v125-demo-brake-photo:${shopAId}:${inspectionId}`)
+              .digest('hex')
+              .replace(
+                /^(.{8})(.{4})(.{3})(.{3})(.{12}).*$/,
+                '$1-$2-4$3-8$4-$5',
+              );
+
+            const insertedMedia = await client.query<{ id: string }>(
+              `INSERT INTO public.inspection_media (
+                 shop_id, inspection_id, inspection_item_id, client_media_uuid,
+                 media_type, s3_key, mime_type, byte_size, upload_status, needs_advisor_review
+               ) VALUES (
+                 $1, $2, $3, $4::uuid,
+                 'PHOTO', $5, 'image/png', $6, 'UPLOADED', false
+               )
+               ON CONFLICT (shop_id, client_media_uuid) DO UPDATE
+               SET upload_status = 'UPLOADED',
+                   needs_advisor_review = false
+               RETURNING id`,
+              [
+                shopAId,
+                inspectionId,
+                frontBrakeItem.id,
+                clientMediaUuid,
+                mediaKey,
+                pngBuf.length,
+              ],
+            );
+            ro1001MediaId = insertedMedia.rows[0]!.id;
+          }
+        }
+      }
+
+      // 2. Sync RO #1001 ro_revisions CA 9.25% parts tax ($205.81 -> $7,980.81 total)
+      await client.query(
+        `UPDATE public.ro_revisions
+         SET tax_cents = 20581,
+             grand_total_cents = 798081,
+             authorized_ceiling_cents = 798081
+         WHERE shop_id = $1
+           AND ro_id = $2
+           AND tax_cents = 0
+           AND parts_subtotal_cents = 222500
+           AND labor_subtotal_cents = 555000`,
+        [shopAId, fiftyLineRoId],
+      );
+    }
+
+    // 3. Strip duplicate trailing ' qt' in vehicle_service_specs oil_capacity_quarts
+    await client.query(
+      `UPDATE public.vehicle_service_specs
+       SET oil_capacity_quarts = regexp_replace(oil_capacity_quarts, '\\s+qt$', '', 'i')
+       WHERE oil_capacity_quarts ~* '^[0-9]+(\\.[0-9]+)?\\s+qt$'`,
+    );
+
+    // 4. Seed realistic SHIFT_CLOCK + FLAT_RATE_FLAG entries for techAId (~9.00h / 8.67h = ~103.8%)
+    let flagEntriesSeeded = 0;
+    if (techAId) {
+      const existingFlags = await client.query<{ cnt: number }>(
+        `SELECT COUNT(*)::int AS cnt FROM public.tech_time_entries
+         WHERE shop_id = $1 AND tech_user_id = $2 AND entry_kind = 'FLAT_RATE_FLAG'`,
+        [shopAId, techAId],
+      );
+
+      if (existingFlags.rows[0]!.cnt === 0) {
+        const histJobs = await client.query<{ id: string; ro_id: string; started_at: Date }>(
+          `SELECT j.id, j.ro_id, MIN(t.started_at) AS started_at
+           FROM public.tech_time_entries t
+           JOIN public.jobs j ON j.id = t.job_id AND j.shop_id = t.shop_id
+           WHERE t.shop_id = $1
+             AND t.tech_user_id = $2
+             AND t.entry_kind = 'JOB_WORK'
+             AND j.work_status = 'COMPLETED'
+           GROUP BY j.id, j.ro_id
+           ORDER BY MIN(t.started_at) ASC
+           LIMIT 4`,
+          [shopAId, techAId],
+        );
+
+        const flagHoursList = ['2.00', '2.20', '2.30', '2.50'];
+        for (let i = 0; i < histJobs.rows.length; i += 1) {
+          const row = histJobs.rows[i]!;
+          const flaggedHours = flagHoursList[i] ?? '2.25';
+          await client.query(
+            `INSERT INTO public.tech_time_entries (
+               shop_id, tech_user_id, entry_kind, ro_id, job_id,
+               started_at, ended_at, clocked_minutes, flagged_hours, override_reason
+             ) VALUES (
+               $1, $2, 'FLAT_RATE_FLAG', $3, $4,
+               $5, $5, 0, $6::numeric, 'Completed bay job flat-rate hours'
+             )`,
+            [shopAId, techAId, row.ro_id, row.id, row.started_at, flaggedHours],
+          );
+          flagEntriesSeeded += 1;
+        }
+      }
+
+      const existingShift = await client.query<{ cnt: number }>(
+        `SELECT COUNT(*)::int AS cnt FROM public.tech_time_entries
+         WHERE shop_id = $1 AND tech_user_id = $2 AND entry_kind = 'SHIFT_CLOCK'`,
+        [shopAId, techAId],
+      );
+      if (existingShift.rows[0]!.cnt === 0) {
+        await client.query(
+          `INSERT INTO public.tech_time_entries (
+             shop_id, tech_user_id, entry_kind,
+             started_at, ended_at, clocked_minutes, override_reason
+           ) VALUES (
+             $1, $2, 'SHIFT_CLOCK',
+             now() - interval '2 days', now() - interval '2 days', 0,
+             'Completed shift summary'
+           )`,
+          [shopAId, techAId],
+        );
+      }
+    }
+
+    // 5. Ensure Elena Vance (RETAIL) uses Due on Receipt (payment_terms_days = 0, net_terms_days = 0)
+    await client.query(
+      `UPDATE public.customers
+       SET payment_terms_days = 0,
+           net_terms_days = 0
+       WHERE shop_id = $1
+         AND customer_type = 'RETAIL'
+         AND (payment_terms_days IS DISTINCT FROM 0 OR net_terms_days IS DISTINCT FROM 0)`,
+      [shopAId],
+    );
+
+    // 6. Ensure RO #1102 fleet snapshot tax matches CA 9.25% parts tax ($48.56) + $50.00 Shop Supplies = $1,183.56
+    await client.query(
+      `UPDATE public.ro_revisions rev
+       SET tax_cents = 4856,
+           grand_total_cents = 118356,
+           authorized_ceiling_cents = 118356
+       FROM public.repair_orders ro
+       WHERE rev.shop_id = ro.shop_id
+         AND rev.ro_id = ro.id
+         AND ro.shop_id = $1
+         AND rev.parts_subtotal_cents = 52500
+         AND rev.labor_subtotal_cents = 56000
+         AND rev.fees_subtotal_cents = 5000
+         AND rev.tax_cents = 5000
+         AND rev.grand_total_cents = 118500`,
+      [shopAId],
+    );
+
+    await client.query(
+      `UPDATE public.repair_orders
+       SET promised_ceiling_cents = 118356
+       WHERE shop_id = $1
+         AND promised_ceiling_cents = 118500`,
+      [shopAId],
+    );
+
+    // 7. Defensive guard: ensure all Shop A vehicles have YMM populated
+    await client.query(
+      `UPDATE public.vehicles
+       SET year = COALESCE(year, 2020),
+           make = COALESCE(NULLIF(btrim(make), ''), 'Honda'),
+           model = COALESCE(NULLIF(btrim(model), ''), 'Accord')
+       WHERE shop_id = $1
+         AND (year IS NULL OR make IS NULL OR btrim(make) = '' OR model IS NULL OR btrim(model) = '')`,
+      [shopAId],
+    );
+
+    if (isPool) {
+      await client.query('COMMIT');
+    }
+
+    return {
+      shopAId,
+      ro1001MediaId,
+      flagEntriesSeeded,
     };
   } catch (err) {
     if (isPool) {

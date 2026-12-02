@@ -26,7 +26,9 @@ import {
   invoiceApi,
   stripeTerminalApi,
   type CreateRevisionResponse,
+  type CustomerApprovalPreviewDto,
 } from '@/lib/api-client';
+import { formatUsPhoneDisplay } from '@/lib/display-labels';
 import {
   buildCrossPlatformSmsUri,
   copyToClipboard,
@@ -196,6 +198,140 @@ export function ApprovalShareModal({
               {shareNote}
             </Badge>
           )}
+        </div>
+      )}
+    </ModalSheet>
+  );
+}
+
+export interface ApprovalPreviewModalProps {
+  open: boolean;
+  onClose: () => void;
+  loading: boolean;
+  sending: boolean;
+  preview: CustomerApprovalPreviewDto | null;
+  onConfirmSendAndCopy: () => Promise<void>;
+}
+
+export function ApprovalPreviewModal({
+  open,
+  onClose,
+  loading,
+  sending,
+  preview,
+  onConfirmSendAndCopy,
+}: ApprovalPreviewModalProps) {
+  return (
+    <ModalSheet
+      open={open}
+      onClose={onClose}
+      title={
+        preview
+          ? `Review & Send Estimate · RO #${preview.ro_number}`
+          : 'Review & Send Customer Approval'
+      }
+      description="Confirm the customer contact, price breakdown, and text message before sending the approval link."
+      size="md"
+      testId="z70-approval-preview-modal"
+      footer={
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <Button type="button" variant="secondary" size="md" onClick={onClose}>
+            Cancel
+          </Button>
+          {preview && (
+            <Button
+              type="button"
+              variant="primary"
+              size="md"
+              loading={sending}
+              onClick={() => void onConfirmSendAndCopy()}
+              leftIcon={<Copy className="h-4 w-4" aria-hidden="true" />}
+              data-testid="z70-confirm-send-approval-btn"
+            >
+              Send &amp; Copy Link
+            </Button>
+          )}
+        </div>
+      }
+    >
+      {loading ? (
+        <div className="py-6 text-center text-sm text-[var(--text-secondary)]">
+          Loading estimate summary...
+        </div>
+      ) : !preview ? (
+        <div className="py-4 text-sm text-[var(--text-secondary)]">
+          Ready to issue an approval link for this repair order.
+        </div>
+      ) : (
+        <div className="flex flex-col gap-3.5 text-sm">
+          <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 flex flex-col gap-1">
+            <div className="text-xs font-bold uppercase tracking-wide text-[var(--text-muted)]">
+              Recipient
+            </div>
+            <div className="font-bold text-[var(--text-primary)]">
+              {preview.customer_name}
+            </div>
+            <div className="text-xs text-[var(--text-secondary)] flex flex-wrap gap-3">
+              {preview.recipient_phone && (
+                <span>Phone: {formatUsPhoneDisplay(preview.recipient_phone)}</span>
+              )}
+              {preview.recipient_email && (
+                <span>Email: {preview.recipient_email}</span>
+              )}
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 flex flex-col gap-1.5 tabular-nums text-xs">
+            <div className="text-xs font-bold uppercase tracking-wide text-[var(--text-muted)]">
+              Customer Totals ({preview.job_count}{' '}
+              {preview.job_count === 1 ? 'job' : 'jobs'})
+            </div>
+            <div className="flex justify-between">
+              <span className="text-[var(--text-secondary)]">Parts</span>
+              <span className="font-semibold">
+                {formatCents(preview.parts_subtotal_cents)}
+              </span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-[var(--text-secondary)]">Labor</span>
+              <span className="font-semibold">
+                {formatCents(preview.labor_subtotal_cents)}
+              </span>
+            </div>
+            {preview.fees_subtotal_cents > 0 && (
+              <div className="flex justify-between">
+                <span className="text-[var(--text-secondary)]">Shop Supplies &amp; Fees</span>
+                <span className="font-semibold">
+                  {formatCents(preview.fees_subtotal_cents)}
+                </span>
+              </div>
+            )}
+            {preview.discount_cents > 0 && (
+              <div className="flex justify-between text-[var(--pass-fg)]">
+                <span>Discount</span>
+                <span className="font-semibold">
+                  -{formatCents(preview.discount_cents)}
+                </span>
+              </div>
+            )}
+            <div className="flex justify-between">
+              <span className="text-[var(--text-secondary)]">Sales Tax</span>
+              <span className="font-semibold">{formatCents(preview.tax_cents)}</span>
+            </div>
+            <div className="flex justify-between pt-1.5 border-t border-[var(--border-subtle)] text-sm font-bold text-[var(--text-primary)]">
+              <span>Grand Total</span>
+              <span>{formatCents(preview.grand_total_cents)}</span>
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 flex flex-col gap-1.5">
+            <div className="text-xs font-bold uppercase tracking-wide text-[var(--text-muted)]">
+              Text / Link Message Preview
+            </div>
+            <p className="text-xs text-[var(--text-primary)] leading-relaxed">
+              {preview.sms_preview_text}
+            </p>
+          </div>
         </div>
       )}
     </ModalSheet>
@@ -538,7 +674,7 @@ export function FinalizeInvoiceModal({
                 </p>
               </div>
               <div className="text-right">
-                <div className="text-[11px] text-[var(--text-muted)] uppercase">
+                <div className="text-xs text-[var(--text-muted)] uppercase">
                   Invoice Total
                 </div>
                 <div className="tabular-nums text-lg font-bold">
@@ -576,7 +712,7 @@ export function FinalizeInvoiceModal({
             {/* Balance Strip */}
             <div className="grid grid-cols-3 gap-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
               <div>
-                <div className="text-[11px] text-[var(--text-muted)] uppercase">
+                <div className="text-xs text-[var(--text-muted)] uppercase">
                   Grand Total
                 </div>
                 <div className="tabular-nums text-base font-bold">
@@ -584,7 +720,7 @@ export function FinalizeInvoiceModal({
                 </div>
               </div>
               <div>
-                <div className="text-[11px] text-[var(--text-muted)] uppercase">
+                <div className="text-xs text-[var(--text-muted)] uppercase">
                   Amount Paid
                 </div>
                 <div className="tabular-nums text-base font-bold text-[var(--pass-fg)]">
@@ -592,7 +728,7 @@ export function FinalizeInvoiceModal({
                 </div>
               </div>
               <div className="text-right">
-                <div className="text-[11px] text-[var(--text-muted)] uppercase">
+                <div className="text-xs text-[var(--text-muted)] uppercase">
                   Balance Due
                 </div>
                 <div

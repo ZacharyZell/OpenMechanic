@@ -746,8 +746,10 @@ export function registerScheduleCommsRoutes(app: FastifyInstance, ctx: AppContex
         params,
       );
 
-      const unreadRes = await client.query<{ cnt: string }>(
-        `SELECT count(*) AS cnt FROM customer_messages WHERE direction = 'INBOUND' AND read_at IS NULL`,
+      const unreadRes = await client.query<{ cnt: string; threads_cnt: string }>(
+        `SELECT count(*) AS cnt, count(DISTINCT customer_id) AS threads_cnt
+         FROM customer_messages
+         WHERE direction = 'INBOUND' AND read_at IS NULL`,
       );
 
       return {
@@ -759,6 +761,7 @@ export function registerScheduleCommsRoutes(app: FastifyInstance, ctx: AppContex
           customer_phone: (m.phone_e164 as string | null) ?? null,
         })),
         unread_count: Number(unreadRes.rows[0]?.cnt ?? '0'),
+        unread_threads_count: Number(unreadRes.rows[0]?.threads_cnt ?? '0'),
       };
     });
 
@@ -791,6 +794,11 @@ export function registerScheduleCommsRoutes(app: FastifyInstance, ctx: AppContex
       messageId: out.message.id,
       roId: body.ro_id ?? null,
       customerId: out.message.customer_id,
+    });
+    ctx.events.publish(session.shopId, 'inbox.updated', {
+      customerId: out.message.customer_id,
+      messageId: out.message.id,
+      action: 'MESSAGE_CREATED',
     });
 
     return reply.code(201).send(out);
@@ -983,6 +991,12 @@ export function registerScheduleCommsRoutes(app: FastifyInstance, ctx: AppContex
       return { ok: true, updated_count: res.rowCount ?? 0 };
     });
 
+    ctx.events.publish(session.shopId, 'inbox.updated', {
+      customerId,
+      action: 'THREAD_MARKED_READ',
+      updatedCount: out.updated_count,
+    });
+
     return reply.send(out);
   });
 
@@ -1014,6 +1028,16 @@ export function registerScheduleCommsRoutes(app: FastifyInstance, ctx: AppContex
       roId: body.ro_id ?? null,
       customerId: out.message.customer_id,
     });
+    ctx.events.publish(session.shopId, 'inbox.updated', {
+      customerId: out.message.customer_id,
+      messageId: out.message.id,
+      action: 'MESSAGE_CREATED',
+    });
+    ctx.events.publish(session.shopId, 'inbox.updated', {
+      customerId: out.message.customer_id,
+      messageId: out.message.id,
+      action: 'OUTBOUND_MESSAGE_SENT',
+    });
 
     return reply.code(201).send(out);
   });
@@ -1031,6 +1055,12 @@ export function registerScheduleCommsRoutes(app: FastifyInstance, ctx: AppContex
         throw new ApiError(404, 'MESSAGE_NOT_FOUND', 'Message not found');
       }
       return res.rows[0]!;
+    });
+
+    ctx.events.publish(session.shopId, 'inbox.updated', {
+      customerId: message.customer_id,
+      messageId: message.id,
+      action: 'MESSAGE_MARKED_READ',
     });
 
     return reply.send({ message });

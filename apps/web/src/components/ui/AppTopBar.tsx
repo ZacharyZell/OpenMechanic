@@ -43,6 +43,7 @@ export interface AppTopBarProps {
   onLogout?: () => void | Promise<void>;
   rightSlot?: React.ReactNode;
   touchMode?: boolean;
+  hideModuleNavWhenLoggedOut?: boolean;
   className?: string;
 }
 
@@ -110,11 +111,13 @@ export function AppTopBar({
   onLogout,
   rightSlot,
   touchMode = false,
+  hideModuleNavWhenLoggedOut = true,
   className = '',
 }: AppTopBarProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const desktopInlineClass = 'hidden xl:flex';
   const mobileDrawerClass = 'xl:hidden';
+  const showModuleNav = Boolean(user) || !hideModuleNavWhenLoggedOut;
   const resolvedShopName = shopName ?? user?.shopName;
   const resolvedLogoUrl = resolveApiAssetUrl(logoUrl ?? user?.logoUrl);
 
@@ -146,7 +149,9 @@ export function AppTopBar({
                 <Wrench className="h-4 w-4" aria-hidden="true" />
               </span>
             )}
-            <span className="truncate">{resolvedShopName || 'OpenMechanic'}</span>
+            <span className="leading-tight line-clamp-2 sm:truncate text-[13px] sm:text-base">
+              {resolvedShopName || 'OpenMechanic'}
+            </span>
           </Link>
           {resolvedShopName && (
             <span className="hidden 2xl:inline-block text-xs font-medium text-[var(--text-muted)] truncate max-w-[140px] border-l border-[var(--border-subtle)] pl-2">
@@ -156,33 +161,35 @@ export function AppTopBar({
         </div>
 
         {/* Desktop Primary Surface Switcher (1280px+ prevents collision at 1024px & 720px) */}
-        <nav
-          aria-label="Primary surfaces"
-          className={`${desktopInlineClass} items-center gap-1 shrink-0`}
-        >
-          {NAV_ITEMS.map(({ key, label, href, Icon }) => {
-            const active = activeSurface === key;
-            return (
-              <Link
-                key={key}
-                href={href}
-                aria-current={active ? 'page' : undefined}
-                className={[
-                  'inline-flex items-center gap-1 rounded-lg font-semibold transition-colors whitespace-nowrap',
-                  touchMode
-                    ? 'min-h-[48px] px-2.5 text-xs'
-                    : 'min-h-[34px] px-2 text-xs',
-                  active
-                    ? 'bg-[var(--accent-solid)] text-[var(--accent-solid-fg)]'
-                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface-alt)] hover:text-[var(--text-primary)]',
-                ].join(' ')}
-              >
-                <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span>{label}</span>
-              </Link>
-            );
-          })}
-        </nav>
+        {showModuleNav && (
+          <nav
+            aria-label="Primary surfaces"
+            className={`${desktopInlineClass} items-center gap-1 shrink-0`}
+          >
+            {NAV_ITEMS.map(({ key, label, href, Icon }) => {
+              const active = activeSurface === key;
+              return (
+                <Link
+                  key={key}
+                  href={href}
+                  aria-current={active ? 'page' : undefined}
+                  className={[
+                    'inline-flex items-center gap-1 rounded-lg font-semibold transition-colors whitespace-nowrap',
+                    touchMode
+                      ? 'min-h-[48px] px-2.5 text-[13px]'
+                      : 'min-h-[34px] px-2 text-[13px]',
+                    active
+                      ? 'bg-[var(--accent-solid)] text-[var(--accent-solid-fg)]'
+                      : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface-alt)] hover:text-[var(--text-primary)]',
+                  ].join(' ')}
+                >
+                  <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>{label}</span>
+                </Link>
+              );
+            })}
+          </nav>
+        )}
 
         {/* Right Controls */}
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
@@ -230,29 +237,31 @@ export function AppTopBar({
             </Link>
           )}
 
-          {/* Responsive Drawer Menu Toggle (prevents collision at 344px–1024px) */}
-          <button
-            type="button"
-            onClick={() => setMenuOpen((prev) => !prev)}
-            aria-expanded={menuOpen}
-            aria-label={menuOpen ? 'Close navigation menu' : 'Open navigation menu'}
-            className={[
-              mobileDrawerClass,
-              'inline-flex items-center justify-center rounded-lg border-2 border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[var(--text-primary)] cursor-pointer shrink-0',
-              touchMode ? 'min-h-[48px] min-w-[48px]' : 'min-h-[44px] min-w-[44px]',
-            ].join(' ')}
-          >
-            {menuOpen ? (
-              <X className="h-5 w-5" aria-hidden="true" />
-            ) : (
-              <Menu className="h-5 w-5" aria-hidden="true" />
-            )}
-          </button>
+          {/* Responsive Drawer Menu Toggle (only when module nav is visible) */}
+          {showModuleNav && (
+            <button
+              type="button"
+              onClick={() => setMenuOpen((prev) => !prev)}
+              aria-expanded={menuOpen}
+              aria-label={menuOpen ? 'Close navigation menu' : 'Open navigation menu'}
+              className={[
+                mobileDrawerClass,
+                'inline-flex items-center justify-center rounded-lg border-2 border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[var(--text-primary)] cursor-pointer shrink-0',
+                touchMode ? 'min-h-[48px] min-w-[48px]' : 'min-h-[44px] min-w-[44px]',
+              ].join(' ')}
+            >
+              {menuOpen ? (
+                <X className="h-5 w-5" aria-hidden="true" />
+              ) : (
+                <Menu className="h-5 w-5" aria-hidden="true" />
+              )}
+            </button>
+          )}
         </div>
       </div>
 
       {/* Tablet / Mobile 2-Column Drawer (0 horizontal overflow at 344px, 720px, 1024px) */}
-      {menuOpen && (
+      {showModuleNav && menuOpen && (
         <div
           className={`${mobileDrawerClass} border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2.5 flex flex-col gap-2`}
         >

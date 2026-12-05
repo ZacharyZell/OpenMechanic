@@ -2,7 +2,7 @@
 
 An all-in-one, self-hostable and cloud-ready open-source **Shop Management System (SMS)**, **Bay Digital Vehicle Inspection (DVI) PWA**, **Customer Approval & Payment Portal**, and **Parts Procurement & Core-Return Ledger** for independent automotive repair shops.
 
-> **Release V1.27 (`v0.27.0`) — Team, Employee Profiles, Staff Login & Granular Permissions (`Z72`)** — Adds `$0 / Seat` unlimited team management, granular permissions, and shop-floor Bay PIN sign-in ([Section 27](docs/CROSS-PLATFORM.md#27-team-employee-profiles-staff-login--granular-permissions-v0270)) backed by PostgreSQL 17 migration `0027_team_access_and_permissions.sql` (`staff_invite_tokens` `FORCE RLS`, `11` `SECURITY DEFINER` helpers, `58` Vitest files / `318` tests, `28` Playwright E2E specs / `74` tests, `51` RLS & `EXPLAIN ANALYZE` checks): **Shop Settings -> Team & Access** (`+ Add Employee` w/ 72h SHA-256 single-use `/invite/[token]` links or temp-password `PASSWORD_CHANGE_REQUIRED` forced rotation, per-member **16 Granular Capabilities** across `COUNTER` / `PARTS` / `ACCOUNTING` / `ADMIN` with `403 MISSING_PERMISSION` enforcement, deactivate/reactivate w/ immediate `token_version` `401 SESSION_REVOKED`, and last-owner / anti-escalation guards), **Shop-Floor Bay Quick PIN (`4–6 Digits`)** on `/` and `390px` `/bay` (`>= 48px` touch keypad, `scrypt` hashes, 5-attempt `429 PIN_LOCKED` lockout, PIN-session password check for `/v1/auth/set-pin`), and **Native Android `1.27.0`** (`versionCode 12700`) — building on V1.26 Bookkeeper Closeout & CDTFA Tax, V1.25 UX Hardening, V1.24 Go-Live Hardening, V1.23 Multi-Location Rollup, and V1.22 Kiosk & Loaners.
+> **Release V1.28 (`v0.28.0`) — Zero-Config Mobile Access, Permanent HTTPS & iOS Standalone PWA (`Z73`)** — Makes iPhone, iPad, Android PWA, and Native Android APK onboarding effortless across both local HTTP and permanent HTTPS tunnels ([Section 28](docs/CROSS-PLATFORM.md#28-zero-config-mobile-access-permanent-https--ios-standalone-pwa-v0280)) with `60` Vitest files / `326` tests, `29` Playwright E2E specs / `77` tests, and `28/28` Android unit tests (`12800` / `1.28.0`): adds **Zero-External-Call Offline QR Generation** (`QrCodeSvg`) inside the **`Install on iPhone or Android`** modal on `/` and **Shop Settings -> Mobile Access** (`/counter/settings`, generating QR codes for **Staff & Phone Login**, **Shop Bay Tablet / Phone**, and **Customer Online Booking**), automatic **iOS Safari Home-Screen Hint** (`viewportFit: 'cover'`, safe-area header padding, persistent dismiss), **Reverse-Proxy-Aware `Secure` Cookie & CORS Handling** (`x-forwarded-proto` / `cf-visitor` detection so permanent `https://shop.example.com` tunnels and local `http://localhost:3100` work seamlessly side by side), and **Android Zero-Config Launch & Stale-URL Migration** (`DeviceSetupState` auto-skips the 3-step setup wizard when configured with a permanent HTTPS/LAN `DEFAULT_SERVER_URL` and migrates stale cached origins on APK upgrades) — building on V1.27 Team & Bay PIN, V1.26 Bookkeeper Closeout & CDTFA Tax, V1.25 UX Hardening, V1.24 Go-Live Hardening, and V1.23 Multi-Location Rollup.
 
 ---
 
@@ -308,6 +308,20 @@ An all-in-one, self-hostable and cloud-ready open-source **Shop Management Syste
 | --- | --- |
 | ![Bay PIN Pad 390](docs/screenshots/Z72-bay-pin-pad-390.png) | ![Bay Password PIN Closeup 390](docs/screenshots/Z72-bay-password-pin-closeup-390.png) |
 
+### Zero-Config Mobile Access, Permanent HTTPS & iOS Standalone PWA (Z73)
+
+| Install on iPhone / Android Modal (`1440px`) | iOS Safari Home-Screen Hint (`390px` iPhone) |
+| --- | --- |
+| ![Home Install Modal 1440](docs/screenshots/Z73-home-install-modal-1440.png) | ![iOS Safari Install Hint 390](docs/screenshots/Z73-ios-safari-install-hint-390.png) |
+
+| Shop Settings Mobile Access QRs (`Daylight Light`, `1440px`) | Shop Settings Mobile Access QRs (`Under-Lift Dark`, `1440px`) |
+| --- | --- |
+| ![Settings Mobile Access 1440](docs/screenshots/Z73-settings-mobile-access-1440.png) | ![Settings Mobile Access Dark 1440](docs/screenshots/Z73-settings-mobile-access-dark-1440.png) |
+
+| Offline QR Codes & Copy Controls Close-Up | iOS Safe-Area Top Bar & Hint Close-Up (`390px`) |
+| --- | --- |
+| ![Mobile QR Closeup](docs/screenshots/Z73-mobile-qr-closeup.png) | ![iOS Topbar Closeup 390](docs/screenshots/Z73-ios-topbar-closeup-390.png) |
+
 ---
 
 ## Quick Start
@@ -322,7 +336,7 @@ Prerequisites for native builds: **Node.js >= 22**, **pnpm >= 10** (`pnpm@12.23.
 | **Windows 10/11 (Local)** | `powershell -ExecutionPolicy Bypass -File scripts\install-windows-app.ps1` (add `-CleanInstall` to skip demo seed for `/setup`) | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#2-windows-1011-native-app--scheduled-task) · [`package-windows-bundle.sh`](scripts/package-windows-bundle.sh) · [`uninstall-windows-app.ps1`](scripts/uninstall-windows-app.ps1) |
 | **macOS (Local)** | `pnpm install:mac-app` after `pnpm setup:mac` (or `bash scripts/setup-mac.sh --clean` for `/setup`) | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#3-macos-native-app--launchagent) · [`build-mac-dmg.sh`](scripts/build-mac-dmg.sh) · [`uninstall-mac-app.sh`](scripts/uninstall-mac-app.sh) |
 | **iOS / Android + Mobile Bay QR** | Scan offline Bay / Booking QR in **Settings -> Mobile & Bay QR** over LAN Caddy HTTPS or `tailscale serve` | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#4-ios-ipados-android-pwa-mobile-bay-qr-public-booking--tailscale-setup) |
-| **Native Android APK (`API 35`)** | `bash scripts/build-android-apk.sh --out-dir /tmp/openmechanic-v0.27.0 --apk-name OpenMechanic-v0.27.0-android.apk` | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#27-team-employee-profiles-staff-login--granular-permissions-v0270) · [`build-android-apk.sh`](scripts/build-android-apk.sh) |
+| **Native Android APK (`API 35`)** | `bash scripts/build-android-apk.sh --server-url https://shop.example.com --out-dir /tmp/openmechanic-v0.28.0 --apk-name OpenMechanic-v0.28.0-android.apk` | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#28-zero-config-mobile-access-permanent-https--ios-standalone-pwa-v0280) · [`build-android-apk.sh`](scripts/build-android-apk.sh) |
 | **Warranty, Cores & Sublets (`v0.21.0`)** | Open `/counter/warranties` (`Daily Desk -> Warranty, Cores & Sublets`) or inline inside `/counter/ro/[id]` | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#21-warranty-split-billing-core-rma-returns--sublets-v0210) |
 | **Kiosk, Loaners & Shuttle (`v0.22.0`)** | Open `/kiosk/[slug]` for after-hours key drop or `/counter/loaners` for Loaner Fleet & Shuttle Dispatch | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#22-after-hours-key-drop-kiosk-loaner-agreements--shuttle-dispatch-v0220) |
 | **Multi-Location Enterprise (`v0.23.0`)** | Open `/counter/enterprise` (`Shop Office -> Multi-Location`) for multi-shop KPIs & inter-shop parts transfers | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#23-multi-location-owner-rollup--inter-shop-parts-transfers-v0230) |
@@ -330,6 +344,7 @@ Prerequisites for native builds: **Node.js >= 22**, **pnpm >= 10** (`pnpm@12.23.
 | **Plain-English UX & Shift Clock (`v0.25.0`)** | `Simple` 9-link Counter navigation, `/bay` shift clock & breaks, HD torque gate & mobile portals (`Z70`) | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#25-plain-english-ux-hardening-tech-shift-clock--hd-safety-gates-v0250) |
 | **Bookkeeper Closeout, CDTFA & PTO (`v0.26.0`)** | Open `/counter/closeout`, `/counter/reports` (CDTFA-401-A), `/counter/payroll` (Mon–Fri Grid & PTO) & `/bay` Time Off (`Z71`) | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#26-bookkeeper-daily-closeout-ca-cdtfa-sales-tax--weekly-mon-fri-adp--pto-workbench-v0260) |
 | **Team, Permissions & Bay PIN (`v0.27.0`)** | Open **Shop Settings -> Team & Access**, `/invite/[token]`, or `Quick Bay PIN` on `/` & `/bay` (`Z72`) | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#27-team-employee-profiles-staff-login--granular-permissions-v0270) |
+| **Zero-Config Mobile, HTTPS & iOS (`v0.28.0`)** | Open **Install on iPhone or Android** on `/`, **Shop Settings -> Mobile Access** offline QRs, or permanent `https://shop.example.com` (`Z73`) | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#28-zero-config-mobile-access-permanent-https--ios-standalone-pwa-v0280) |
 
 ### Manual Local Development
 

@@ -131,7 +131,7 @@ export function AppTopBar({
         className,
       ].join(' ')}
     >
-      <div className="max-w-7xl mx-auto px-3 sm:px-5 py-2 flex items-center justify-between gap-2 min-w-0">
+      <div className="max-w-7xl mx-auto px-3 sm:px-5 safe-px py-2 flex items-center justify-between gap-2 min-w-0">
         {/* Brand + Shop Context */}
         <div className="flex items-center gap-2 min-w-0 flex-1 xl:flex-initial">
           <Link
@@ -263,7 +263,7 @@ export function AppTopBar({
       {/* Tablet / Mobile 2-Column Drawer (0 horizontal overflow at 344px, 720px, 1024px) */}
       {showModuleNav && menuOpen && (
         <div
-          className={`${mobileDrawerClass} border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2.5 flex flex-col gap-2`}
+          className={`${mobileDrawerClass} border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2.5 safe-pb flex flex-col gap-2`}
         >
           <nav
             aria-label="Mobile surfaces"

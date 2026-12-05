@@ -1747,5 +1747,81 @@ Re-read updated [21-v127-team-access-permissions-plan.md](file:///Users/zacharyz
 ### 2. Gate 2 Pre-Ship Decision
 **`[V1.27 SHIP: APPROVED]`** — Zero P0/P1 blockers remain; OpenMechanic V1.27 (`v0.27.0` / `Z72`) passes every schema, RLS, auth/security, visual, documentation, Android, and test gate and is cleared to ship.
 
+---
+
+## Part LIII — V1.28 Gate 1 Pre-Build Audit (`v0.28.0` / `Z73`: Zero-Config Mobile Access, Permanent HTTPS & iOS Ready)
+
+**Reviewed Artifacts:**
+- [25-zero-config-mobile-ios-https.md](file:///Users/zacharyzell/OpenMechanic/docs/research/25-zero-config-mobile-ios-https.md) (`L1–239`)
+- [22-v128-zero-config-mobile-ios-plan.md](file:///Users/zacharyzell/OpenMechanic/docs/plan/22-v128-zero-config-mobile-ios-plan.md) (`L1–442`)
+- Cross-checked against [DeviceSetupState.kt](file:///Users/zacharyzell/OpenMechanic/apps/android/app/src/main/java/com/openmechanic/app/DeviceSetupState.kt), [DeviceSetupStateTest.kt](file:///Users/zacharyzell/OpenMechanic/apps/android/app/src/test/java/com/openmechanic/app/DeviceSetupStateTest.kt), [routes/settings.ts](file:///Users/zacharyzell/OpenMechanic/apps/api/src/routes/settings.ts), [apps/api/tests/v15.test.ts](file:///Users/zacharyzell/OpenMechanic/apps/api/tests/v15.test.ts), and [apps/web/next.config.ts](file:///Users/zacharyzell/OpenMechanic/apps/web/next.config.ts).
+
+### 1. Audit Summary & Critical Catch Identified
+- **API Reverse-Proxy Cookies & `/v1/shop/network-info` (`22-...md` §3):** Verified all `setSessionCookie` (`5` in `routes/auth.ts`, `1` in `routes/setup.ts`) and `clearSessionCookie` (`1` in `routes/auth.ts`, `1` in `server.ts`) sites pass `request`, `trustProxy: true` is scoped for `127.0.0.1` Next.js/tunnel forwarding, `isRequestHttps(request, config)` safely distinguishes public HTTPS (`x-forwarded-proto` -> `cf-visitor` -> `request.protocol` -> `origin`/`referer`) from plain local HTTP (`127.0.0.1:3100` / `<LAN_IP>:3100` even when `APP_ORIGIN=https://...`), and `/v1/shop/network-info` keeps LAN entries `http://` while defaulting `primary_origin` to HTTPS `app_origin` (`v15.test.ts:332-344` preserved).
+- **Web iOS PWA Polish, Offline QR & Invariants (`22-...md` §5):** Verified `apps/web/package.json` runs `vitest run --passWithNoTests`, so `apps/web/tests/qr-svg.test.ts` is auto-discovered; extracting `apps/web/src/lib/qr-svg.ts` preserves `QrCodeSvg.tsx` props/DOM for `stage7-v15.spec.ts`; `CounterShell.tsx` safe-area classes leave `primaryLinks <= 10` untouched; `MobileAccessSettingsCard` mounts outside `<form>` on `profile` tab without disturbing `settings-tab-integrations` (`MechanicProfilesSettingsSection`) or `settings-tab-bay_qr` (`z26-bay-qr`).
+- **Android `DeviceSetupState.loadSnapshot` Catch (`22-...md` §4.1 #3 `L255`):**
+  - If `isStaleLocalWhenUpgradingToHttps` triggers whenever `normalizedBuildDefault.startsWith("https://")` and `rawSavedUrl` is loopback/private LAN **regardless** of `lastBuildDefault`, then a tech using an HTTPS APK who manually switches `Server Settings (Advanced)` to a temporary local LAN fallback (`http://192.168.x.x:3100`) during an internet outage would have their explicit setting wiped back to `https://` on the very next launch (`lastBuildDefault == normalizedBuildDefault`).
+  - **Resolved via Guardrail #1 below:** Gate Condition 3 on `buildDefaultChangedOrUnstamped = (lastBuildDefault != normalizedBuildDefault)` so upgrades (`null` from V1.27 or changed `buildDefaultUrl`) auto-migrate stale LAN/loopback URLs cleanly, while same-build intentional LAN overrides are respected.
+
+### 2. Non-Negotiable Stage 2 Engineering Guardrails
+
+1. **Android (`android-builder` — `apps/android/**`):**
+   - In `DeviceSetupState.loadSnapshot`, gate stale-LAN/loopback auto-migration (`Condition 3`: `isLoopbackHost(savedHost) || isPrivateLanHost(savedHost)`) on `lastBuildDefault != normalizedBuildDefault` (so V1.27 -> V1.28 upgrades where `KEY_LAST_BUILD_DEFAULT_URL` is `null` and build-default changes auto-migrate cleanly, **and** intentional same-build manual LAN overrides saved via `saveCompletedSetup` / `saveServerUrl` are preserved across restarts). Add a unit test in `DeviceSetupStateTest.kt` verifying both cases.
+   - Preserve `isLoopbackHost` support for `10.0.2.2` and all existing public method signatures in `DeviceSetupState.kt` (`DeviceSetupStateTest.kt` & `ServerUrlValidatorTest.kt` 100% green).
+   - Bump `versionCode = 12800`, `versionName = "1.28.0"` in `apps/android/app/build.gradle.kts` without baking any private domain, tunnel ID, or private LAN IP into tracked files.
+2. **Backend API (`api-builder` — `apps/api/**`):**
+   - Wire `trustProxy: true` in `server.ts`, `isRequestHttps(request, config)` in `auth.ts`, and pass `request` into **all 6** `setSessionCookie` and **both** `clearSessionCookie` call sites (`routes/auth.ts`, `routes/setup.ts`, `server.ts`) matching `httpOnly: true, sameSite: 'lax', path: '/', secure` on clear.
+   - Keep `GET /v1/shop/network-info` LAN entries strictly `http://` while defaulting `primary_origin` to HTTPS `app_origin`, and verify all existing `v15.test.ts` + new `apps/api/tests/v128.test.ts` cases pass.
+3. **Web Mobile / iOS PWA (`web-mobile-builder` — `apps/web/**`):**
+   - Enforce **`import type` only** from `@openmechanic/contracts` across all `'use client'` files (`ALL_CLIENT_CONTRACTS_IMPORT_TYPE_ONLY_OK`).
+   - Keep `CounterShell.tsx` `Simple` mode `primaryLinks.length <= 10`, preserve `settings-tab-integrations` (`settings-mechanic-profiles`, `Add Shop Location`) and `settings-tab-bay_qr` (`z26-bay-qr`), evaluate `detectPlatform()` / `isStandalone` inside `useEffect` (SSR hydration-safe), keep zero external QR network hosts, and mount `MobileAccessSettingsCard` outside `<form>` on `profile` tab.
+4. **Hard Privacy, Seed & Stage 3 Verification Invariants:**
+   - **Zero** personal domains, Cloudflare Tunnel IDs/tokens, or real private LAN IPs in git-tracked files; `DEBRAND_CLEAN`; `NO_SECRET_LITERALS`; **0 diff** in `packages/db/src/seed.ts` (`seedTwoShops()`) and `packages/contracts/src/enums.ts`.
+   - Stage 3 (`v128-qa-verifier`) must verify `stage30-v128.spec.ts` + full workspace E2E, Light/Dark `@axe-core/playwright` (`0` violations), `0px` horizontal overflow (`1440/720/390/344px`), and all `6` `docs/screenshots/Z73-*.png` captures (including the 2 1:1 close-ups).
+
+### 3. Gate 1 Decision
+**`[V1.28 GATE 1: APPROVED]`** — Stage 2 builders (`api-builder`, `android-builder`, `web-mobile-builder`) are cleared to implement OpenMechanic V1.28 (`v0.28.0` / `Z73`) under [22-v128-zero-config-mobile-ios-plan.md](file:///Users/zacharyzell/OpenMechanic/docs/plan/22-v128-zero-config-mobile-ios-plan.md) and these non-negotiable Stage 2 guardrails.
+
+---
+
+## Part LIV — V1.28 Gate 2 Pre-Ship Audit (`v0.28.0` / `Z73`: Zero-Config Mobile Access, Permanent HTTPS & iOS Ready)
+
+**Audit Scope:** Post-build pre-ship verification across `apps/api/src/{server,auth,routes/auth,routes/setup,routes/settings}.ts`, `apps/api/tests/v128.test.ts`, `apps/android/{app/build.gradle.kts,app/src/main/java/com/openmechanic/app/DeviceSetupState.kt,app/src/main/java/com/openmechanic/app/MainActivity.kt,app/src/main/res/values/strings.xml,app/src/test/java/com/openmechanic/app/DeviceSetupStateTest.kt}`, `apps/web/src/{lib/qr-svg.ts,components/ui/{QrCodeSvg,AppTopBar}.tsx,components/counter/{CounterShell,MobileAccessSettingsCard}.tsx,components/mobile/IosInstallHint.tsx,app/{page,(counter)/counter/settings/page}.tsx}` + `apps/web/tests/qr-svg.test.ts`, all `7` `Z73-*.png` screenshots (`docs/screenshots/Z73-*.png` + brain screenshots dir), `README.md`, `docs/CROSS-PLATFORM.md`, and `/tmp/openmechanic-v0.28.0/`.
+
+### 1. Gate 2 Checklist & Directly Verified Evidence
+
+1. **API Reverse-Proxy Cookies & Network Info (`apps/api/src/`):**
+   - Verified `trustProxy: true` in [server.ts](file:///Users/zacharyzell/OpenMechanic/apps/api/src/server.ts#L111) and `clearSessionCookie(reply, ctx.config, request)` in `preHandler` (`L287`).
+   - Verified `isRequestHttps(request, config)` in [auth.ts](file:///Users/zacharyzell/OpenMechanic/apps/api/src/auth.ts#L180-L220) checking `x-forwarded-proto` -> `cf-visitor` JSON (`scheme`) -> `request.protocol` -> `origin` -> `referer` -> `false` (falling back to `config.appOrigin.startsWith('https://')` only when `request` is absent), wired into all `5` `setSessionCookie` sites + `clearSessionCookie` in `routes/auth.ts` and `1` `setSessionCookie` site in `routes/setup.ts`, with matching `httpOnly: true, sameSite: 'lax', path: '/', secure` on clear.
+   - Verified `GET /v1/shop/network-info` in [settings.ts](file:///Users/zacharyzell/OpenMechanic/apps/api/src/routes/settings.ts#L528-L568) keeps RFC1918 LAN entries `http://` when `APP_ORIGIN` is `https://` while defaulting `primary_origin` to HTTPS `app_origin` (`v15.test.ts` preserved).
+
+2. **Android Zero-Config Auto-Launch, Guardrail #1 & Packaging (`apps/android/`):**
+   - Verified [DeviceSetupState.kt](file:///Users/zacharyzell/OpenMechanic/apps/android/app/src/main/java/com/openmechanic/app/DeviceSetupState.kt#L140-L280): `KEY_LAST_BUILD_DEFAULT_URL`, `isLoopbackHost` (incl. `10.0.2.2`), `isPrivateLanHost`, `isPrivateLanOrigin`, `isConfiguredBuildDefaultUrl`, `formatConnectedModeSubtitle`, and `loadSnapshot` Gate 1 Guardrail #1 gating Condition 3 stale-LAN/loopback auto-migration strictly on `buildDefaultChangedOrUnstamped` (`lastBuildDefault != normalizedBuildDefault`).
+   - Verified [DeviceSetupStateTest.kt](file:///Users/zacharyzell/OpenMechanic/apps/android/app/src/test/java/com/openmechanic/app/DeviceSetupStateTest.kt#L233-L370) tests fresh HTTPS zero-config (`skip wizard`), loopback (`127.0.0.1` preserves wizard), V1.27->V1.28 stale LAN/loopback migration, custom HTTPS preservation, **and** `sameBuildManualLanOverride_persistsAcrossRestarts` (`L326-340`).
+   - Verified `apps/android/app/build.gradle.kts` `versionCode = 12800`, `versionName = "1.28.0"`.
+
+3. **Web iOS PWA Safe Areas, Offline QR & Static Invariants (`apps/web/` & Repo Hygiene):**
+   - Verified `safe-pt`, `safe-px`, and `safe-pb` applied in [AppTopBar.tsx](file:///Users/zacharyzell/OpenMechanic/apps/web/src/components/ui/AppTopBar.tsx#L127-L266) and [CounterShell.tsx](file:///Users/zacharyzell/OpenMechanic/apps/web/src/components/counter/CounterShell.tsx#L945-L1159) (`primaryLinks <= 10` preserved).
+   - Verified `ALL_CLIENT_CONTRACTS_IMPORT_TYPE_ONLY_OK` across all `'use client'` files under `apps/web/src/`.
+   - Verified `git diff -- packages/contracts/src/enums.ts packages/db/src/seed.ts` = `0` lines.
+   - Verified privacy, secret, and brand hygiene: `DIFF_PRIVACY_CLEAN_OK`, `REPO_PRIVACY_CLEAN_OK`, `DEBRAND_CLEAN_OK`, `NO_SECRET_LITERALS_OK` (zero personal domains, tunnel IDs/tokens, private LAN IPs, or secrets in repo/docs).
+   - Verified `docs/CROSS-PLATFORM.md` Section 28 (`L419–426`), `README.md` (`VERIFIED_IMAGES=126 MISSING=0`), and `/tmp/openmechanic-v0.28.0/` (`SHA256SUMS.txt` covers ONLY the 5 public installers; private `OpenMechanic-v0.28.0-android.apk` `746K` `sha256: fa60444a...b2a28e` excluded from public `SHA256SUMS.txt`).
+
+4. **Visual & 1:1 Close-Up Inspection (All 7 `Z73-*.png` Screenshots Directly Opened):**
+   - `Z73-home-install-modal-1440.png`: Clean Light `1440px` `Install on iPhone or Android` modal showing crisp `iPhone & iPad (Safari)` + `Android` instructions, offline `SCAN FROM DESKTOP TO PHONE` QR SVG, `Copy Link`, and `Done`.
+   - `Z73-ios-safari-install-hint-390.png` & `Z73-ios-topbar-closeup-390.png` *(1:1 close-up)*: Crisp `390px` header, non-overlapping `Add OpenMechanic to Your iPhone / iPad Home Screen` banner (`Full Install Guide` + `×` `>= 44px` tap targets), crisp contrast, `0px` horizontal overflow.
+   - `Z73-settings-mobile-access-1440.png` & `Z73-settings-mobile-access-dark-1440.png`: Clean Light & Dark `1440px` `/counter/settings` (`profile` tab) with `Mobile Access (iPhone & Android)` mounted cleanly below `Save Shop Profile`, `Simple` 10-link sidebar preserved, origin/LAN toggle, 3 inline QR cards (`Staff & Phone Login`, `Shop Bay Tablet / Phone`, `Customer Online Booking`), `Copied` state, `Open Full Bay QR & LAN Hosts ->`.
+   - `Z73-mobile-qr-closeup.png` *(1:1 close-up)*: Razor-sharp white-quiet-zone inline SVG QRs, clean typography, and `Copy Link` / `✓ Copied` controls.
+   - `Z73-ios-simulator-https.png`: Live iPhone 17 Simulator Safari capture over permanent HTTPS showing clean `safe-pt` clearance beneath iOS status bar + notch, readable `IosInstallHint`, and unclipped mobile sign-in card.
+
+5. **Directly Verified Build & Test Results (`critic-gate`):**
+   - `pnpm typecheck`: `9/9` packages passed.
+   - `pnpm build`: `9/9` packages passed (`35/35` Next.js static pages).
+   - `pnpm test`: `11/11` Turbo tasks, `60/60` files / `326/326` tests passed (`@openmechanic/web` `1/1` `4/4`, `@openmechanic/rls-tests` `4/4` `51/51`, `@openmechanic/db` `1/1` `7/7`, `@openmechanic/worker` `1/1` `14/14`, `@openmechanic/contracts` `10/10` `67/67`, `@openmechanic/finance` `13/13` `56/56`, `@openmechanic/adapters` `2/2` `20/20`, `@openmechanic/api` `28/28` `107/107`).
+   - Android `./gradlew --no-daemon :app:testDebugUnitTest :app:lintVitalRelease`: `BUILD SUCCESSFUL in 3s` (`28/28` unit tests reported by `#664`/`#669`/`#671`).
+   - Playwright E2E `stage30-v128.spec.ts` (temp dir cleaned): `1/1` file / `3/3` tests passed in `17.02s` (`29/29` specs / `77/77` tests full regression reported passing by `v128-qa-verifier` `#669`).
+
+### 2. Gate 2 Pre-Ship Decision
+**`[V1.28 SHIP: APPROVED]`** — Zero P0/P1 blockers remain; OpenMechanic V1.28 (`v0.28.0` / `Z73`) passes every API cookie, Android zero-config/override, iOS PWA, privacy, documentation, visual, and test gate and is cleared to ship.
 
 

@@ -172,6 +172,7 @@ export function registerSetupRoutes(app: FastifyInstance, ctx: AppContext): void
         fullName: body.owner_full_name,
       },
       ctx.config,
+      request,
     );
 
     return reply.code(201).send({

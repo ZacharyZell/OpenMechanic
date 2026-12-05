@@ -1,6 +1,8 @@
 package com.openmechanic.app
 
 import android.content.SharedPreferences
+import java.net.URI
+import java.util.Locale
 
 enum class DeviceSetupMode(
     val storageValue: String,
@@ -8,6 +10,7 @@ enum class DeviceSetupMode(
     val shortLabel: String,
     val title: String,
     val subtitle: String,
+    val displaySubtitle: String,
 ) {
     SHOP_STAFF_BAY(
         storageValue = "SHOP_STAFF_BAY",
@@ -15,6 +18,7 @@ enum class DeviceSetupMode(
         shortLabel = "Staff / Bay",
         title = "Shop Staff / Bay Tablet",
         subtitle = "Counter dispatch, Bay queue, DVI photos & VIN barcode scans",
+        displaySubtitle = "Shop Staff / Bay",
     ),
     DRIVER_COMPANION(
         storageValue = "DRIVER_COMPANION",
@@ -22,6 +26,7 @@ enum class DeviceSetupMode(
         shortLabel = "Driver",
         title = "Driver Companion",
         subtitle = "Find trusted local shops, virtual estimates & online booking",
+        displaySubtitle = "Driver Companion",
     ),
 }
 
@@ -52,6 +57,7 @@ object DeviceSetupState {
     const val KEY_SETUP_VERSION = "setup_version"
     const val KEY_DEVICE_MODE = "device_mode"
     const val KEY_SERVER_URL = "server_url"
+    const val KEY_LAST_BUILD_DEFAULT_URL = "last_build_default_url"
 
     const val CURRENT_SETUP_VERSION = 1
     const val MIN_STEP = 1
@@ -70,6 +76,111 @@ object DeviceSetupState {
 
     fun resolveDefaultServerUrl(buildDefaultUrl: String?): String {
         return normalizeLanServerUrl(buildDefaultUrl) ?: FALLBACK_SERVER_URL
+    }
+
+    private fun extractHost(urlOrHost: String?): String? {
+        val raw = urlOrHost?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() } ?: return null
+        val host = if (raw.contains("://")) {
+            try {
+                URI(raw).host?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }
+            } catch (_: Exception) {
+                null
+            }
+        } else {
+            raw
+        }
+        return host?.removePrefix("[")?.removeSuffix("]")?.takeIf { it.isNotEmpty() }
+    }
+
+    private fun parseIpv4Octets(host: String): IntArray? {
+        val parts = host.split('.')
+        if (parts.size != 4) return null
+        val octets = IntArray(4)
+        for (i in 0..3) {
+            val value = parts[i].toIntOrNull() ?: return null
+            if (value !in 0..255) return null
+            octets[i] = value
+        }
+        return octets
+    }
+
+    /**
+     * Returns true when [host] (raw host or full origin URL) refers to localhost,
+     * IPv4/IPv6 loopback, or the Android emulator host alias (`10.0.2.2`).
+     */
+    fun isLoopbackHost(host: String?): Boolean {
+        val h = extractHost(host) ?: return false
+        if (h == "localhost" || h == "::1" || h == "0:0:0:0:0:0:0:1" || h == "10.0.2.2") {
+            return true
+        }
+        val octets = parseIpv4Octets(h)
+        return octets != null && octets[0] == 127
+    }
+
+    /**
+     * Returns true when [host] is a non-loopback private/LAN host (RFC 1918,
+     * link-local `169.254.*`, `.local` mDNS, or single-label local hostname).
+     */
+    fun isPrivateLanHost(host: String?): Boolean {
+        val h = extractHost(host) ?: return false
+        if (isLoopbackHost(h)) return false
+        if (h.endsWith(".local") || !h.contains('.')) return true
+
+        val octets = parseIpv4Octets(h) ?: return false
+        val o1 = octets[0]
+        val o2 = octets[1]
+        return o1 == 10 ||
+            (o1 == 172 && o2 in 16..31) ||
+            (o1 == 192 && o2 == 168) ||
+            (o1 == 169 && o2 == 254)
+    }
+
+    /**
+     * Returns true when [url] is a valid normalized origin pointing to a loopback or private LAN host.
+     */
+    fun isPrivateLanOrigin(url: String?): Boolean {
+        val normalized = normalizeLanServerUrl(url) ?: return false
+        val host = extractHost(normalized) ?: return false
+        return isLoopbackHost(host) || isPrivateLanHost(host)
+    }
+
+    /**
+     * Returns true when [raw] normalizes to a valid non-loopback server origin (zero-config build).
+     */
+    fun isConfiguredBuildDefaultUrl(raw: String?): Boolean {
+        val normalized = normalizeLanServerUrl(raw) ?: return false
+        val host = extractHost(normalized) ?: return false
+        return !isLoopbackHost(host)
+    }
+
+    fun formatHostPort(serverUrl: String): String {
+        return try {
+            val uri = URI(serverUrl)
+            val portPart = if (uri.port != -1) ":${uri.port}" else ""
+            val host = uri.host ?: serverUrl
+            "$host$portPart"
+        } catch (_: Exception) {
+            serverUrl
+        }
+    }
+
+    /**
+     * Formats the native top-bar subtitle cleanly: hides raw URLs on configured or HTTPS
+     * deployments while preserving host:port detail for custom LAN HTTP overrides.
+     */
+    fun formatConnectedModeSubtitle(
+        mode: DeviceSetupMode,
+        serverUrl: String,
+        buildDefaultUrl: String? = null,
+    ): String {
+        val normalizedServer = normalizeLanServerUrl(serverUrl)
+        val normalizedDefault = normalizeLanServerUrl(buildDefaultUrl)
+        val usingConfiguredDefault = isConfiguredBuildDefaultUrl(normalizedDefault) &&
+            normalizedServer == normalizedDefault
+        if (usingConfiguredDefault || normalizedServer?.startsWith("https://") == true) {
+            return mode.displaySubtitle
+        }
+        return "${mode.shortLabel} \u00b7 ${formatHostPort(normalizedServer ?: serverUrl)}"
     }
 
     fun shouldShowWizardOnLaunch(setupCompleted: Boolean, setupVersion: Int): Boolean {
@@ -124,11 +235,55 @@ object DeviceSetupState {
         prefs: SharedPreferences,
         buildDefaultUrl: String? = FALLBACK_SERVER_URL,
     ): DeviceSetupSnapshot {
-        val setupCompleted = prefs.getBoolean(KEY_SETUP_COMPLETED, false)
-        val setupVersion = prefs.getInt(KEY_SETUP_VERSION, 0)
+        var setupCompleted = prefs.getBoolean(KEY_SETUP_COMPLETED, false)
+        var setupVersion = prefs.getInt(KEY_SETUP_VERSION, 0)
         val mode = parseDeviceSetupMode(prefs.getString(KEY_DEVICE_MODE, null))
-        val savedUrl = normalizeLanServerUrl(prefs.getString(KEY_SERVER_URL, null))
-            ?: resolveDefaultServerUrl(buildDefaultUrl)
+        val rawSavedUrl = normalizeLanServerUrl(prefs.getString(KEY_SERVER_URL, null))
+        val lastBuildDefault = normalizeLanServerUrl(prefs.getString(KEY_LAST_BUILD_DEFAULT_URL, null))
+        val normalizedBuildDefault = normalizeLanServerUrl(buildDefaultUrl)
+
+        if (isConfiguredBuildDefaultUrl(normalizedBuildDefault) && normalizedBuildDefault != null) {
+            val buildDefaultChangedOrUnstamped = lastBuildDefault != normalizedBuildDefault
+            val shouldMigrateUrl = when {
+                rawSavedUrl == null -> true
+                lastBuildDefault != null &&
+                    rawSavedUrl == lastBuildDefault &&
+                    lastBuildDefault != normalizedBuildDefault -> true
+                // Guardrail #1: gate stale-LAN/loopback auto-migration on buildDefaultChangedOrUnstamped
+                // so same-build manual LAN overrides in Server Settings persist across restarts.
+                buildDefaultChangedOrUnstamped &&
+                    normalizedBuildDefault.startsWith("https://") &&
+                    rawSavedUrl != normalizedBuildDefault &&
+                    isPrivateLanOrigin(rawSavedUrl) -> true
+                else -> false
+            }
+
+            val resolvedUrl = if (shouldMigrateUrl) normalizedBuildDefault else rawSavedUrl!!
+            if (!setupCompleted ||
+                setupVersion < CURRENT_SETUP_VERSION ||
+                shouldMigrateUrl ||
+                buildDefaultChangedOrUnstamped
+            ) {
+                setupCompleted = true
+                setupVersion = maxOf(setupVersion, CURRENT_SETUP_VERSION)
+                prefs.edit()
+                    .putBoolean(KEY_SETUP_COMPLETED, true)
+                    .putInt(KEY_SETUP_VERSION, setupVersion)
+                    .putString(KEY_DEVICE_MODE, mode.storageValue)
+                    .putString(KEY_SERVER_URL, resolvedUrl)
+                    .putString(KEY_LAST_BUILD_DEFAULT_URL, normalizedBuildDefault)
+                    .apply()
+            }
+
+            return DeviceSetupSnapshot(
+                setupCompleted = setupCompleted,
+                setupVersion = setupVersion,
+                deviceMode = mode,
+                serverUrl = resolvedUrl,
+            )
+        }
+
+        val savedUrl = rawSavedUrl ?: resolveDefaultServerUrl(buildDefaultUrl)
         return DeviceSetupSnapshot(
             setupCompleted = setupCompleted,
             setupVersion = setupVersion,

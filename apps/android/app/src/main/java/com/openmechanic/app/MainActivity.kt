@@ -50,7 +50,6 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import java.io.File
 import java.net.HttpURLConnection
-import java.net.URI
 import java.net.URL
 import java.util.concurrent.Executors
 
@@ -1310,7 +1309,14 @@ class MainActivity : AppCompatActivity() {
             ) {
                 super.onReceivedError(view, request, error)
                 if (request.isForMainFrame) {
-                    val detail = "${error.description} ($activeServerUrl)"
+                    val configuredDefault = DeviceSetupState.normalizeLanServerUrl(BuildConfig.DEFAULT_SERVER_URL)
+                    val usingConfiguredDefault = DeviceSetupState.isConfiguredBuildDefaultUrl(configuredDefault) &&
+                        activeServerUrl == configuredDefault
+                    val detail = if (usingConfiguredDefault) {
+                        getString(R.string.error_detail_configured)
+                    } else {
+                        getString(R.string.error_detail_custom, error.description, activeServerUrl)
+                    }
                     showErrorOverlay(detail)
                 }
             }
@@ -1322,7 +1328,7 @@ class MainActivity : AppCompatActivity() {
             ) {
                 // Fail closed on untrusted/invalid TLS certificates
                 handler.cancel()
-                showErrorOverlay("TLS certificate verification failed for $activeServerUrl")
+                showErrorOverlay(getString(R.string.error_detail_tls, activeServerUrl))
             }
         }
 
@@ -1543,17 +1549,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateServerSubtitle() {
-        val hostPort = try {
-            val uri = URI(activeServerUrl)
-            val portPart = if (uri.port != -1) ":${uri.port}" else ""
-            "${uri.host ?: activeServerUrl}$portPart"
-        } catch (_: Exception) {
-            activeServerUrl
-        }
         serverSubtitleView.text = if (activeSetupCompleted) {
-            "${activeDeviceMode.shortLabel} \u00b7 $hostPort"
+            DeviceSetupState.formatConnectedModeSubtitle(
+                mode = activeDeviceMode,
+                serverUrl = activeServerUrl,
+                buildDefaultUrl = BuildConfig.DEFAULT_SERVER_URL,
+            )
         } else {
-            "Setup \u00b7 $hostPort"
+            "Setup \u00b7 ${DeviceSetupState.formatHostPort(activeServerUrl)}"
         }
     }
 

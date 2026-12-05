@@ -181,6 +181,200 @@ class DeviceSetupStateTest {
         assertEquals("http://127.0.0.1:3000", DeviceSetupState.loadSnapshot(prefs).serverUrl)
     }
 
+    @Test
+    fun hostClassificationHelpers_identifyLoopbackPrivateLanAndConfiguredBuildDefaults() {
+        assertTrue(DeviceSetupState.isLoopbackHost("127.0.0.1"))
+        assertTrue(DeviceSetupState.isLoopbackHost("127.0.1.1"))
+        assertTrue(DeviceSetupState.isLoopbackHost("localhost"))
+        assertTrue(DeviceSetupState.isLoopbackHost("::1"))
+        assertTrue(DeviceSetupState.isLoopbackHost("[::1]"))
+        assertTrue(DeviceSetupState.isLoopbackHost("10.0.2.2"))
+        assertTrue(DeviceSetupState.isLoopbackHost("http://127.0.0.1:3000/"))
+        assertTrue(DeviceSetupState.isLoopbackHost("http://10.0.2.2:3000/"))
+        assertFalse(DeviceSetupState.isLoopbackHost("192.168.1.50"))
+        assertFalse(DeviceSetupState.isLoopbackHost("10.0.0.5"))
+        assertFalse(DeviceSetupState.isLoopbackHost("shop.example.com"))
+        assertFalse(DeviceSetupState.isLoopbackHost(null))
+        assertFalse(DeviceSetupState.isLoopbackHost(""))
+
+        assertTrue(DeviceSetupState.isPrivateLanHost("10.0.0.5"))
+        assertTrue(DeviceSetupState.isPrivateLanHost("172.16.0.1"))
+        assertTrue(DeviceSetupState.isPrivateLanHost("172.31.255.254"))
+        assertTrue(DeviceSetupState.isPrivateLanHost("192.168.1.50"))
+        assertTrue(DeviceSetupState.isPrivateLanHost("169.254.1.10"))
+        assertTrue(DeviceSetupState.isPrivateLanHost("shop.local"))
+        assertTrue(DeviceSetupState.isPrivateLanHost("shopserver"))
+        assertFalse(DeviceSetupState.isPrivateLanHost("127.0.0.1"))
+        assertFalse(DeviceSetupState.isPrivateLanHost("10.0.2.2"))
+        assertFalse(DeviceSetupState.isPrivateLanHost("172.32.0.1"))
+        assertFalse(DeviceSetupState.isPrivateLanHost("8.8.8.8"))
+        assertFalse(DeviceSetupState.isPrivateLanHost("shop.example.com"))
+        assertFalse(DeviceSetupState.isPrivateLanHost(null))
+
+        assertTrue(DeviceSetupState.isPrivateLanOrigin("http://127.0.0.1:3000"))
+        assertTrue(DeviceSetupState.isPrivateLanOrigin("http://10.0.2.2:3000"))
+        assertTrue(DeviceSetupState.isPrivateLanOrigin("http://192.168.1.50:3000/"))
+        assertTrue(DeviceSetupState.isPrivateLanOrigin("http://shop.local:3100"))
+        assertFalse(DeviceSetupState.isPrivateLanOrigin("https://shop.example.com"))
+        assertFalse(DeviceSetupState.isPrivateLanOrigin("javascript:alert(1)"))
+        assertFalse(DeviceSetupState.isPrivateLanOrigin(null))
+
+        assertFalse(DeviceSetupState.isConfiguredBuildDefaultUrl(null))
+        assertFalse(DeviceSetupState.isConfiguredBuildDefaultUrl(""))
+        assertFalse(DeviceSetupState.isConfiguredBuildDefaultUrl("javascript:alert(1)"))
+        assertFalse(DeviceSetupState.isConfiguredBuildDefaultUrl("http://127.0.0.1:3000"))
+        assertFalse(DeviceSetupState.isConfiguredBuildDefaultUrl("http://localhost:3000"))
+        assertFalse(DeviceSetupState.isConfiguredBuildDefaultUrl("http://10.0.2.2:3000/"))
+        assertTrue(DeviceSetupState.isConfiguredBuildDefaultUrl("https://shop.example.com"))
+        assertTrue(DeviceSetupState.isConfiguredBuildDefaultUrl("HTTPS://Shop.Example.COM:443/"))
+        assertTrue(DeviceSetupState.isConfiguredBuildDefaultUrl("http://192.168.1.50:3000"))
+    }
+
+    @Test
+    fun zeroConfigFreshInstall_withConfiguredHttpsDefault_autoCompletesAndSkipsWizard() {
+        val prefs = FakeSharedPreferences()
+        val snapshot = DeviceSetupState.loadSnapshot(prefs, "https://shop.example.com/")
+
+        assertTrue(snapshot.setupCompleted)
+        assertEquals(DeviceSetupState.CURRENT_SETUP_VERSION, snapshot.setupVersion)
+        assertEquals(DeviceSetupMode.SHOP_STAFF_BAY, snapshot.deviceMode)
+        assertEquals("https://shop.example.com", snapshot.serverUrl)
+        assertFalse(DeviceSetupState.shouldShowWizardOnLaunch(snapshot.setupCompleted, snapshot.setupVersion))
+        assertEquals(
+            "https://shop.example.com/?mode=staff",
+            DeviceSetupState.buildLaunchUrl(snapshot.serverUrl, snapshot.deviceMode),
+        )
+
+        assertTrue(prefs.getBoolean(DeviceSetupState.KEY_SETUP_COMPLETED, false))
+        assertEquals(DeviceSetupState.CURRENT_SETUP_VERSION, prefs.getInt(DeviceSetupState.KEY_SETUP_VERSION, 0))
+        assertEquals("SHOP_STAFF_BAY", prefs.getString(DeviceSetupState.KEY_DEVICE_MODE, null))
+        assertEquals("https://shop.example.com", prefs.getString(DeviceSetupState.KEY_SERVER_URL, null))
+        assertEquals("https://shop.example.com", prefs.getString(DeviceSetupState.KEY_LAST_BUILD_DEFAULT_URL, null))
+    }
+
+    @Test
+    fun loopbackFreshInstall_preservesWizardOnLaunch() {
+        val prefs = FakeSharedPreferences()
+        val snapshot = DeviceSetupState.loadSnapshot(prefs, "http://127.0.0.1:3000")
+
+        assertFalse(snapshot.setupCompleted)
+        assertEquals(0, snapshot.setupVersion)
+        assertEquals(DeviceSetupMode.SHOP_STAFF_BAY, snapshot.deviceMode)
+        assertEquals("http://127.0.0.1:3000", snapshot.serverUrl)
+        assertTrue(DeviceSetupState.shouldShowWizardOnLaunch(snapshot.setupCompleted, snapshot.setupVersion))
+        assertNull(prefs.getString(DeviceSetupState.KEY_LAST_BUILD_DEFAULT_URL, null))
+    }
+
+    @Test
+    fun upgradeMigration_v127StaleLanAndLoopback_migratesToConfiguredHttps() {
+        // V1.27 saved dynamic LAN IP with no KEY_LAST_BUILD_DEFAULT_URL
+        val lanPrefs = FakeSharedPreferences()
+        DeviceSetupState.saveCompletedSetup(lanPrefs, DeviceSetupMode.DRIVER_COMPANION, "http://192.168.1.50:3000")
+
+        val migratedLan = DeviceSetupState.loadSnapshot(lanPrefs, "https://shop.example.com")
+        assertTrue(migratedLan.setupCompleted)
+        assertEquals(DeviceSetupMode.DRIVER_COMPANION, migratedLan.deviceMode)
+        assertEquals("https://shop.example.com", migratedLan.serverUrl)
+        assertEquals("https://shop.example.com", lanPrefs.getString(DeviceSetupState.KEY_LAST_BUILD_DEFAULT_URL, null))
+
+        // V1.27 saved loopback URL with no KEY_LAST_BUILD_DEFAULT_URL
+        val loopbackPrefs = FakeSharedPreferences()
+        DeviceSetupState.saveCompletedSetup(loopbackPrefs, DeviceSetupMode.SHOP_STAFF_BAY, "http://127.0.0.1:3000")
+
+        val migratedLoopback = DeviceSetupState.loadSnapshot(loopbackPrefs, "https://shop.example.com")
+        assertEquals("https://shop.example.com", migratedLoopback.serverUrl)
+        assertEquals("https://shop.example.com", loopbackPrefs.getString(DeviceSetupState.KEY_LAST_BUILD_DEFAULT_URL, null))
+
+        // Existing buildDefault changed from old.example.com -> new.example.com while savedUrl was LAN IP
+        val changedDefaultPrefs = FakeSharedPreferences()
+        changedDefaultPrefs.edit()
+            .putBoolean(DeviceSetupState.KEY_SETUP_COMPLETED, true)
+            .putInt(DeviceSetupState.KEY_SETUP_VERSION, 1)
+            .putString(DeviceSetupState.KEY_SERVER_URL, "http://192.168.1.50:3000")
+            .putString(DeviceSetupState.KEY_LAST_BUILD_DEFAULT_URL, "https://old.example.com")
+            .apply()
+
+        val migratedChanged = DeviceSetupState.loadSnapshot(changedDefaultPrefs, "https://new.example.com")
+        assertEquals("https://new.example.com", migratedChanged.serverUrl)
+        assertEquals("https://new.example.com", changedDefaultPrefs.getString(DeviceSetupState.KEY_LAST_BUILD_DEFAULT_URL, null))
+    }
+
+    @Test
+    fun upgradeMigration_uncustomizedDefaultFollowsNewBuild_andCustomHttpsIsPreserved() {
+        // Uncustomized default follows buildDefaultUrl changes
+        val uncustomizedPrefs = FakeSharedPreferences()
+        val first = DeviceSetupState.loadSnapshot(uncustomizedPrefs, "https://old.example.com")
+        assertEquals("https://old.example.com", first.serverUrl)
+
+        val upgraded = DeviceSetupState.loadSnapshot(uncustomizedPrefs, "https://new.example.com")
+        assertEquals("https://new.example.com", upgraded.serverUrl)
+        assertEquals("https://new.example.com", uncustomizedPrefs.getString(DeviceSetupState.KEY_LAST_BUILD_DEFAULT_URL, null))
+
+        // User-customized HTTPS URL is preserved across build upgrades
+        val customPrefs = FakeSharedPreferences()
+        DeviceSetupState.loadSnapshot(customPrefs, "https://shop.example.com")
+        DeviceSetupState.saveCompletedSetup(customPrefs, DeviceSetupMode.DRIVER_COMPANION, "https://custom.example.com")
+
+        val afterUpgrade = DeviceSetupState.loadSnapshot(customPrefs, "https://new.example.com")
+        assertTrue(afterUpgrade.setupCompleted)
+        assertEquals(DeviceSetupMode.DRIVER_COMPANION, afterUpgrade.deviceMode)
+        assertEquals("https://custom.example.com", afterUpgrade.serverUrl)
+        assertEquals("https://new.example.com", customPrefs.getString(DeviceSetupState.KEY_LAST_BUILD_DEFAULT_URL, null))
+    }
+
+    @Test
+    fun sameBuildManualLanOverride_persistsAcrossRestarts() {
+        val prefs = FakeSharedPreferences()
+        val initial = DeviceSetupState.loadSnapshot(prefs, "https://shop.example.com")
+        assertEquals("https://shop.example.com", initial.serverUrl)
+
+        // Tech manually overrides server URL via Server Settings (Advanced) on the same build
+        DeviceSetupState.saveServerUrl(prefs, "http://192.168.1.50:3000")
+        val afterRestart = DeviceSetupState.loadSnapshot(prefs, "https://shop.example.com")
+        assertEquals("http://192.168.1.50:3000", afterRestart.serverUrl)
+
+        // Tech manually saves a LAN override via Device Setup Wizard on the same build
+        DeviceSetupState.saveCompletedSetup(prefs, DeviceSetupMode.SHOP_STAFF_BAY, "http://192.168.1.75:3100")
+        val afterSecondRestart = DeviceSetupState.loadSnapshot(prefs, "https://shop.example.com")
+        assertEquals("http://192.168.1.75:3100", afterSecondRestart.serverUrl)
+    }
+
+    @Test
+    fun formatConnectedModeSubtitle_hidesRawHttpsUrlAndShowsLanOverrideHost() {
+        assertEquals(
+            "Shop Staff / Bay",
+            DeviceSetupState.formatConnectedModeSubtitle(
+                DeviceSetupMode.SHOP_STAFF_BAY,
+                serverUrl = "https://shop.example.com",
+                buildDefaultUrl = "https://shop.example.com",
+            ),
+        )
+        assertEquals(
+            "Driver Companion",
+            DeviceSetupState.formatConnectedModeSubtitle(
+                DeviceSetupMode.DRIVER_COMPANION,
+                serverUrl = "https://custom.example.com",
+                buildDefaultUrl = "https://shop.example.com",
+            ),
+        )
+        assertEquals(
+            "Staff / Bay \u00b7 192.168.1.50:3000",
+            DeviceSetupState.formatConnectedModeSubtitle(
+                DeviceSetupMode.SHOP_STAFF_BAY,
+                serverUrl = "http://192.168.1.50:3000",
+                buildDefaultUrl = "https://shop.example.com",
+            ),
+        )
+        assertEquals(
+            "Driver \u00b7 192.168.1.50:3000",
+            DeviceSetupState.formatConnectedModeSubtitle(
+                DeviceSetupMode.DRIVER_COMPANION,
+                serverUrl = "http://192.168.1.50:3000",
+                buildDefaultUrl = "http://127.0.0.1:3000",
+            ),
+        )
+    }
+
     private class FakeSharedPreferences : SharedPreferences {
         private val data = linkedMapOf<String, Any?>()
 

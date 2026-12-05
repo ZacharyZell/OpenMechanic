@@ -108,6 +108,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<{
   };
 
   const app = Fastify({
+    trustProxy: true,
     logger: options.logger ?? false,
     bodyLimit: 55 * 1024 * 1024,
     rewriteUrl: (req) => {
@@ -283,7 +284,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<{
       !state.membership_active ||
       Number(state.token_version) !== (parsed.tokenVersion ?? 1)
     ) {
-      clearSessionCookie(reply);
+      clearSessionCookie(reply, ctx.config, request);
       throw new ApiError(
         401,
         'SESSION_REVOKED',

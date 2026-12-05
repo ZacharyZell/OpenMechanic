@@ -170,24 +170,84 @@ export function verifySessionToken(
   }
 }
 
+function firstHeaderValue(raw: string | string[] | undefined): string | undefined {
+  const first = Array.isArray(raw) ? raw[0] : raw;
+  if (typeof first !== 'string') return undefined;
+  const part = first.split(',')[0]?.trim().toLowerCase();
+  return part || undefined;
+}
+
+export function isRequestHttps(
+  request: FastifyRequest | undefined,
+  config: ApiConfig,
+): boolean {
+  if (!request) {
+    return config.appOrigin.startsWith('https://');
+  }
+
+  const xfProto = firstHeaderValue(request.headers['x-forwarded-proto']);
+  if (xfProto === 'https') return true;
+  if (xfProto === 'http') return false;
+
+  const rawCfVisitor = request.headers['cf-visitor'];
+  const cfVisitorStr = Array.isArray(rawCfVisitor) ? rawCfVisitor[0] : rawCfVisitor;
+  if (typeof cfVisitorStr === 'string' && cfVisitorStr.trim()) {
+    try {
+      const parsed = JSON.parse(cfVisitorStr) as { scheme?: unknown };
+      if (typeof parsed.scheme === 'string') {
+        const scheme = parsed.scheme.trim().toLowerCase();
+        if (scheme === 'https') return true;
+        if (scheme === 'http') return false;
+      }
+    } catch {
+      // Ignore malformed cf-visitor JSON and continue checking protocol/origin
+    }
+  }
+
+  if (request.protocol?.toLowerCase() === 'https') {
+    return true;
+  }
+
+  const origin = firstHeaderValue(request.headers.origin);
+  if (origin?.startsWith('https://')) return true;
+  if (origin?.startsWith('http://')) return false;
+
+  const referer = firstHeaderValue(request.headers.referer);
+  if (referer?.startsWith('https://')) return true;
+  if (referer?.startsWith('http://')) return false;
+
+  return false;
+}
+
 export function setSessionCookie(
   reply: FastifyReply,
   session: Omit<AuthSession, 'exp'>,
   config: ApiConfig,
+  request?: FastifyRequest,
 ): string {
   const token = signSessionToken(session, config.sessionSecret);
   reply.setCookie(SESSION_COOKIE_NAME, token, {
     httpOnly: true,
     sameSite: 'lax',
-    secure: config.appOrigin.startsWith('https://'),
+    secure: isRequestHttps(request, config),
     path: '/',
     maxAge: SESSION_TTL_SEC,
   });
   return token;
 }
 
-export function clearSessionCookie(reply: FastifyReply): void {
-  reply.clearCookie(SESSION_COOKIE_NAME, { path: '/' });
+export function clearSessionCookie(
+  reply: FastifyReply,
+  config?: ApiConfig,
+  request?: FastifyRequest,
+): void {
+  const secure = config ? isRequestHttps(request, config) : false;
+  reply.clearCookie(SESSION_COOKIE_NAME, {
+    path: '/',
+    httpOnly: true,
+    sameSite: 'lax',
+    secure,
+  });
 }
 
 export function extractSession(

@@ -204,6 +204,7 @@ export function registerAuthRoutes(app: FastifyInstance, ctx: AppContext): void 
         mustChangePassword: Boolean(user.must_change_password),
       },
       ctx.config,
+      request,
     );
 
     const activeLogoUrl = await resolveShopLogoViaRpc(ctx.appPool, selected.shop_id);
@@ -328,6 +329,7 @@ export function registerAuthRoutes(app: FastifyInstance, ctx: AppContext): void 
         mustChangePassword: Boolean(user.must_change_password),
       },
       ctx.config,
+      request,
     );
 
     const activeLogoUrl = await resolveShopLogoViaRpc(ctx.appPool, user.shop_id);
@@ -359,8 +361,8 @@ export function registerAuthRoutes(app: FastifyInstance, ctx: AppContext): void 
     });
   });
 
-  app.post('/v1/auth/logout', async (_request, reply) => {
-    clearSessionCookie(reply);
+  app.post('/v1/auth/logout', async (request, reply) => {
+    clearSessionCookie(reply, ctx.config, request);
     return reply.send({ ok: true });
   });
 
@@ -459,6 +461,7 @@ export function registerAuthRoutes(app: FastifyInstance, ctx: AppContext): void 
         mustChangePassword: Boolean(state?.must_change_password ?? session.mustChangePassword),
       },
       ctx.config,
+      request,
     );
 
     const activeLogoUrl = await resolveShopLogoViaRpc(ctx.appPool, target.shop_id);
@@ -551,6 +554,7 @@ export function registerAuthRoutes(app: FastifyInstance, ctx: AppContext): void 
         mustChangePassword: false,
       },
       ctx.config,
+      request,
     );
 
     return reply.send({ ok: true, token, must_change_password: false });
@@ -769,6 +773,7 @@ export function registerAuthRoutes(app: FastifyInstance, ctx: AppContext): void 
         mustChangePassword: false,
       },
       ctx.config,
+      request,
     );
 
     const activeLogoUrl = await resolveShopLogoViaRpc(ctx.appPool, invite.shop_id);

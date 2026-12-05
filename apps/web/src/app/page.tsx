@@ -43,6 +43,15 @@ import {
   getShortcutLabel,
   type PlatformKind,
 } from '@/lib/platform';
+import {
+  IosInstallHint,
+  MobileInstallModal,
+} from '@/components/mobile/IosInstallHint';
+
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
+}
 
 const DEMO_PASSWORD = 'demo1234';
 
@@ -103,6 +112,10 @@ function HomePageContent() {
   const [tokenInput, setTokenInput] = useState('');
   const [tokenError, setTokenError] = useState<string | null>(null);
   const [platform, setPlatform] = useState<PlatformKind>('other');
+  const [installModalOpen, setInstallModalOpen] = useState(false);
+  const [installOrigin, setInstallOrigin] = useState('https://localhost:3100');
+  const [deferredPrompt, setDeferredPrompt] =
+    useState<BeforeInstallPromptEvent | null>(null);
 
   useEffect(() => {
     setMode(urlMode);
@@ -110,6 +123,14 @@ function HomePageContent() {
 
   useEffect(() => {
     setPlatform(detectPlatform());
+    if (typeof window !== 'undefined' && window.location?.origin) {
+      setInstallOrigin(window.location.origin);
+    }
+    const handleBeforeInstallPrompt = (event: Event) => {
+      event.preventDefault();
+      setDeferredPrompt(event as BeforeInstallPromptEvent);
+    };
+    window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
     let cancelled = false;
     Promise.allSettled([authApi.me(), setupApi.bootstrapStatus()])
       .then(([meResult, bootstrapResult]) => {
@@ -133,6 +154,7 @@ function HomePageContent() {
       });
     return () => {
       cancelled = true;
+      window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
     };
   }, []);
 
@@ -343,6 +365,8 @@ function HomePageContent() {
       />
 
       <main className="flex-1 max-w-6xl w-full mx-auto px-3 sm:px-6 py-5 sm:py-8 flex flex-col gap-6">
+        <IosInstallHint onOpenInstallModal={() => setInstallModalOpen(true)} />
+
         {/* Hero Header */}
         <section className="flex flex-col gap-2">
           <div className="flex flex-wrap items-center gap-2">
@@ -1339,18 +1363,44 @@ function HomePageContent() {
                     </div>
                   </div>
                 </div>
-                <div className="mt-2.5 pt-2.5 border-t border-[var(--border-subtle)] flex items-center gap-2 text-xs text-[var(--text-muted)]">
-                  <Tablet className="h-3.5 w-3.5 shrink-0" />
-                  <span>
-                    Shop tablets automatically sync inspection photos and timer
-                    updates once reconnected to your shop Wi-Fi.
-                  </span>
+                <div className="mt-2.5 pt-2.5 border-t border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--text-muted)]">
+                  <div className="flex items-center gap-2">
+                    <Tablet className="h-3.5 w-3.5 shrink-0" />
+                    <span>
+                      Shop tablets automatically sync inspection photos and timer
+                      updates once reconnected to your shop Wi-Fi.
+                    </span>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="compact"
+                    className="min-h-[44px]"
+                    onClick={() => setInstallModalOpen(true)}
+                    leftIcon={<Smartphone className="h-4 w-4" aria-hidden="true" />}
+                    data-testid="open-install-guide-btn"
+                  >
+                    Install on iPhone or Android
+                  </Button>
                 </div>
               </Card>
             </div>
           )}
         </div>
       </main>
+
+      <MobileInstallModal
+        open={installModalOpen}
+        onClose={() => setInstallModalOpen(false)}
+        installUrl={installOrigin}
+        canPromptInstall={Boolean(deferredPrompt)}
+        onPromptInstall={async () => {
+          if (!deferredPrompt) return;
+          await deferredPrompt.prompt();
+          await deferredPrompt.userChoice.catch(() => undefined);
+          setDeferredPrompt(null);
+        }}
+      />
     </div>
   );
 }

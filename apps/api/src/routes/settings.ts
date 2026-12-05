@@ -538,15 +538,20 @@ export function registerSettingsRoutes(app: FastifyInstance, ctx: AppContext): v
 
     const slug = shopMeta?.public_slug?.trim() || '';
     const appOrigin = ctx.config.appOrigin.replace(/\/+$/, '');
-    let webPort = '3100';
-    let scheme = 'http:';
+    const appIsHttps = /^https:\/\//i.test(appOrigin);
+    let parsedPort = '3100';
+    let parsedScheme = 'http:';
     try {
       const parsed = new URL(appOrigin);
-      scheme = parsed.protocol || 'http:';
-      webPort = parsed.port || (scheme === 'https:' ? '443' : '3100');
+      parsedScheme = parsed.protocol || 'http:';
+      parsedPort = parsed.port || (parsedScheme === 'https:' ? '443' : '3100');
     } catch {
       // keep defaults
     }
+
+    // RFC1918/LAN IP addresses never hold public TLS certs; advertise http:// on local LAN even when APP_ORIGIN is https://
+    const lanScheme = appIsHttps ? 'http:' : parsedScheme;
+    const lanPort = appIsHttps ? process.env['WEB_PORT']?.trim() || '3100' : parsedPort;
 
     const lanEntries: Array<{
       interface_name: string;
@@ -563,7 +568,7 @@ export function registerSettingsRoutes(app: FastifyInstance, ctx: AppContext): v
       for (const info of entries) {
         if (info.family === 'IPv4' && !info.internal && !seenAddrs.has(info.address)) {
           seenAddrs.add(info.address);
-          const origin = `${scheme}//${info.address}${webPort && webPort !== '80' && webPort !== '443' ? `:${webPort}` : ''}`;
+          const origin = `${lanScheme}//${info.address}${lanPort && lanPort !== '80' && lanPort !== '443' ? `:${lanPort}` : ''}`;
           lanEntries.push({
             interface_name: ifaceName,
             address: info.address,
@@ -584,7 +589,11 @@ export function registerSettingsRoutes(app: FastifyInstance, ctx: AppContext): v
       booking_url,
     }));
 
-    const primaryOrigin = lanEntries[0]?.origin ?? appOrigin;
+    const isLoopbackAppOrigin = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\]|0\.0\.0\.0)(:\d+)?$/i.test(
+      appOrigin,
+    );
+    const primaryOrigin =
+      appIsHttps || !isLoopbackAppOrigin ? appOrigin : (lanEntries[0]?.origin ?? appOrigin);
     const primaryUrls = {
       bay_url: `${primaryOrigin}/bay`,
       counter_url: `${primaryOrigin}/counter`,

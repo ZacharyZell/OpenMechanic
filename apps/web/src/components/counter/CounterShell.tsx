@@ -942,7 +942,7 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
             data-testid="counter-sidebar"
             aria-label="Counter Workspace Sidebar"
             className={[
-              'no-print hidden lg:flex lg:h-dvh lg:sticky lg:top-0 flex-col shrink-0 border-r border-[var(--border-subtle)] bg-[var(--bg-surface)] transition-all duration-150',
+              'no-print hidden lg:flex lg:h-dvh lg:sticky lg:top-0 flex-col shrink-0 border-r border-[var(--border-subtle)] bg-[var(--bg-surface)] safe-pb transition-all duration-150',
               sidebarCollapsed ? 'w-[64px]' : 'w-[228px]',
             ].join(' ')}
           >
@@ -960,7 +960,7 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
             />
             <aside
               aria-label="Mobile Counter Sidebar"
-              className="relative z-10 w-[256px] max-w-[82vw] h-full border-r border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-xl flex flex-col"
+              className="relative z-10 w-[256px] max-w-[82vw] h-full border-r border-[var(--border-strong)] bg-[var(--bg-surface)] safe-pt safe-pb shadow-xl flex flex-col"
             >
               {renderSidebarBody(true)}
             </aside>
@@ -971,7 +971,7 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
         <div className="flex-1 flex flex-col min-w-0 max-w-full overflow-x-clip">
           <header
             data-testid="counter-topbar"
-            className="no-print h-[52px] min-h-[52px] border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 sm:px-5 flex items-center justify-between gap-2 shrink-0"
+            className="no-print min-h-[52px] safe-pt py-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 sm:px-5 flex items-center justify-between gap-2 shrink-0"
           >
             <div className="flex items-center gap-2 min-w-0">
               {/* Mobile Sidebar Drawer Trigger (hidden for TECH role) */}
@@ -1156,7 +1156,7 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
           </main>
 
           {/* Persistent Footer (shows shortcut hints only in Pro Mode) */}
-          <footer className="no-print border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 sm:px-5 py-1.5 text-xs text-[var(--text-muted)]">
+          <footer className="no-print border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 sm:px-5 py-1.5 safe-pb text-xs text-[var(--text-muted)]">
             <div className="max-w-[1600px] mx-auto flex flex-wrap items-center justify-between gap-2">
               {uiMode === 'pro' ? (
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-1">

@@ -44,6 +44,7 @@ import { MechanicProfilesSettingsSection } from '@/components/drivers/MechanicPr
 import { QboSettingsCard } from '@/components/counter/QboSettingsCard';
 import { useCounterShell } from '@/components/counter/CounterShell';
 import { TeamAccessSection } from '@/components/counter/team/TeamAccessSection';
+import { MobileAccessSettingsCard } from '@/components/counter/MobileAccessSettingsCard';
 import {
   Badge,
   Button,
@@ -1193,6 +1194,7 @@ export default function ShopSettingsPage() {
 
       {/* TAB 1: SHOP PROFILE & BAR DISCLOSURES */}
       {activeTab === 'profile' && (
+        <div className="flex flex-col gap-4">
         <form onSubmit={(e) => void handleSaveProfile(e)} className="flex flex-col gap-4">
           {/* V1.6 Shop Branding & Logo Uploader */}
           <Card density="compact" padding="md" data-testid="z31-shop-branding">
@@ -1504,6 +1506,13 @@ export default function ShopSettingsPage() {
             </div>
           </Card>
         </form>
+        <MobileAccessSettingsCard
+          networkInfo={networkInfo}
+          publicSlug={publicSlug}
+          onNotify={setSuccessMsg}
+          onOpenBayQrTab={() => setActiveTab('bay_qr')}
+        />
+        </div>
       )}
 
       {/* TAB 2: TAX & MATRICES */}

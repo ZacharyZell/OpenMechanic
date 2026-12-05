@@ -15,7 +15,8 @@ import {
   type OnboardingStepStatus,
   type OnboardingStepSummary,
 } from '@openmechanic/contracts';
-import { appendAuditLog, requireAuth, requireRoles } from '../auth.js';
+import { appendAuditLog, requireAuth } from '../auth.js';
+import { requireAnyPermission, requirePermission } from '../lib/permissions.js';
 import { runTenantTx, type AppContext } from '../db.js';
 import { toBigInt } from '../financial-service.js';
 
@@ -809,7 +810,7 @@ export function registerOnboardingRoutes(app: FastifyInstance, ctx: AppContext):
   // ============================================================================
   app.get('/v1/onboarding/state', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, ['OWNER', 'MANAGER', 'SERVICE_ADVISOR']);
+    requireAnyPermission(session, ['shop.settings_edit', 'ro.estimate_write']);
 
     const state = await runTenantTx(ctx, session.shopId, session.userId, (client) =>
       loadOnboardingStateSnapshot(client, session.shopId),
@@ -823,7 +824,7 @@ export function registerOnboardingRoutes(app: FastifyInstance, ctx: AppContext):
   // ============================================================================
   app.patch('/v1/onboarding/state', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, ['OWNER', 'MANAGER']);
+    requirePermission(session, 'shop.settings_edit');
     const body = UpdateOnboardingStateRequestSchema.parse(request.body ?? {});
 
     const state = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
@@ -945,7 +946,7 @@ export function registerOnboardingRoutes(app: FastifyInstance, ctx: AppContext):
   // ============================================================================
   app.post('/v1/onboarding/starter-packs', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, ['OWNER', 'MANAGER']);
+    requirePermission(session, 'shop.settings_edit');
     const body = ApplyStarterPacksRequestSchema.parse(request.body ?? {});
 
     const result = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
@@ -1226,7 +1227,7 @@ export function registerOnboardingRoutes(app: FastifyInstance, ctx: AppContext):
   // ============================================================================
   app.post('/v1/onboarding/complete', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, ['OWNER', 'MANAGER']);
+    requirePermission(session, 'shop.settings_edit');
 
     const state = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
       const existingRes = await client.query<{
@@ -1286,7 +1287,7 @@ export function registerOnboardingRoutes(app: FastifyInstance, ctx: AppContext):
 
   app.post('/v1/onboarding/reset', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, ['OWNER', 'MANAGER']);
+    requirePermission(session, 'shop.settings_edit');
 
     const state = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
       const existingRes = await client.query<{

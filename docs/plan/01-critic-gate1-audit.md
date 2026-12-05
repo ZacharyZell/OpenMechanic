@@ -1636,3 +1636,116 @@ All Part XLVII Gate 1 guardrails and V1.25 Gate 2 usability/safety/financial/RLS
 ### 2. Gate 2 Pre-Ship Decision
 **`[V1.26 SHIP: APPROVED]`** — Zero P0/P1 blockers remain; V1.26 (`v0.26.0` / `Z71`) passes every financial, RLS, RBAC, visual, documentation, Android, and test gate and is cleared to ship.
 
+---
+
+## Part LI — V1.27 Gate 1 Pre-Build Audit (`v0.27.0` / `Z72`: Team, Employee Profiles, Staff Login & Granular Permissions)
+
+**Reviewed Artifacts:**
+- [24-team-access-permissions-auth.md](file:///Users/zacharyzell/OpenMechanic/docs/research/24-team-access-permissions-auth.md)
+- [21-v127-team-access-permissions-plan.md](file:///Users/zacharyzell/OpenMechanic/docs/plan/21-v127-team-access-permissions-plan.md)
+- Cross-checked against [0001_initial_schema.sql](file:///Users/zacharyzell/OpenMechanic/packages/db/migrations/0001_initial_schema.sql), [0002_rls_and_triggers.sql](file:///Users/zacharyzell/OpenMechanic/packages/db/migrations/0002_rls_and_triggers.sql), [client.ts](file:///Users/zacharyzell/OpenMechanic/packages/db/src/client.ts), [auth.ts](file:///Users/zacharyzell/OpenMechanic/apps/api/src/auth.ts), [routes/auth.ts](file:///Users/zacharyzell/OpenMechanic/apps/api/src/routes/auth.ts), [tests/rls/rls-penetration.test.ts](file:///Users/zacharyzell/OpenMechanic/tests/rls/rls-penetration.test.ts), [tests/rls/security-definer-crypto.test.ts](file:///Users/zacharyzell/OpenMechanic/tests/rls/security-definer-crypto.test.ts), and [apps/api/tests/api.test.ts](file:///Users/zacharyzell/OpenMechanic/apps/api/tests/api.test.ts).
+
+### 1. Strengths Verified Against Codebase
+- **Zero Synthetic JWT Blocker (`24-...md` §2.2, `21-...md` §2.1 #3):** Confirmed across all `26` `apps/api/tests/*.test.ts` and `4` `tests/rls/*.test.ts` suites that every suite boots PG17, runs `seedTwoShops()`, and logs in via `/v1/auth/login`. Fastify `preHandler` + `verify_user_session_state(p_user_id, p_shop_id)` will not break existing tests.
+- **`security-definer-crypto.test.ts` Preservation (`L46–47`):** Preserving `public.authenticate_user_lookup(text)` intact and adding `authenticate_user_lookup_v2(text)` avoids breaking the exact `7`-function signature/output assertions (`tests/rls/security-definer-crypto.test.ts:46-103`).
+- **`seedTwoShops()` & `enums.ts` & `CounterShell` Invariants (`L36–51`):** `0` diff in `seedTwoShops()`, `0` diff in `enums.ts`, `import type`-only Next.js bundler rule, `CounterShell` `primaryLinks <= 10`, and `settings-tab-integrations` compatibility (`stage11-v19.spec.ts`) are properly specified, including `api.test.ts:1000` `SERVICE_ADVISOR` compatibility on `/v1/exports/backup`.
+
+### 2. Gate 1 Blockers (Critical / High Defects Requiring Plan Revision)
+
+1. **Blocker 1 — Multi-Shop Deactivation RLS Blind Spot Causes Cross-Shop Lockout (`21-...md` §4.3 `L308` vs `0002_rls_and_triggers.sql:125`):**
+   - **Defect:** `user_shop_roles` enforces `USING (shop_id = current_shop_id)` (`0002_rls_and_triggers.sql:125`). Inside `runTenantTx(ctx, session.shopId, ...)`, querying `user_shop_roles` **cannot see memberships in Shop B**. Meanwhile, §4.3 (`L308`) specifies setting global `users.is_active = false, deactivated_at = now()` *"if home shop matches or zero active memberships remain"*. If an owner/manager deactivates a multi-shop user from their home shop (Shop A) while the user still holds an active `user_shop_roles` row in Shop B, setting `users.is_active = false` locks them out of Shop B completely (and any RLS-scoped count in Shop A would falsely return `0` other-shop memberships).
+   - **Required Fix:** Update `0027` (`§3.1.E`) and `§4.3` (`L308`) to add a narrow `SECURITY DEFINER` helper (e.g., `public.count_active_user_memberships(p_user_id uuid)`) with `SET search_path = pg_catalog, public`, `REVOKE ALL FROM PUBLIC, om_portal`, `GRANT EXECUTE TO om_app`. In `POST /v1/team/members/:userId/deactivate`: (1) set `user_shop_roles.is_active = false` for `session.shopId`, (2) increment `users.token_version = token_version + 1` (and revoke pending `staff_invite_tokens` for `session.shopId`), and (3) set global `users.is_active = false, deactivated_at = now()` **ONLY** when `count_active_user_memberships(targetUserId) = 0` (regardless of whether `users.shop_id === session.shopId`).
+
+2. **Blocker 2 — Invite Creation / Acceptance `NOT NULL`, Multi-Shop Overwrite & `users` Update RLS Ordering (`21-...md` §3.1.D `L132–136`, §4.2 #7 `L299`, §4.3 `L305`):**
+   - **Defect A (`password_hash NOT NULL`):** `users.password_hash` is `TEXT NOT NULL` (`0001_initial_schema.sql:107`), yet `§4.3` (`L305`) does not specify setting an unguessable CSPRNG `hashPasswordScrypt(randomBytes(32).toString('hex'))` when inserting a new user with `mode: 'INVITE'`.
+   - **Defect B (RLS Ordering on `accept`):** `users` `tenant_isolation_update` Condition 2 (`L134`) requires `EXISTS (SELECT 1 FROM public.user_shop_roles usr WHERE usr.user_id = users.id AND usr.shop_id = current_shop_id AND usr.is_active = true)`. Yet `§4.2 #7` (`L299`) sets `users` columns *before* *"activates `user_shop_roles`"*. If an invited user's `user_shop_roles.is_active` starts `false` until accepted, updating `users` first silently matches `0` rows.
+   - **Defect C (Existing Same-Org User Attachment):** `§4.3` (`L305`) must explicitly specify that attaching an **already-active same-org user** to an additional shop creates/reactivates their `user_shop_roles` row in `session.shopId` **without** resetting their existing `users.password_hash`, `users.pin_hash`, or setting `users.is_active = false` (whereas a newly invited user starts with `users.is_active = false`, `user_shop_roles.is_active = false`, CSPRNG `password_hash`, and `accept` activates `user_shop_roles.is_active = true` **strictly before** updating `users`). Also explicitly state the `22P02`-safe UUID-regex `CASE` wrapper for BOTH `app.current_shop_id` and `app.current_user_id` inside the replacement `users` `tenant_isolation_update` policy (`§3.1.D`), since `current_setting('app.current_user_id', true)` can be empty/unset during harness checks.
+
+3. **Blocker 3 — `authenticate_pin_lookup` Non-Unique Phone Collision & Password Rotation Guards (`21-...md` §3.1.E `L149–152`, §4.2 #4–6 `L280–296`, §5.2 `L389–391`):**
+   - **Defect A (`phone` ambiguity):** `public.users` has a unique index on `lower(btrim(email))` (`0001_initial_schema.sql:116`), **not** on `phone`. Fallback matching `phone` with `LIMIT 1` (`L150–151`) risks silently selecting an arbitrary user if two staff members share a shop/placeholder phone number.
+   - **Defect B (`pin_hash IS NULL` & Lockout Safety):** In `POST /v1/auth/pin-login` (`L292–295`), clarify that if `user.pin_hash` is `NULL`, it returns uniform `401 INVALID_PIN_CREDENTIALS` without exposing `429 PIN_LOCKED` or mutating `pin_failed_attempts`.
+   - **Defect C (`change-password` & PIN-session `BayPasswordPinModal` UX):** Require `current_password` unconditionally on `POST /v1/auth/change-password` (even when `must_change_password = true`, using the temp password just entered to sign in), and update `§5.2 #2` (`BayPasswordPinModal.tsx`) so users signed in via Bay PIN (`authMethod: 'PIN'`) are visibly prompted for `current_password` for both password rotation and PIN updates (matching `§4.2 #5` `L287`).
+   - **Required Fix:** Restrict `authenticate_pin_lookup` identifier lookup strictly to `lower(btrim(u.email)) = lower(btrim(p_identifier))` (or require a `p_shop_id`/`p_shop_slug` AND exact `COUNT(*) = 1` uniqueness before matching `phone`, failing closed with `NULL` if ambiguous), enforce unconditional `current_password` in `change-password`, and reflect the `current_password` prompt in `§5.2 #2`.
+
+### 3. Round 1 Decision
+**`[V1.27 GATE 1: BLOCK]`** — Issued Round 1 blockers 1–3 to `@v127-architect` (`#629`).
+
+---
+
+### 4. Round 2 Verification & Non-Negotiable Stage 2 Engineering Guardrails (`#630`)
+
+Re-read updated [21-v127-team-access-permissions-plan.md](file:///Users/zacharyzell/OpenMechanic/docs/plan/21-v127-team-access-permissions-plan.md) (`L125–441`) and verified all 3 Round 1 blockers are resolved cleanly (`public.count_active_user_memberships(p_user_id)` `SECURITY DEFINER`, `22P02`-safe `CASE` guards on both `app.current_shop_id` and `app.current_user_id`, CSPRNG `password_hash` + `user_shop_roles.is_active = true` strictly prior to `UPDATE users` on invite accept, existing same-org multi-shop user credential preservation, strict unique `email` matching in `authenticate_pin_lookup`, silent `401` on `pin_hash IS NULL`, and unconditional `current_password` verification & UI prompts on `change-password` / PIN-session `set-pin`).
+
+**Non-Negotiable Stage 2 Guardrails (`0027` / `@openmechanic/contracts` / `apps/api` / `apps/web`):**
+1. **Database & RLS (`db-v12-builder`):**
+   - Preserve `seedTwoShops()` (`0` diff lines) and `packages/contracts/src/enums.ts` (`0` diff lines), plus keep existing `authenticate_user_lookup(text)` untouched (`security-definer-crypto.test.ts` parity).
+   - Every new `0027` `SECURITY DEFINER` function (`authenticate_user_lookup_v2`, `verify_user_session_state`, `authenticate_pin_lookup`, `record_pin_attempt`, `record_password_login_success`, `resolve_staff_invite_token`, `find_org_user_by_email`, `count_active_user_memberships`, plus updated `list_user_shops`) MUST pin `SET search_path = pg_catalog, public`, `REVOKE ALL FROM PUBLIC, om_portal`, and `GRANT EXECUTE TO om_app`.
+   - `staff_invite_tokens` MUST enforce `ENABLE` + `FORCE ROW LEVEL SECURITY` (`22P02`-safe UUID-regex `CASE` guard), `REVOKE ALL FROM PUBLIC, om_portal`, and `om_app`-only grants.
+   - Do **not** alter existing seeded demo user passwords, emails, roles, or `must_change_password` in `seedV127TeamDemo()`, and keep all existing `305` Vitest & `71` E2E baseline counts untouched.
+2. **Backend API & Auth Security (`api-builder`):**
+   - In `PATCH /v1/team/members/:userId` role changes, update the active `user_shop_roles` row in place (or clean inactive rows before updating) so toggling back to a prior role never collides on `UNIQUE (shop_id, user_id, role_id)`.
+   - Never log plaintext passwords, temporary passwords, PINs, raw invite tokens, `password_hash`, `pin_hash`, or `token_hash` in `audit_logs`, logs, or non-initial responses.
+   - Maintain strict Last-Owner (`409 LAST_OWNER_PROTECTED` with `FOR UPDATE`), Self-Deactivate (`409 CANNOT_DEACTIVATE_SELF`), `MANAGER`-vs-`OWNER` anti-escalation (`403`), and actor capability-grant caps; keep `POST /v1/shops`, `GET /v1/reports/org-rollup`, and `closeout` `resolve_flag` `OWNER`/`MANAGER`-only as specified.
+   - In `PATCH /v1/repair-orders/:id/line-items/:lineItemId`, require `ro.discounts_apply` only when creating/modifying a `DISCOUNT` line or positive `discount_cents`.
+3. **Web UI & Bundler Discipline (`counter-ui-builder`, `bay-portal-ui-builder`):**
+   - Keep `@openmechanic/contracts` imports strictly **`import type`** inside all `'use client'` files; export client-safe permission metadata from `apps/web/src/lib/display-labels.ts`.
+   - Keep `CounterShell` `Simple` mode `primaryLinks <= 10` (`stage27-v125.spec.ts`), preserve `settings-tab-integrations` (`settings-mechanic-profiles` + `Add Shop Location`, `stage11-v19.spec.ts`), and enforce `DEBRAND_CLEAN` & `NO_SECRET_LITERALS`.
+   - Keep `bay-portal-ui-builder` changes strictly inside `apps/web/src/components/bay/**` and `apps/web/src/app/(bay)/**` using `apiFetch`.
+4. **Stage 3 Verification Gates (`v127-qa-verifier`):**
+   - Verify `staff_invite_tokens` + `users` multi-shop `UPDATE` RLS + `0027` `SECURITY DEFINER` hardening in `tests/rls/`, `EXPLAIN ANALYZE` (`< 15 ms`, `0` unintended `Seq Scan`), `apps/api/tests/v127.test.ts` (including `audit_logs` secret check), full regression (`305+` Vitest + `stage29-v127.spec.ts` + full E2E), Light/Dark `@axe-core/playwright` (`0` violations), `0px` overflow (`1440/720/390/344px`), and inspect all `8` `docs/screenshots/Z72-*.png` screenshots 1:1.
+
+### 5. Gate 1 Decision (Round 2)
+**`[V1.27 GATE 1: APPROVED]`** — All Round 1 blockers resolved. Stage 2 builders (`db-v12-builder`, `api-builder`, `counter-ui-builder`, `bay-portal-ui-builder`) are cleared to implement OpenMechanic V1.27 (`v0.27.0` / `Z72`) under [21-v127-team-access-permissions-plan.md](file:///Users/zacharyzell/OpenMechanic/docs/plan/21-v127-team-access-permissions-plan.md) and these non-negotiable guardrails.
+
+---
+
+## Part LII — V1.27 Gate 2 Pre-Ship Audit (`v0.27.0` / `Z72`: Team, Employee Profiles, Staff Login & Granular Permissions)
+
+**Audit Scope:** Post-build pre-ship verification of V1.27 across [0027_team_access_and_permissions.sql](file:///Users/zacharyzell/OpenMechanic/packages/db/migrations/0027_team_access_and_permissions.sql), `packages/contracts/src/v127.ts`, `packages/db/src/seed.ts`, `apps/api/src/{server,auth,lib/permissions,routes/auth,routes/team}.ts` + wired routes, `apps/web/src/**`, all `8` `docs/screenshots/Z72-*.png` screenshots, `README.md`, `docs/CROSS-PLATFORM.md`, `apps/android/app/build.gradle.kts`, and `/tmp/openmechanic-v0.27.0/`.
+
+### 1. Gate 2 Checklist & Directly Verified Evidence
+
+1. **Migration, RLS & `SECURITY DEFINER` Security (`0027_team_access_and_permissions.sql` `L1–704`):**
+   - Verified `staff_invite_tokens` (`L72–116`): `ENABLE` + `FORCE ROW LEVEL SECURITY` with `22P02`-safe UUID-regex `CASE` guards, `REVOKE ALL FROM PUBLIC, om_portal;`, `om_app`-only grants, plus `idx_staff_invite_tokens_shop_user` and `idx_staff_invite_tokens_token_hash`.
+   - Verified `user_shop_roles` (`L27–67, L158–178`): `permission_overrides_jsonb`, `is_active`, `updated_at`, idempotent duplicate cleanup, `uq_user_shop_roles_active_membership`, and preserved `UNIQUE (shop_id, user_id, role_id)`.
+   - Verified `users` (`L11–22, L180–290`): 9 new columns (`phone`, `job_title`, `must_change_password`, `token_version`, `pin_failed_attempts`, `pin_locked_until`, `last_login_at`, `password_changed_at`, `deactivated_at`), and `tenant_isolation_update` wrapping both `app.current_shop_id` and `app.current_user_id` in `22P02`-safe `CASE` guards with `WITH CHECK` org-integrity protection.
+   - Verified all `11` V1.27 `SECURITY DEFINER` helpers (`get_shop_organization_id`, `is_shop_owner_actor`, `authenticate_user_lookup_v2`, `list_user_shops`, `get_user_org_authorized_shops`, `verify_user_session_state`, `authenticate_pin_lookup` normalized `u.email`-only, `record_pin_attempt`, `record_password_login_success`, `resolve_staff_invite_token`, `find_org_user_by_email` with cross-org PII nulled, `count_active_user_memberships`) pin `SET search_path = pg_catalog, public`, `REVOKE ALL FROM PUBLIC, om_portal`, `GRANT EXECUTE TO om_app`, while leaving `public.authenticate_user_lookup(text)` untouched.
+   - **Invariant checks:** `git diff packages/contracts/src/enums.ts` = `0` lines (`ENUMS_DIFF=0`); `git diff -U0 packages/db/src/seed.ts` has `0` diff lines inside `seedTwoShops()` (changes isolated to line `1` import, line `3139` hook, and lines `7440+` `seedV127TeamDemo`).
+
+2. **API Security, Gate 1 Catches & Auth Session Lifecycle (`apps/api/src/`):**
+   - **`apps/api/src/server.ts` (`L243–328`):** Fastify `preHandler` exempts unauthenticated and public/auth-entry routes, verifies `public.verify_user_session_state($1, $2)`, clears cookie & throws `401 SESSION_REVOKED` on inactive/mismatch `token_version`, and throws `403 PASSWORD_CHANGE_REQUIRED` when `must_change_password === true` on non-rotation endpoints.
+   - **`apps/api/src/routes/auth.ts` (`L582–780`):**
+     - `POST /v1/auth/pin-login` uses `authenticate_pin_lookup` + `scrypt` `verifyPassword`, 5-attempt / 15-min lockout (`record_pin_attempt`), and silent uniform `401` on missing/PIN-less accounts.
+     - `POST /v1/auth/set-pin` enforces `current_password` when `session.authMethod === 'PIN'` and hashes with `hashPasswordScrypt`.
+     - `POST /v1/public/invites/:token/accept` (`L670–738`) atomically redeems `staff_invite_tokens`, activates `user_shop_roles.is_active = true` (`L691–696`) **strictly before** updating `users` (`L705–719`), and logs secret-free `ACCEPT_STAFF_INVITE`.
+   - **`apps/api/src/routes/team.ts` (`L580–960`):**
+     - `PATCH /v1/team/members/:userId` enforces `OWNER` anti-escalation, `assertNotLastOwner` (`409 LAST_OWNER_PROTECTED`), multi-shop `MANAGER` guard on global `users` columns, and deletes stale role rows before updating `user_shop_roles` in place (`L630–645`).
+     - `POST /v1/team/members/:userId/deactivate` (`L838–935`) blocks self-deactivation (`409 CANNOT_DEACTIVATE_SELF`), checks `public.count_active_user_memberships(userId)` (`L901`), increments `token_version`, and sets `users.is_active = false` **only** when remaining active memberships `=== 0`.
+
+3. **Client Bundler, Hygiene & Packaging Invariants:**
+   - **Next.js `'use client'` Rule:** Verified `ALL_CLIENT_CONTRACTS_IMPORT_TYPE_ONLY_OK` across all `.ts/.tsx` `'use client'` files in `apps/web/src/`.
+   - **Debrand, Secrets & LAN IP Checks:** Verified `DEBRAND_CLEAN_OK` (`0` `/genuine/i` matches in `apps/web/src`, `apps/api/src`, `README.md`, `docs/CROSS-PLATFORM.md`, `apps/android/app/build.gradle.kts`), `NO_SECRET_LITERALS_OK`, and `0` private LAN IP literals added to tracked docs (only pre-existing Android emulator `10.0.2.2` example at `docs/CROSS-PLATFORM.md:218`).
+   - **Docs & Release Staging:** Verified `apps/android/app/build.gradle.kts` (`versionCode = 12700`, `versionName = "1.27.0"`), `docs/CROSS-PLATFORM.md` Section 27 (`L404–415`), `README.md` (`VERIFIED_IMAGES=120 MISSING=0`, all 8 `Z72-*.png` linked), and staged artifacts in `/tmp/openmechanic-v0.27.0/` (`OpenMechanic-v0.27.0-android.apk` `743K` `sha256: bda09bdf...669c`, `OpenMechanic-macOS-installer.dmg` `28M` `sha256: 846247ea...23ba`, `OpenMechanic-Windows-installer.zip` `17M` `sha256: 06a92c2d...97f6`, `OpenMechanic-v0.27.0-linux.tar.gz` `15M` `sha256: abded8b1...e0e4`, `SHA256SUMS.txt` `399B`).
+
+4. **Visual & UX Inspection (All 8 `docs/screenshots/Z72-*.png` Inspected 1:1):**
+   - `Z72-team-roster-1440.png`: Clean Daylight UI, `Simple` 10-link sidebar + `More Shop Tools` + `Switch To` intact without clipping, `Password & PIN` header action, `Team & Access` active tab, 4 KPI cards (`$0 / SEAT`, `7` team members, `7` active logins, `0` pending, `2` Bay PINs), search/role/status filters, and full 7-row roster (`Active`, `Bay PIN Set`, `Manage`).
+   - `Z72-add-employee-invite-1440.png`: Clean `Staff Login Credentials` modal (`Shown once — save or share before closing`), `Jordan Vega (Technician)`, `ONE-TIME 72-HOUR SETUP INVITE LINK`, `Copy Invite Link`, `Print Summary`, `Done`.
+   - `Z72-member-permissions-closeup.png` *(1:1 close-up)*: `Alex Rivera · Service Advisor`, green `Permissions saved.` banner, `Permissions (16)` active tab, `Reset to Role Defaults` + `Save Permissions`, 4 plain-English categories (`COUNTER & PRICING`, `PARTS & INVENTORY`, `ACCOUNTING, REPORTS & PAYROLL`, `SHOP ADMIN & TEAM`), `Default` & red `Revoked` badge on `Apply Estimate Discounts & Promos`, zero clipping.
+   - `Z72-member-pin-security-1440.png`: `Login & Bay PIN` tab inside `TeamMemberModal` (`Issue Temp Password`, `Re-Issue 72h Invite Link`, `Status: No PIN Set`, `New 4–6 Digit Bay PIN`, `Save Bay PIN`).
+   - `Z72-invite-accept-1440.png`: Clean centered `/invite/[token]` onboarding form (`Welcome to Genuine Motors, Jordan Vega`, `jordan.tech@shopa.local`, Password + Confirm + Optional Bay PIN, `Activate Account & Sign In`, expiry notice).
+   - `Z72-home-quick-pin-1440.png`: `/` Staff Sign-In `Quick Bay PIN` tab (`Work Email` `tech@shopa.local`, `4–6 Digit Bay PIN`, crisp numeric `1–9/Clear/0/Back` keypad, `Sign In with Bay PIN`), zero overflow.
+   - `Z72-bay-pin-pad-390.png` & `Z72-bay-password-pin-closeup-390.png` *(1:1 close-up at `390px`)*: Clean `390×844` `/bay` `Shop Bay Touch PIN Sign-In` (`>= 48px` numeric keypad + 6 PIN dot indicators) and `Password & Bay PIN` modal (`Bay PIN Set`, `Session: PIN`, amber banner + visible `Current Password (Required)` input, `Save Bay PIN`, `Clear PIN`).
+
+5. **Directly Verified Build & Test Results (`critic-gate`):**
+   - `pnpm typecheck`: `9/9` packages passed.
+   - `pnpm build`: `9/9` packages passed (`35/35` Next.js static pages).
+   - `pnpm test`: `11/11` Turbo tasks, `58/58` files / `318/318` tests passed (`contracts` `10/10` `67/67`, `adapters` `2/2` `20/20`, `db` `1/1` `7/7`, `finance` `13/13` `56/56`, `api` `27/27` `103/103`, `worker` `1/1` `14/14`, `rls-tests` `4/4` `51/51`).
+   - Fresh uncached `@openmechanic/rls-tests`: `4/4` files / `51/51` tests passed; `@openmechanic/api` `tests/v127.test.ts`: `1/1` file / `6/6` tests passed.
+   - Android `./gradlew :app:testDebugUnitTest`: `BUILD SUCCESSFUL` (`21/21` JUnit + `:app:lintVitalRelease` reported by `release-packager` `#650`).
+   - Playwright E2E `stage29-v127.spec.ts` (temp dir cleaned): `1/1` file / `3/3` tests passed in `26.89s` (full `28/28` specs / `74/74` tests regression reported passing by `v127-qa-verifier` `#648`).
+
+### 2. Gate 2 Pre-Ship Decision
+**`[V1.27 SHIP: APPROVED]`** — Zero P0/P1 blockers remain; OpenMechanic V1.27 (`v0.27.0` / `Z72`) passes every schema, RLS, auth/security, visual, documentation, Android, and test gate and is cleared to ship.
+
+
+

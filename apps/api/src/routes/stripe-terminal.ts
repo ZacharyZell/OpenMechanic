@@ -11,6 +11,7 @@ import {
   calculateInvoiceBalance,
 } from '@openmechanic/finance';
 import { appendAuditLog, ApiError, requireAuth } from '../auth.js';
+import { requirePermission } from '../lib/permissions.js';
 import { runTenantTx, type AppContext } from '../db.js';
 import { sha256Json, toBigInt, toSafeNumber } from '../financial-service.js';
 import { loadDecryptedIntegrationCredentials } from './integrations.js';
@@ -274,6 +275,7 @@ export async function settleStripeTerminalPayment(params: {
 export function registerStripeTerminalRoutes(app: FastifyInstance, ctx: AppContext): void {
   app.post('/v1/payments/stripe-terminal/connection-token', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
+    requirePermission(session, 'billing.invoice_collect');
     const body = TerminalConnectionTokenBodySchema.parse(request.body ?? {});
 
     const out = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
@@ -308,6 +310,7 @@ export function registerStripeTerminalRoutes(app: FastifyInstance, ctx: AppConte
 
   app.post('/v1/invoices/:id/stripe-terminal/payment-intent', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
+    requirePermission(session, 'billing.invoice_collect');
     const { id } = request.params as { id: string };
     const body = CreateTerminalPaymentIntentBodySchema.parse(request.body ?? {});
 
@@ -420,6 +423,7 @@ export function registerStripeTerminalRoutes(app: FastifyInstance, ctx: AppConte
 
   app.post('/v1/invoices/:id/stripe-terminal/collect', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
+    requirePermission(session, 'billing.invoice_collect');
     const { id } = request.params as { id: string };
     const body = CollectTerminalPaymentBodySchema.parse(request.body ?? {});
 

@@ -64,7 +64,8 @@ import {
   type CommissionCreditMemoInput,
   type CommissionSourceLine,
 } from '@openmechanic/finance';
-import { ApiError, appendAuditLog, requireAuth, requireRoles } from '../auth.js';
+import { ApiError, appendAuditLog, requireAuth } from '../auth.js';
+import { requireAnyPermission, requirePermission } from '../lib/permissions.js';
 import { runTenantTx, type AppContext } from '../db.js';
 import { toBigInt, toSafeNumber } from '../financial-service.js';
 import { serializeCsvRfc4180 } from '../lib/csv.js';
@@ -1531,7 +1532,7 @@ export function registerPayrollRoutes(app: FastifyInstance, ctx: AppContext): vo
   // ============================================================================
   app.get('/v1/payroll/settings', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, ['OWNER', 'MANAGER', 'BOOKKEEPER']);
+    requirePermission(session, 'payroll.view_rates');
 
     const out = await runTenantTx(ctx, session.shopId, session.userId, (client) =>
       loadShopPayrollSettings(client, session.shopId),
@@ -1541,7 +1542,7 @@ export function registerPayrollRoutes(app: FastifyInstance, ctx: AppContext): vo
 
   app.put('/v1/payroll/settings', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, ['OWNER', 'MANAGER']);
+    requirePermission(session, 'payroll.run_approve');
     const body = UpdateShopPayrollV126SettingsBodySchema.parse(request.body ?? {});
 
     const out = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
@@ -1630,7 +1631,7 @@ export function registerPayrollRoutes(app: FastifyInstance, ctx: AppContext): vo
   // ============================================================================
   app.get('/v1/payroll/pay-plans', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, ['OWNER', 'MANAGER', 'BOOKKEEPER']);
+    requirePermission(session, 'payroll.view_rates');
 
     const plans = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
       const rows = await listActiveUsersWithPlans(client, session.shopId);
@@ -1642,7 +1643,7 @@ export function registerPayrollRoutes(app: FastifyInstance, ctx: AppContext): vo
 
   app.put('/v1/payroll/pay-plans', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, ['OWNER', 'MANAGER']);
+    requirePermission(session, 'payroll.run_approve');
     const parsed = UpsertEmployeePayPlansBodySchema.parse(request.body ?? {});
 
     const items: UpsertEmployeePayPlanItem[] = Array.isArray(parsed)
@@ -1748,7 +1749,7 @@ export function registerPayrollRoutes(app: FastifyInstance, ctx: AppContext): vo
   // ============================================================================
   app.get('/v1/payroll/periods', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, ['OWNER', 'MANAGER', 'BOOKKEEPER']);
+    requirePermission(session, 'payroll.view_rates');
 
     const periods = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
       const res = await client.query<Record<string, unknown>>(
@@ -1766,7 +1767,7 @@ export function registerPayrollRoutes(app: FastifyInstance, ctx: AppContext): vo
 
   app.post('/v1/payroll/periods', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, ['OWNER', 'MANAGER']);
+    requirePermission(session, 'payroll.run_approve');
     const body = CreatePayrollPeriodBodySchema.parse(request.body ?? {});
 
     const { detail, created } = await runTenantTx(
@@ -1937,7 +1938,7 @@ export function registerPayrollRoutes(app: FastifyInstance, ctx: AppContext): vo
 
   app.get('/v1/payroll/periods/:id', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, ['OWNER', 'MANAGER', 'BOOKKEEPER']);
+    requirePermission(session, 'payroll.view_rates');
     const { id } = request.params as { id: string };
 
     const detail = await runTenantTx(ctx, session.shopId, session.userId, (client) =>
@@ -1948,7 +1949,7 @@ export function registerPayrollRoutes(app: FastifyInstance, ctx: AppContext): vo
 
   app.patch('/v1/payroll/periods/:id/lines/:lineId', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, ['OWNER', 'MANAGER']);
+    requirePermission(session, 'payroll.run_approve');
     const { id, lineId } = request.params as { id: string; lineId: string };
     const body = AdjustPayrollPeriodLineBodySchema.parse(request.body ?? {});
 
@@ -2125,7 +2126,7 @@ export function registerPayrollRoutes(app: FastifyInstance, ctx: AppContext): vo
 
   app.post('/v1/payroll/periods/:id/approve', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, ['OWNER', 'MANAGER']);
+    requirePermission(session, 'payroll.run_approve');
     const { id } = request.params as { id: string };
 
     const detail = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
@@ -2205,7 +2206,7 @@ export function registerPayrollRoutes(app: FastifyInstance, ctx: AppContext): vo
 
   app.post('/v1/payroll/periods/:id/lock', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, ['OWNER', 'MANAGER']);
+    requirePermission(session, 'payroll.run_approve');
     const { id } = request.params as { id: string };
 
     const detail = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
@@ -2309,7 +2310,7 @@ export function registerPayrollRoutes(app: FastifyInstance, ctx: AppContext): vo
 
   app.post('/v1/payroll/periods/:id/void', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, ['OWNER', 'MANAGER']);
+    requirePermission(session, 'payroll.run_approve');
     const { id } = request.params as { id: string };
     const body = VoidPayrollPeriodBodySchema.parse(request.body ?? {});
 
@@ -2400,7 +2401,7 @@ export function registerPayrollRoutes(app: FastifyInstance, ctx: AppContext): vo
   // ============================================================================
   app.get('/v1/payroll/periods/:id/export', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, ['OWNER', 'MANAGER', 'BOOKKEEPER']);
+    requirePermission(session, 'payroll.view_rates');
     const { id } = request.params as { id: string };
     const query = request.query as { format?: string };
 
@@ -2628,7 +2629,7 @@ export function registerPayrollRoutes(app: FastifyInstance, ctx: AppContext): vo
   // ============================================================================
   app.get('/v1/payroll/timecard-grid', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, ['OWNER', 'MANAGER', 'BOOKKEEPER']);
+    requirePermission(session, 'payroll.view_rates');
     const query = request.query as { week?: string };
 
     if (query.week && !/^\d{4}-\d{2}-\d{2}$/.test(query.week)) {
@@ -2836,7 +2837,7 @@ export function registerPayrollRoutes(app: FastifyInstance, ctx: AppContext): vo
 
   app.patch('/v1/payroll/time-entries/:entryId', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, ['OWNER', 'MANAGER', 'BOOKKEEPER']);
+    requireAnyPermission(session, ['payroll.run_approve', 'accounting.closeout_tax']);
     const { entryId } = request.params as { entryId: string };
     const body = BookkeeperPatchTimeEntryBodySchema.parse(request.body ?? {});
 
@@ -2937,7 +2938,7 @@ export function registerPayrollRoutes(app: FastifyInstance, ctx: AppContext): vo
 
   app.post('/v1/payroll/time-entries', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, ['OWNER', 'MANAGER', 'BOOKKEEPER']);
+    requireAnyPermission(session, ['payroll.run_approve', 'accounting.closeout_tax']);
     const body = BookkeeperCreateTimeEntryBodySchema.parse(request.body ?? {});
 
     const created = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
@@ -3029,7 +3030,7 @@ export function registerPayrollRoutes(app: FastifyInstance, ctx: AppContext): vo
   // ============================================================================
   app.get('/v1/payroll/pto/profiles', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, ['OWNER', 'MANAGER', 'BOOKKEEPER']);
+    requirePermission(session, 'payroll.view_rates');
 
     const out = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
       const data = await listShopPtoProfiles(client, session.shopId);
@@ -3047,7 +3048,7 @@ export function registerPayrollRoutes(app: FastifyInstance, ctx: AppContext): vo
 
   app.put('/v1/payroll/pto/profiles', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, ['OWNER', 'MANAGER', 'BOOKKEEPER']);
+    requireAnyPermission(session, ['payroll.run_approve', 'accounting.closeout_tax']);
     const body = UpsertEmployeePtoProfilesBodySchema.parse(request.body ?? {});
 
     const out = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
@@ -3178,7 +3179,7 @@ export function registerPayrollRoutes(app: FastifyInstance, ctx: AppContext): vo
 
   app.post('/v1/payroll/pto/run-jan1-sick-reset', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, ['OWNER', 'MANAGER', 'BOOKKEEPER']);
+    requireAnyPermission(session, ['payroll.run_approve', 'accounting.closeout_tax']);
     const body = RunJan1SickResetBodySchema.parse(request.body ?? {});
 
     const out = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
@@ -3312,7 +3313,7 @@ export function registerPayrollRoutes(app: FastifyInstance, ctx: AppContext): vo
 
   app.post('/v1/payroll/pto/accrue-vacation', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, ['OWNER', 'MANAGER', 'BOOKKEEPER']);
+    requireAnyPermission(session, ['payroll.run_approve', 'accounting.closeout_tax']);
     const body = AccrueVacationBodySchema.parse(request.body ?? {});
 
     const out = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
@@ -3453,7 +3454,7 @@ export function registerPayrollRoutes(app: FastifyInstance, ctx: AppContext): vo
 
   app.get('/v1/payroll/pto/requests', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, ['OWNER', 'MANAGER', 'BOOKKEEPER']);
+    requirePermission(session, 'payroll.view_rates');
     const query = request.query as { status?: string; user_id?: string };
 
     const requests = await runTenantTx(ctx, session.shopId, session.userId, (client) =>
@@ -3468,7 +3469,7 @@ export function registerPayrollRoutes(app: FastifyInstance, ctx: AppContext): vo
 
   app.post('/v1/payroll/pto/requests/:id/decision', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, ['OWNER', 'MANAGER', 'BOOKKEEPER']);
+    requireAnyPermission(session, ['payroll.run_approve', 'accounting.closeout_tax']);
     const { id } = request.params as { id: string };
     const body = DecisionPtoRequestBodySchema.parse(request.body ?? {});
 
@@ -3633,7 +3634,7 @@ export function registerPayrollRoutes(app: FastifyInstance, ctx: AppContext): vo
   // ============================================================================
   app.get('/v1/payroll/periods/:id/adp.csv', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, ['OWNER', 'MANAGER', 'BOOKKEEPER']);
+    requirePermission(session, 'payroll.view_rates');
     const { id } = request.params as { id: string };
 
     const out = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
@@ -3678,7 +3679,7 @@ export function registerPayrollRoutes(app: FastifyInstance, ctx: AppContext): vo
 
   app.get('/v1/payroll/periods/:id/qbd-journal', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, ['OWNER', 'MANAGER', 'BOOKKEEPER']);
+    requirePermission(session, 'payroll.view_rates');
     const { id } = request.params as { id: string };
     const query = request.query as { format?: string };
 

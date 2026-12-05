@@ -43,6 +43,7 @@ import {
 import { MechanicProfilesSettingsSection } from '@/components/drivers/MechanicProfilesSettingsSection';
 import { QboSettingsCard } from '@/components/counter/QboSettingsCard';
 import { useCounterShell } from '@/components/counter/CounterShell';
+import { TeamAccessSection } from '@/components/counter/team/TeamAccessSection';
 import {
   Badge,
   Button,
@@ -83,6 +84,7 @@ type SettingsTab =
   | 'profile'
   | 'tax_matrices'
   | 'canned_jobs'
+  | 'team'
   | 'integrations'
   | 'byo_integrations'
   | 'backups'
@@ -450,6 +452,7 @@ export default function ShopSettingsPage() {
       'profile',
       'tax_matrices',
       'canned_jobs',
+      'team',
       'integrations',
       'byo_integrations',
       'backups',
@@ -1138,6 +1141,7 @@ export default function ShopSettingsPage() {
             label: `Canned Jobs (${cannedJobs.length})`,
             Icon: Sparkles,
           },
+          { key: 'team' as const, label: 'Team & Access', Icon: Users },
           { key: 'integrations' as const, label: 'Team & Adapters', Icon: Cpu },
           {
             key: 'byo_integrations' as const,
@@ -1819,17 +1823,37 @@ export default function ShopSettingsPage() {
         </div>
       )}
 
+      {/* TAB 4A: TEAM, LOGINS, BAY PINS & GRANULAR PERMISSIONS (V1.27) */}
+      {activeTab === 'team' && (
+        <TeamAccessSection
+          actorUserId={session?.user.id ?? ''}
+          actorRole={session?.activeShop.role_code ?? 'SERVICE_ADVISOR'}
+          actorEffectivePermissions={session?.activeShop.effective_permissions ?? []}
+        />
+      )}
+
       {/* TAB 4: TEAM & INTEGRATIONS */}
       {activeTab === 'integrations' && (
         <div className="flex flex-col gap-4">
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
           <Card density="compact" padding="md">
-            <CardHeader>
+            <CardHeader className="flex-wrap">
               <div className="flex items-center gap-2">
                 <Users className="h-4 w-4 text-[var(--accent-primary)]" />
                 <CardTitle>Shop Team &amp; Zero-Seat-Tax Roster</CardTitle>
               </div>
-              <Badge variant="pass">$0 / seat</Badge>
+              <div className="flex items-center gap-2">
+                <Badge variant="pass">$0 / seat</Badge>
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="compact"
+                  onClick={() => setActiveTab('team')}
+                  data-testid="settings-open-team-access-btn"
+                >
+                  Manage Logins, PINs &amp; Permissions →
+                </Button>
+              </div>
             </CardHeader>
 
             <div className="flex flex-col gap-2">
@@ -1840,7 +1864,7 @@ export default function ShopSettingsPage() {
                 >
                   <div>
                     <div className="font-bold">{member.full_name}</div>
-                    <div className="text-[11px] text-[var(--text-muted)]">
+                    <div className="text-xs text-[var(--text-muted)]">
                       {member.email}
                     </div>
                   </div>
@@ -1849,7 +1873,7 @@ export default function ShopSettingsPage() {
                       {member.role_code}
                     </Badge>
                     {member.flat_rate_cents ? (
-                      <span className="tabular-nums text-[11px] text-[var(--text-secondary)]">
+                      <span className="tabular-nums text-xs text-[var(--text-secondary)]">
                         {formatCents(member.flat_rate_cents)}/flag hr
                       </span>
                     ) : null}
@@ -1887,7 +1911,7 @@ export default function ShopSettingsPage() {
                 >
                   <div>
                     <div className="font-bold">{ad.name}</div>
-                    <div className="text-[11px] text-[var(--text-muted)]">
+                    <div className="text-xs text-[var(--text-muted)]">
                       {ad.category} · {ad.mode.replace(/_/g, ' ')}
                     </div>
                   </div>

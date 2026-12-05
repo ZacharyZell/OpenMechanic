@@ -1,7 +1,7 @@
-import { createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { PoolClient } from 'pg';
-import type { RoleCode } from '@openmechanic/contracts';
+import type { AuthMethod, PermissionCode, RoleCode } from '@openmechanic/contracts';
 import type { ApiConfig } from './config.js';
 
 export const SESSION_COOKIE_NAME = 'om_session';
@@ -14,7 +14,58 @@ export interface AuthSession {
   roleCode: RoleCode;
   email: string;
   fullName: string;
+  tokenVersion?: number;
+  authMethod?: AuthMethod;
+  mustChangePassword?: boolean;
+  effectivePermissions?: PermissionCode[];
+  permissionOverrides?: Record<string, boolean>;
   exp: number;
+}
+
+const resolvedRequestSessions = new WeakMap<FastifyRequest, AuthSession>();
+
+export function setResolvedRequestSession(
+  request: FastifyRequest,
+  session: AuthSession,
+): void {
+  resolvedRequestSessions.set(request, session);
+}
+
+export function getResolvedRequestSession(
+  request: FastifyRequest,
+): AuthSession | undefined {
+  return resolvedRequestSessions.get(request);
+}
+
+const TEMP_PASSWORD_UPPER = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+const TEMP_PASSWORD_LOWER = 'abcdefghjkmnpqrstuvwxyz';
+const TEMP_PASSWORD_DIGITS = '23456789';
+const TEMP_PASSWORD_ALL = `${TEMP_PASSWORD_UPPER}${TEMP_PASSWORD_LOWER}${TEMP_PASSWORD_DIGITS}!@#$`;
+
+export function generateReadableTempPassword(length = 14): string {
+  const bytes = randomBytes(Math.max(12, length));
+  const chars: string[] = [
+    TEMP_PASSWORD_UPPER[bytes[0]! % TEMP_PASSWORD_UPPER.length]!,
+    TEMP_PASSWORD_LOWER[bytes[1]! % TEMP_PASSWORD_LOWER.length]!,
+    TEMP_PASSWORD_DIGITS[bytes[2]! % TEMP_PASSWORD_DIGITS.length]!,
+    '!@#$'[bytes[3]! % 4]!,
+  ];
+  for (let i = 4; i < bytes.length; i += 1) {
+    chars.push(TEMP_PASSWORD_ALL[bytes[i]! % TEMP_PASSWORD_ALL.length]!);
+  }
+  // Fisher-Yates shuffle using additional CSPRNG bytes
+  const shuffleBytes = randomBytes(chars.length);
+  for (let i = chars.length - 1; i > 0; i -= 1) {
+    const j = shuffleBytes[i]! % (i + 1);
+    const tmp = chars[i]!;
+    chars[i] = chars[j]!;
+    chars[j] = tmp;
+  }
+  return chars.join('');
+}
+
+export function hashInviteToken(rawToken: string): Buffer {
+  return createHash('sha256').update(rawToken, 'utf8').digest();
 }
 
 export class ApiError extends Error {
@@ -74,7 +125,15 @@ export function signSessionToken(
   secret: string,
 ): string {
   const session: AuthSession = {
-    ...payload,
+    userId: payload.userId,
+    organizationId: payload.organizationId,
+    shopId: payload.shopId,
+    roleCode: payload.roleCode,
+    email: payload.email,
+    fullName: payload.fullName,
+    tokenVersion: payload.tokenVersion ?? 1,
+    authMethod: payload.authMethod ?? 'PASSWORD',
+    mustChangePassword: payload.mustChangePassword ?? false,
     exp: Math.floor(Date.now() / 1000) + SESSION_TTL_SEC,
   };
   const encoded = Buffer.from(JSON.stringify(session), 'utf8').toString('base64url');
@@ -154,6 +213,8 @@ export function requireAuth(
   request: FastifyRequest,
   config: ApiConfig,
 ): AuthSession {
+  const hydrated = getResolvedRequestSession(request);
+  if (hydrated) return hydrated;
   const session = extractSession(request, config);
   if (!session) {
     throw new ApiError(401, 'UNAUTHORIZED', 'Authentication required');

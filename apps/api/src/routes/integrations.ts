@@ -5,7 +5,8 @@ import {
   EncryptedSecretEnvelopeSchema,
   encryptTenantSecret,
 } from '@openmechanic/contracts';
-import { appendAuditLog, ApiError, requireAuth, requireRoles } from '../auth.js';
+import { appendAuditLog, ApiError, requireAuth } from '../auth.js';
+import { requirePermission } from '../lib/permissions.js';
 import { runTenantTx, type AppContext } from '../db.js';
 import { resolveValidatedPlateEndpoint, type PlateDnsLookupFn } from '../plate-service.js';
 
@@ -228,7 +229,7 @@ export function registerIntegrationRoutes(
 
   app.put('/v1/shop/integrations/:provider', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, ['OWNER', 'MANAGER', 'SERVICE_ADVISOR']);
+    requirePermission(session, 'shop.integrations_manage');
 
     const rawProvider = String((request.params as { provider: string }).provider ?? '').toLowerCase();
     const parsedProvider = IntegrationProviderSchema.safeParse(rawProvider);
@@ -337,7 +338,7 @@ export function registerIntegrationRoutes(
 
   app.delete('/v1/shop/integrations/:provider', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, ['OWNER', 'MANAGER', 'SERVICE_ADVISOR']);
+    requirePermission(session, 'shop.integrations_manage');
 
     const rawProvider = String((request.params as { provider: string }).provider ?? '').toLowerCase();
     const parsedProvider = IntegrationProviderSchema.safeParse(rawProvider);

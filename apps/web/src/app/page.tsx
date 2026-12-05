@@ -87,8 +87,17 @@ function HomePageContent() {
     null,
   );
   const [checkingSession, setCheckingSession] = useState(true);
+  const [loginMethod, setLoginMethod] = useState<'email' | 'pin'>('email');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [pinEmail, setPinEmail] = useState('');
+  const [pinValue, setPinValue] = useState('');
+  const [pendingPwSession, setPendingPwSession] =
+    useState<AuthSessionResponse | null>(null);
+  const [forcedRedirectPath, setForcedRedirectPath] = useState<string | null>(null);
+  const [forcedCurrentPw, setForcedCurrentPw] = useState('');
+  const [forcedNewPw, setForcedNewPw] = useState('');
+  const [forcedConfirmPw, setForcedConfirmPw] = useState('');
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [tokenInput, setTokenInput] = useState('');
@@ -106,7 +115,12 @@ function HomePageContent() {
       .then(([meResult, bootstrapResult]) => {
         if (cancelled) return;
         if (meResult.status === 'fulfilled') {
-          setSession(meResult.value);
+          if (meResult.value.user.must_change_password) {
+            setPendingPwSession(meResult.value);
+            setSession(null);
+          } else {
+            setSession(meResult.value);
+          }
         } else {
           setSession(null);
         }
@@ -143,10 +157,19 @@ function HomePageContent() {
         email: targetEmail.trim(),
         password: targetPassword,
       });
-      setSession(res);
       const resolvedDestination =
         redirectPath ??
         (res.activeShop.role_code === 'TECH' ? '/bay' : '/counter');
+      if (res.user.must_change_password) {
+        setPendingPwSession(res);
+        setForcedRedirectPath(resolvedDestination);
+        setForcedCurrentPw('');
+        setForcedNewPw('');
+        setForcedConfirmPw('');
+        setSession(null);
+        return;
+      }
+      setSession(res);
       router.push(resolvedDestination);
     } catch (err) {
       if (err instanceof ApiError) {
@@ -154,6 +177,84 @@ function HomePageContent() {
       } else {
         setErrorMsg('Unable to sign in right now. Check API connection.');
       }
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handlePinSignIn(e: React.FormEvent) {
+    e.preventDefault();
+    setErrorMsg(null);
+    if (!pinEmail.trim()) {
+      setErrorMsg('Enter your work email.');
+      return;
+    }
+    if (!/^\d{4,6}$/.test(pinValue)) {
+      setErrorMsg('Enter your 4 to 6 digit Bay PIN.');
+      return;
+    }
+    setLoading(true);
+    try {
+      const res = await authApi.pinLogin({
+        email: pinEmail.trim(),
+        pin: pinValue,
+      });
+      const resolvedDestination =
+        res.activeShop.role_code === 'TECH' ? '/bay' : '/counter';
+      if (res.user.must_change_password) {
+        setPendingPwSession(res);
+        setForcedRedirectPath(resolvedDestination);
+        setForcedCurrentPw('');
+        setForcedNewPw('');
+        setForcedConfirmPw('');
+        setSession(null);
+        return;
+      }
+      setSession(res);
+      router.push(resolvedDestination);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof ApiError
+          ? err.message
+          : 'Unable to verify Bay PIN right now.',
+      );
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleForcedPasswordSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setErrorMsg(null);
+    if (!forcedCurrentPw) {
+      setErrorMsg('Enter your temporary or current password.');
+      return;
+    }
+    if (forcedNewPw.length < 8) {
+      setErrorMsg('New password must be at least 8 characters.');
+      return;
+    }
+    if (forcedNewPw !== forcedConfirmPw) {
+      setErrorMsg('New password and confirmation do not match.');
+      return;
+    }
+    setLoading(true);
+    try {
+      await authApi.changePassword({
+        current_password: forcedCurrentPw,
+        new_password: forcedNewPw,
+      });
+      const updatedMe = await authApi.me();
+      setPendingPwSession(null);
+      setSession(updatedMe);
+      const dest =
+        forcedRedirectPath ??
+        (updatedMe.activeShop.role_code === 'TECH' ? '/bay' : '/counter');
+      router.push(dest);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof ApiError ? err.message : 'Unable to update password.',
+      );
     } finally {
       setLoading(false);
     }
@@ -482,6 +583,77 @@ function HomePageContent() {
                   <div className="py-6 text-sm text-[var(--text-muted)]">
                     Checking active session...
                   </div>
+                ) : pendingPwSession ? (
+                  <form
+                    data-testid="z72-forced-password-gate"
+                    onSubmit={(e) => void handleForcedPasswordSubmit(e)}
+                    className="flex flex-col gap-3"
+                  >
+                    <div className="rounded-lg border-2 border-[var(--monitor-solid)] bg-[var(--monitor-bg)] text-[var(--monitor-fg)] px-3 py-2.5 text-xs sm:text-sm font-semibold">
+                      Password Change Required for{' '}
+                      <strong className="mono-code">
+                        {pendingPwSession.user.email}
+                      </strong>
+                      . Update your temporary password before opening OpenMechanic.
+                    </div>
+                    <Input
+                      label="Current / Temporary Password *"
+                      type="password"
+                      value={forcedCurrentPw}
+                      onChange={(e) => setForcedCurrentPw(e.target.value)}
+                      touchSize
+                      data-testid="forced-current-password-input"
+                      required
+                    />
+                    <Input
+                      label="New Password (8+ chars) *"
+                      type="password"
+                      value={forcedNewPw}
+                      onChange={(e) => setForcedNewPw(e.target.value)}
+                      touchSize
+                      data-testid="forced-new-password-input"
+                      required
+                    />
+                    <Input
+                      label="Confirm New Password *"
+                      type="password"
+                      value={forcedConfirmPw}
+                      onChange={(e) => setForcedConfirmPw(e.target.value)}
+                      touchSize
+                      data-testid="forced-confirm-password-input"
+                      required
+                    />
+                    {errorMsg && (
+                      <div
+                        role="alert"
+                        className="rounded-lg border-2 border-[var(--urgent-solid)] bg-[var(--urgent-bg)] text-[var(--urgent-fg)] px-3 py-2 text-xs sm:text-sm font-medium"
+                      >
+                        {errorMsg}
+                      </div>
+                    )}
+                    <Button
+                      type="submit"
+                      variant="primary"
+                      size="touch"
+                      fullWidth
+                      loading={loading}
+                      data-testid="forced-password-submit-btn"
+                    >
+                      Save New Password &amp; Continue
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="md"
+                      onClick={async () => {
+                        await authApi.logout().catch(() => undefined);
+                        setPendingPwSession(null);
+                        setErrorMsg(null);
+                      }}
+                    >
+                      Cancel &amp; Sign Out
+                    </Button>
+                  </form>
                 ) : session ? (
                   <div className="flex flex-col gap-4">
                     <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5 flex flex-col gap-1">
@@ -554,52 +726,198 @@ function HomePageContent() {
                   </div>
                 ) : (
                   <div className="flex flex-col gap-4">
-                    <form
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        void handleSignIn(email, password);
-                      }}
-                      className="flex flex-col gap-3"
+                    {/* Email & Password vs Quick Bay PIN Toggle */}
+                    <div
+                      role="group"
+                      aria-label="Sign-in method"
+                      className="grid grid-cols-2 gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface-alt)] p-1"
                     >
-                      <Input
-                        label="Work Email"
-                        type="email"
-                        autoComplete="email"
-                        placeholder="advisor@shopa.local"
-                        value={email}
-                        onChange={(e) => setEmail(e.target.value)}
-                        touchSize
-                        required
-                      />
-                      <Input
-                        label="Password"
-                        type="password"
-                        autoComplete="current-password"
-                        placeholder="Enter password"
-                        value={password}
-                        onChange={(e) => setPassword(e.target.value)}
-                        touchSize
-                        required
-                      />
-                      {errorMsg && (
-                        <div
-                          role="alert"
-                          className="rounded-lg border-2 border-[var(--urgent-solid)] bg-[var(--urgent-bg)] text-[var(--urgent-fg)] px-3 py-2 text-xs sm:text-sm font-medium"
-                        >
-                          {errorMsg}
-                        </div>
-                      )}
-                      <Button
-                        type="submit"
-                        variant="primary"
-                        size="touch"
-                        fullWidth
-                        loading={loading}
-                        leftIcon={<LogIn className="h-4 w-4" />}
+                      <button
+                        type="button"
+                        aria-pressed={loginMethod === 'email'}
+                        onClick={() => {
+                          setLoginMethod('email');
+                          setErrorMsg(null);
+                        }}
+                        data-testid="login-method-email"
+                        className={[
+                          'min-h-[40px] rounded-md px-2.5 text-xs font-bold cursor-pointer transition-colors',
+                          loginMethod === 'email'
+                            ? 'bg-[var(--accent-solid)] text-[var(--accent-solid-fg)]'
+                            : 'text-[var(--text-primary)] hover:bg-[var(--bg-surface)]',
+                        ].join(' ')}
                       >
-                        Sign In
-                      </Button>
-                    </form>
+                        Email &amp; Password
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={loginMethod === 'pin'}
+                        onClick={() => {
+                          setLoginMethod('pin');
+                          setErrorMsg(null);
+                        }}
+                        data-testid="login-method-pin"
+                        className={[
+                          'min-h-[40px] rounded-md px-2.5 text-xs font-bold cursor-pointer transition-colors',
+                          loginMethod === 'pin'
+                            ? 'bg-[var(--accent-solid)] text-[var(--accent-solid-fg)]'
+                            : 'text-[var(--text-primary)] hover:bg-[var(--bg-surface)]',
+                        ].join(' ')}
+                      >
+                        Quick Bay PIN
+                      </button>
+                    </div>
+
+                    {loginMethod === 'email' ? (
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          void handleSignIn(email, password);
+                        }}
+                        className="flex flex-col gap-3"
+                      >
+                        <Input
+                          label="Work Email"
+                          type="email"
+                          autoComplete="email"
+                          placeholder="advisor@shopa.local"
+                          value={email}
+                          onChange={(e) => setEmail(e.target.value)}
+                          touchSize
+                          required
+                        />
+                        <Input
+                          label="Password"
+                          type="password"
+                          autoComplete="current-password"
+                          placeholder="Enter password"
+                          value={password}
+                          onChange={(e) => setPassword(e.target.value)}
+                          touchSize
+                          required
+                        />
+                        {errorMsg && (
+                          <div
+                            role="alert"
+                            className="rounded-lg border-2 border-[var(--urgent-solid)] bg-[var(--urgent-bg)] text-[var(--urgent-fg)] px-3 py-2 text-xs sm:text-sm font-medium"
+                          >
+                            {errorMsg}
+                          </div>
+                        )}
+                        <Button
+                          type="submit"
+                          variant="primary"
+                          size="touch"
+                          fullWidth
+                          loading={loading}
+                          leftIcon={<LogIn className="h-4 w-4" />}
+                        >
+                          Sign In
+                        </Button>
+                      </form>
+                    ) : (
+                      <form
+                        data-testid="z72-quick-pin-login"
+                        onSubmit={(e) => void handlePinSignIn(e)}
+                        className="flex flex-col gap-3"
+                      >
+                        <Input
+                          label="Work Email"
+                          type="email"
+                          autoComplete="email"
+                          placeholder="tech@shopa.local"
+                          value={pinEmail}
+                          onChange={(e) => setPinEmail(e.target.value)}
+                          touchSize
+                          data-testid="pin-login-email-input"
+                          required
+                        />
+                        <Input
+                          label="4–6 Digit Bay PIN"
+                          type="password"
+                          inputMode="numeric"
+                          maxLength={6}
+                          placeholder="Tap digits below or type PIN"
+                          value={pinValue}
+                          onChange={(e) =>
+                            setPinValue(e.target.value.replace(/\D/g, '').slice(0, 6))
+                          }
+                          touchSize
+                          data-testid="pin-login-pin-input"
+                          required
+                        />
+
+                        {/* Touch Keypad (>= 44px keys) */}
+                        <div
+                          role="group"
+                          aria-label="Bay PIN numeric keypad"
+                          className="grid grid-cols-3 gap-1.5"
+                        >
+                          {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((digit) => (
+                            <button
+                              key={digit}
+                              type="button"
+                              onClick={() =>
+                                setPinValue((prev) =>
+                                  prev.length < 6 ? `${prev}${digit}` : prev,
+                                )
+                              }
+                              data-testid={`home-pin-key-${digit}`}
+                              className="min-h-[44px] rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-alt)] text-base font-extrabold text-[var(--text-primary)] cursor-pointer"
+                            >
+                              {digit}
+                            </button>
+                          ))}
+                          <button
+                            type="button"
+                            onClick={() => setPinValue('')}
+                            className="min-h-[44px] rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-alt)] text-xs font-bold text-[var(--text-secondary)] cursor-pointer"
+                          >
+                            Clear
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPinValue((prev) =>
+                                prev.length < 6 ? `${prev}0` : prev,
+                              )
+                            }
+                            data-testid="home-pin-key-0"
+                            className="min-h-[44px] rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-alt)] text-base font-extrabold text-[var(--text-primary)] cursor-pointer"
+                          >
+                            0
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setPinValue((prev) => prev.slice(0, -1))}
+                            className="min-h-[44px] rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-alt)] text-xs font-bold text-[var(--text-secondary)] cursor-pointer"
+                          >
+                            ⌫ Back
+                          </button>
+                        </div>
+
+                        {errorMsg && (
+                          <div
+                            role="alert"
+                            data-testid="pin-login-error"
+                            className="rounded-lg border-2 border-[var(--urgent-solid)] bg-[var(--urgent-bg)] text-[var(--urgent-fg)] px-3 py-2 text-xs sm:text-sm font-medium"
+                          >
+                            {errorMsg}
+                          </div>
+                        )}
+                        <Button
+                          type="submit"
+                          variant="primary"
+                          size="touch"
+                          fullWidth
+                          loading={loading}
+                          leftIcon={<KeyRound className="h-4 w-4" />}
+                          data-testid="pin-login-submit-btn"
+                        >
+                          Sign In with Bay PIN
+                        </Button>
+                      </form>
+                    )}
 
                     {!isInitialized && (
                       <div className="border-t border-[var(--border-subtle)] pt-3.5 flex flex-col gap-2">

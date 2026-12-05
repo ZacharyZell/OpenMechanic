@@ -15,6 +15,7 @@ import {
 import { appendAuditLog, ApiError, requireAuth } from '../auth.js';
 import { runTenantTx, type AppContext } from '../db.js';
 import { toBigInt, toSafeNumber } from '../financial-service.js';
+import { hasPermission } from '../lib/permissions.js';
 import {
   buildTechPtoSummary,
   ensureEmployeePtoProfileRow,
@@ -956,7 +957,9 @@ export function registerBayTimecardRoutes(app: FastifyInstance, ctx: AppContext)
         throw new ApiError(404, 'TIME_ENTRY_NOT_FOUND', 'Time entry not found');
       }
 
-      const canManageShop = session.roleCode === 'OWNER' || session.roleCode === 'MANAGER';
+      const canManageShop =
+        hasPermission(session, 'payroll.run_approve') ||
+        hasPermission(session, 'accounting.closeout_tax');
       if (!canManageShop && existing.tech_user_id !== session.userId) {
         throw new ApiError(403, 'FORBIDDEN', 'Only owners/managers can edit another technician time entry');
       }

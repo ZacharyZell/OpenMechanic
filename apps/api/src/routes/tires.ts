@@ -8,6 +8,7 @@ import {
   type TireDotRegistrationDto,
 } from '@openmechanic/contracts';
 import { appendAuditLog, ApiError, requireAuth } from '../auth.js';
+import { requirePermission } from '../lib/permissions.js';
 import { runTenantTx, type AppContext } from '../db.js';
 
 function computeAgeFromYearWeek(year: number, week: number, refDate = new Date()): {
@@ -112,6 +113,7 @@ export function registerTiresRoutes(app: FastifyInstance, ctx: AppContext): void
 
   app.post('/v1/tires/dot-registrations', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
+    requirePermission(session, 'parts.inventory_manage');
     const rawBody = (request.body ?? {}) as Record<string, unknown>;
     const rawTin = typeof rawBody['dot_tin'] === 'string' ? rawBody['dot_tin'] : '';
     const parsedTin = parseDotTin(rawTin);
@@ -237,6 +239,7 @@ export function registerTiresRoutes(app: FastifyInstance, ctx: AppContext): void
 
   app.patch('/v1/tires/dot-registrations/:id', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
+    requirePermission(session, 'parts.inventory_manage');
     const { id } = request.params as { id: string };
     const body = PatchTireDotRegistrationBodySchema.parse(request.body ?? {});
 

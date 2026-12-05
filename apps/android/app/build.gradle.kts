@@ -42,8 +42,8 @@ android {
         applicationId = "com.openmechanic.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 12600
-        versionName = "1.26.0"
+        versionCode = 12700
+        versionName = "1.27.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "DEFAULT_SERVER_URL", "\"$escapedDefaultServerUrl\"")

@@ -36,6 +36,7 @@ import {
   type EnterpriseShopRawMetricsInput,
 } from '@openmechanic/finance';
 import { appendAuditLog, ApiError, requireAuth, type AuthSession } from '../auth.js';
+import { hasPermission, requireAnyPermission, requirePermission } from '../lib/permissions.js';
 import { runTenantTx, type AppContext } from '../db.js';
 import { toBigInt, toSafeNumber } from '../financial-service.js';
 import {
@@ -366,6 +367,7 @@ export function registerEnterpriseRoutes(app: FastifyInstance, ctx: AppContext):
   // --------------------------------------------------------------------------
   app.get('/v1/enterprise/rollup', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
+    requireAnyPermission(session, ['enterprise.rollup_transfers', 'accounting.closeout_tax']);
     assertNotTechnician(session);
     if (!ROLLUP_ALLOWED_ROLES.has(session.roleCode)) {
       throw new ApiError(403, 'FORBIDDEN', 'Role not authorized for multi-location rollup');
@@ -541,6 +543,13 @@ export function registerEnterpriseRoutes(app: FastifyInstance, ctx: AppContext):
 
   app.get('/v1/enterprise/transfers', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
+    if (
+      !hasPermission(session, 'enterprise.rollup_transfers') &&
+      !hasPermission(session, 'accounting.closeout_tax') &&
+      session.roleCode !== 'SERVICE_ADVISOR'
+    ) {
+      requirePermission(session, 'enterprise.rollup_transfers');
+    }
     assertNotTechnician(session);
     if (!TRANSFER_READ_ROLES.has(session.roleCode)) {
       throw new ApiError(403, 'FORBIDDEN', 'Role not authorized to view inter-shop transfers');
@@ -608,6 +617,13 @@ export function registerEnterpriseRoutes(app: FastifyInstance, ctx: AppContext):
 
   app.get('/v1/enterprise/source-stock', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
+    if (
+      !hasPermission(session, 'enterprise.rollup_transfers') &&
+      !hasPermission(session, 'accounting.closeout_tax') &&
+      session.roleCode !== 'SERVICE_ADVISOR'
+    ) {
+      requirePermission(session, 'enterprise.rollup_transfers');
+    }
     assertNotTechnician(session);
     if (!TRANSFER_READ_ROLES.has(session.roleCode)) {
       throw new ApiError(403, 'FORBIDDEN', 'Role not authorized to inspect source stock');
@@ -666,6 +682,9 @@ export function registerEnterpriseRoutes(app: FastifyInstance, ctx: AppContext):
   // --------------------------------------------------------------------------
   app.post('/v1/enterprise/transfers', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
+    if (!hasPermission(session, 'enterprise.rollup_transfers') && session.roleCode !== 'SERVICE_ADVISOR') {
+      requirePermission(session, 'enterprise.rollup_transfers');
+    }
     assertNotTechnician(session);
 
     const body = CreateInterShopTransferBodySchema.parse(request.body ?? {});
@@ -836,6 +855,7 @@ export function registerEnterpriseRoutes(app: FastifyInstance, ctx: AppContext):
   // --------------------------------------------------------------------------
   app.post('/v1/enterprise/transfers/:id/approve', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
+    requirePermission(session, 'enterprise.rollup_transfers');
     assertNotTechnician(session);
 
     const { id } = request.params as { id: string };
@@ -918,6 +938,7 @@ export function registerEnterpriseRoutes(app: FastifyInstance, ctx: AppContext):
   // --------------------------------------------------------------------------
   app.post('/v1/enterprise/transfers/:id/ship', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
+    requirePermission(session, 'enterprise.rollup_transfers');
     assertNotTechnician(session);
 
     const { id } = request.params as { id: string };
@@ -1111,6 +1132,7 @@ export function registerEnterpriseRoutes(app: FastifyInstance, ctx: AppContext):
   // --------------------------------------------------------------------------
   app.post('/v1/enterprise/transfers/:id/receive', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
+    requirePermission(session, 'enterprise.rollup_transfers');
     assertNotTechnician(session);
 
     const { id } = request.params as { id: string };
@@ -1362,6 +1384,7 @@ export function registerEnterpriseRoutes(app: FastifyInstance, ctx: AppContext):
   // --------------------------------------------------------------------------
   app.post('/v1/enterprise/transfers/:id/cancel', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
+    requirePermission(session, 'enterprise.rollup_transfers');
     assertNotTechnician(session);
 
     const { id } = request.params as { id: string };

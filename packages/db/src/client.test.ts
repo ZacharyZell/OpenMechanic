@@ -70,6 +70,7 @@ import {
   employeePtoProfiles,
   ptoRequests,
   ptoLedgerEntries,
+  staffInviteTokens,
   US_VEHICLE_SERVICE_SPECS,
   US_MAINTENANCE_SCHEDULES,
   NHTSA_ODI_TSB_SAMPLES,
@@ -234,7 +235,8 @@ describe('Drizzle schema exports', () => {
     expect(getTableName(employeePtoProfiles)).toBe('employee_pto_profiles');
     expect(getTableName(ptoRequests)).toBe('pto_requests');
     expect(getTableName(ptoLedgerEntries)).toBe('pto_ledger_entries');
-    expect(Object.keys(schema).length).toBeGreaterThanOrEqual(83);
+    expect(getTableName(staffInviteTokens)).toBe('staff_invite_tokens');
+    expect(Object.keys(schema).length).toBeGreaterThanOrEqual(84);
   });
 
   it('exposes V1.14 built-in 5 safe SVGs, 12 generic SOPs, and 12 DTC trees (DEBRAND_CLEAN)', () => {

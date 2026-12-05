@@ -22,6 +22,7 @@ import {
   type QbdDepositRoInput,
 } from '@openmechanic/finance';
 import { ApiError, appendAuditLog, requireAuth, requireRoles } from '../auth.js';
+import { requirePermission } from '../lib/permissions.js';
 import { runTenantTx, type AppContext } from '../db.js';
 import { toBigInt, toSafeNumber } from '../financial-service.js';
 import { serializeCsvRfc4180 } from '../lib/csv.js';
@@ -768,10 +769,10 @@ async function syncDailyCloseoutBatchAggregate(
 }
 
 export function registerCloseoutRoutes(app: FastifyInstance, ctx: AppContext): void {
-  // 1. Settings Read / Write (OWNER | MANAGER | BOOKKEEPER)
+  // 1. Settings Read / Write
   app.get('/v1/closeout/settings', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, ['OWNER', 'MANAGER', 'BOOKKEEPER']);
+    requirePermission(session, 'accounting.closeout_tax');
 
     const out = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
       const ext = await loadCloseoutSettings(client, session.shopId);
@@ -782,7 +783,7 @@ export function registerCloseoutRoutes(app: FastifyInstance, ctx: AppContext): v
 
   app.put('/v1/closeout/settings', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, ['OWNER', 'MANAGER', 'BOOKKEEPER']);
+    requirePermission(session, 'accounting.closeout_tax');
     const body = UpdateShopCloseoutSettingsBodySchema.parse(request.body ?? {});
 
     const out = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
@@ -846,7 +847,7 @@ export function registerCloseoutRoutes(app: FastifyInstance, ctx: AppContext): v
   // 2. Daily Closeout & Catch-up Range
   app.get('/v1/closeout', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, ['OWNER', 'MANAGER', 'BOOKKEEPER']);
+    requirePermission(session, 'accounting.closeout_tax');
     const query = request.query as { date?: string; from?: string; to?: string };
 
     const out = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
@@ -877,7 +878,7 @@ export function registerCloseoutRoutes(app: FastifyInstance, ctx: AppContext): v
   // 3. Per-RO Visual Audit / Flag for Owner / Resolve Flag
   app.post('/v1/closeout/ro/:roId/audit', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, ['OWNER', 'MANAGER', 'BOOKKEEPER']);
+    requirePermission(session, 'accounting.closeout_tax');
     const { roId } = request.params as { roId: string };
     const body = AuditRoCloseoutBodySchema.parse(request.body ?? {});
 
@@ -975,7 +976,7 @@ export function registerCloseoutRoutes(app: FastifyInstance, ctx: AppContext): v
   // 4. Close Daily Batch
   app.post('/v1/closeout/:date/close', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, ['OWNER', 'MANAGER', 'BOOKKEEPER']);
+    requirePermission(session, 'accounting.closeout_tax');
     const { date } = request.params as { date: string };
     const batchDate = assertValidYmd(date, 'date');
     const body = CloseDailyBatchBodySchema.parse(request.body ?? {});
@@ -1048,7 +1049,7 @@ export function registerCloseoutRoutes(app: FastifyInstance, ctx: AppContext): v
   // 5. QuickBooks Desktop Balanced TRNSTYPE=DEPOSIT .iif Export
   app.get('/v1/closeout/:date/deposit.iif', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, ['OWNER', 'MANAGER', 'BOOKKEEPER']);
+    requirePermission(session, 'accounting.closeout_tax');
     const { date } = request.params as { date: string };
     const batchDate = assertValidYmd(date, 'date');
 
@@ -1126,7 +1127,7 @@ export function registerCloseoutRoutes(app: FastifyInstance, ctx: AppContext): v
   // 6. Flat RFC-4180 Bank Deposit & RO Audit CSV Export
   app.get('/v1/closeout/:date/deposit.csv', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, ['OWNER', 'MANAGER', 'BOOKKEEPER']);
+    requirePermission(session, 'accounting.closeout_tax');
     const { date } = request.params as { date: string };
     const batchDate = assertValidYmd(date, 'date');
 

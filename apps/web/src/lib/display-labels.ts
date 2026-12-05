@@ -138,6 +138,208 @@ export const TENDER_TYPE_LABELS = {
   EXTERNAL_TERMINAL: 'Credit Card (Terminal)',
 } as const satisfies Readonly<Record<string, string>>;
 
+export const ROLE_DISPLAY_LABELS = {
+  OWNER: 'Shop Owner',
+  MANAGER: 'Shop Manager',
+  SERVICE_ADVISOR: 'Service Advisor',
+  PARTS_MANAGER: 'Parts Manager',
+  BOOKKEEPER: 'Bookkeeper',
+  TECH: 'Technician',
+} as const satisfies Readonly<Record<string, string>>;
+
+export type ClientPermissionCategory = 'COUNTER' | 'PARTS' | 'ACCOUNTING' | 'ADMIN';
+
+export const PERMISSION_CATEGORY_LABELS: Readonly<Record<ClientPermissionCategory, string>> = {
+  COUNTER: 'Counter & Pricing',
+  PARTS: 'Parts & Inventory',
+  ACCOUNTING: 'Accounting, Reports & Payroll',
+  ADMIN: 'Shop Admin & Team',
+};
+
+export type ClientPermissionCode =
+  | 'ro.estimate_write'
+  | 'ro.discounts_apply'
+  | 'billing.invoice_collect'
+  | 'billing.void_refund'
+  | 'parts.inventory_manage'
+  | 'parts.po_order_receive'
+  | 'parts.cores_rma_sublets'
+  | 'reports.financial_view'
+  | 'accounting.closeout_tax'
+  | 'payroll.view_rates'
+  | 'payroll.run_approve'
+  | 'enterprise.rollup_transfers'
+  | 'shop.settings_edit'
+  | 'shop.integrations_manage'
+  | 'shop.backups_import'
+  | 'team.manage';
+
+export interface PermissionCatalogItem {
+  code: ClientPermissionCode;
+  category: ClientPermissionCategory;
+  title: string;
+  description: string;
+}
+
+export const PERMISSION_CATALOG: readonly PermissionCatalogItem[] = [
+  {
+    code: 'ro.estimate_write',
+    category: 'COUNTER',
+    title: 'Build Estimates & Dispatch ROs',
+    description: 'Check in vehicles, write jobs/parts/labor, move dispatch lanes, and send customer approvals.',
+  },
+  {
+    code: 'ro.discounts_apply',
+    category: 'COUNTER',
+    title: 'Apply Estimate Discounts & Promos',
+    description: 'Add dollar or percentage discounts, promo coupons, and price overrides on repair orders.',
+  },
+  {
+    code: 'billing.invoice_collect',
+    category: 'COUNTER',
+    title: 'Finalize Invoices & Take Payments',
+    description: 'Finalize repair order invoices, collect card/cash/check payments, and email/print receipts.',
+  },
+  {
+    code: 'billing.void_refund',
+    category: 'COUNTER',
+    title: 'Void Invoices & Issue Refunds',
+    description: 'Void finalized invoices, reverse posted payments, or write off open customer balances.',
+  },
+  {
+    code: 'parts.inventory_manage',
+    category: 'PARTS',
+    title: 'Manage Parts Inventory & Tires',
+    description: 'Edit stocked parts quantities, bin locations, cycle counts, and DOT tire records.',
+  },
+  {
+    code: 'parts.po_order_receive',
+    category: 'PARTS',
+    title: 'Order & Receive Purchase Orders',
+    description: 'Create supplier POs, use wholesaler punchouts, and check in received parts shipments.',
+  },
+  {
+    code: 'parts.cores_rma_sublets',
+    category: 'PARTS',
+    title: 'Track Cores, RMAs, Sublets & Warranties',
+    description: 'Process core returns, vendor credits, defective part RMAs, sublet POs, and warranty claims.',
+  },
+  {
+    code: 'reports.financial_view',
+    category: 'ACCOUNTING',
+    title: 'View Shop Sales, A/R & Tax Reports',
+    description: 'Access Money & Reports dashboards, customer statements, A/R aging, and CDTFA sales tax exports.',
+  },
+  {
+    code: 'accounting.closeout_tax',
+    category: 'ACCOUNTING',
+    title: 'Daily Closeout & QuickBooks Deposits',
+    description: 'Audit daily register batches, flag discrepancies for the owner, close days, and export QBD .iif deposits.',
+  },
+  {
+    code: 'payroll.view_rates',
+    category: 'ACCOUNTING',
+    title: 'View Team Pay Rates, Timecards & PTO',
+    description: 'Inspect employee hourly/flat rates, edit Mon–Fri timecards, approve PTO requests, and export ADP/QBD.',
+  },
+  {
+    code: 'payroll.run_approve',
+    category: 'ACCOUNTING',
+    title: 'Run, Approve, Lock & Void Payroll',
+    description: 'Generate weekly payroll runs, edit pay plans, adjust payouts, approve, lock, or void pay periods.',
+  },
+  {
+    code: 'enterprise.rollup_transfers',
+    category: 'ACCOUNTING',
+    title: 'Multi-Location Rollup & Transfers',
+    description: 'View organization-wide branch rollups and transfer parts or employees across shop locations.',
+  },
+  {
+    code: 'shop.settings_edit',
+    category: 'ADMIN',
+    title: 'Edit Shop Profile, Labor & Tax Rates',
+    description: 'Change shop hours, labor rate matrices, parts markup, BAR/EPA disclosures, and tax jurisdictions.',
+  },
+  {
+    code: 'shop.integrations_manage',
+    category: 'ADMIN',
+    title: 'Configure Twilio, Stripe & QuickBooks Keys',
+    description: 'Connect or rotate external SMS, card terminal, parts supplier, and QuickBooks sync credentials.',
+  },
+  {
+    code: 'shop.backups_import',
+    category: 'ADMIN',
+    title: 'Run Shop Backups & CSV Data Imports',
+    description: 'Download encrypted full-shop JSON backups, restore drills, and bulk import historical CSV data.',
+  },
+  {
+    code: 'team.manage',
+    category: 'ADMIN',
+    title: 'Manage Team, Logins, PINs & Permissions',
+    description: 'Add staff, send 72h invite links, reset passwords/Bay PINs, adjust permissions, and deactivate accounts.',
+  },
+] as const;
+
+const ALL_CLIENT_PERMISSIONS: readonly ClientPermissionCode[] = PERMISSION_CATALOG.map((p) => p.code);
+
+export const ROLE_DEFAULT_PERMISSIONS_CLIENT: Readonly<Record<string, readonly ClientPermissionCode[]>> = {
+  OWNER: ALL_CLIENT_PERMISSIONS,
+  MANAGER: ALL_CLIENT_PERMISSIONS,
+  SERVICE_ADVISOR: [
+    'ro.estimate_write',
+    'ro.discounts_apply',
+    'billing.invoice_collect',
+    'parts.inventory_manage',
+    'parts.po_order_receive',
+    'parts.cores_rma_sublets',
+    'reports.financial_view',
+    'shop.integrations_manage',
+  ],
+  PARTS_MANAGER: [
+    'parts.inventory_manage',
+    'parts.po_order_receive',
+    'parts.cores_rma_sublets',
+    'enterprise.rollup_transfers',
+  ],
+  BOOKKEEPER: [
+    'billing.invoice_collect',
+    'parts.cores_rma_sublets',
+    'reports.financial_view',
+    'accounting.closeout_tax',
+    'payroll.view_rates',
+  ],
+  TECH: [],
+};
+
+const VALID_CLIENT_PERMISSION_SET = new Set<string>(ALL_CLIENT_PERMISSIONS);
+const FORBIDDEN_PERM_KEYS = new Set<string>(['__proto__', 'constructor', 'prototype']);
+
+export function computeEffectivePermissionsClient(
+  roleCode: string,
+  overrides?: Record<string, boolean> | null,
+): ClientPermissionCode[] {
+  if (roleCode === 'OWNER') {
+    return [...ALL_CLIENT_PERMISSIONS];
+  }
+  const effective = new Set<ClientPermissionCode>(
+    ROLE_DEFAULT_PERMISSIONS_CLIENT[roleCode] ?? [],
+  );
+  if (overrides && typeof overrides === 'object') {
+    for (const key of Object.getOwnPropertyNames(overrides)) {
+      if (FORBIDDEN_PERM_KEYS.has(key) || !VALID_CLIENT_PERMISSION_SET.has(key)) {
+        continue;
+      }
+      const val = overrides[key];
+      if (val === true) {
+        effective.add(key as ClientPermissionCode);
+      } else if (val === false) {
+        effective.delete(key as ClientPermissionCode);
+      }
+    }
+  }
+  return ALL_CLIENT_PERMISSIONS.filter((code) => effective.has(code));
+}
+
 function humanizeFallbackCode(code: string): string {
   return code
     .trim()

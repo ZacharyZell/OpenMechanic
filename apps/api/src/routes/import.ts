@@ -6,7 +6,8 @@ import {
   normalizeVin,
   validateVinCheckDigit,
 } from '@openmechanic/contracts';
-import { appendAuditLog, ApiError, requireAuth, requireRoles } from '../auth.js';
+import { appendAuditLog, ApiError, requireAuth } from '../auth.js';
+import { requireAnyPermission } from '../lib/permissions.js';
 import { runTenantTx, type AppContext } from '../db.js';
 
 const ImportSourceInputSchema = z.union([
@@ -365,7 +366,12 @@ export function registerImportRoutes(app: FastifyInstance, ctx: AppContext): voi
 
   app.post('/v1/import/dry-run', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, ['OWNER', 'MANAGER', 'SERVICE_ADVISOR', 'PARTS_MANAGER', 'BOOKKEEPER']);
+    requireAnyPermission(session, [
+      'shop.backups_import',
+      'ro.estimate_write',
+      'parts.inventory_manage',
+      'accounting.closeout_tax',
+    ]);
     const body = ImportPayloadSchema.parse(request.body ?? {});
 
     const rawRows: Array<Record<string, unknown>> = body.json_records?.length
@@ -512,7 +518,12 @@ export function registerImportRoutes(app: FastifyInstance, ctx: AppContext): voi
 
   app.post('/v1/import/commit', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, ['OWNER', 'MANAGER', 'SERVICE_ADVISOR', 'PARTS_MANAGER', 'BOOKKEEPER']);
+    requireAnyPermission(session, [
+      'shop.backups_import',
+      'ro.estimate_write',
+      'parts.inventory_manage',
+      'accounting.closeout_tax',
+    ]);
     const body = CommitImportBodySchema.parse(request.body ?? {});
 
     let records: NormalizedLegacyRecord[] = [];

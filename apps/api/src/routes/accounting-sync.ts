@@ -8,7 +8,8 @@ import {
   UpdateQboSyncSettingsBodySchema,
   normalizeQboReturnTo,
 } from '@openmechanic/contracts';
-import { appendAuditLog, ApiError, extractSession, requireAuth, requireRoles } from '../auth.js';
+import { appendAuditLog, ApiError, extractSession, requireAuth } from '../auth.js';
+import { requireAnyPermission, requirePermission } from '../lib/permissions.js';
 import { runTenantTx, type AppContext } from '../db.js';
 import {
   buildQboAuthorizeUrl,
@@ -57,7 +58,7 @@ export function registerAccountingSyncRoutes(app: FastifyInstance, ctx: AppConte
 
   app.post('/v1/accounting/qbo/oauth/start', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, ['OWNER', 'MANAGER', 'SERVICE_ADVISOR']);
+    requirePermission(session, 'shop.integrations_manage');
     const body = QboOAuthStartBodySchema.parse(request.body ?? {});
     const redirectUri = deriveQboRedirectUri(ctx, request);
 
@@ -121,7 +122,7 @@ export function registerAccountingSyncRoutes(app: FastifyInstance, ctx: AppConte
         buildSafeRedirectTarget('/counter/settings', { qbo: 'error', reason: 'session_required' }),
       );
     }
-    requireRoles(session, ['OWNER', 'MANAGER', 'SERVICE_ADVISOR']);
+    requirePermission(session, 'shop.integrations_manage');
 
     const query = request.query as {
       code?: string;
@@ -279,7 +280,7 @@ export function registerAccountingSyncRoutes(app: FastifyInstance, ctx: AppConte
 
   app.post('/v1/accounting/qbo/oauth/disconnect', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, ['OWNER', 'MANAGER', 'SERVICE_ADVISOR']);
+    requirePermission(session, 'shop.integrations_manage');
 
     const current = await runTenantTx(ctx, session.shopId, session.userId, (client) =>
       loadQboIntegrationState(client, ctx, session.shopId),
@@ -333,7 +334,7 @@ export function registerAccountingSyncRoutes(app: FastifyInstance, ctx: AppConte
 
   app.get('/v1/accounting/qbo/accounts', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, ['OWNER', 'MANAGER', 'SERVICE_ADVISOR']);
+    requireAnyPermission(session, ['accounting.closeout_tax', 'shop.integrations_manage']);
     const query = request.query as { refresh?: string };
     const forceRefresh = query.refresh === '1' || query.refresh === 'true';
 
@@ -401,7 +402,7 @@ export function registerAccountingSyncRoutes(app: FastifyInstance, ctx: AppConte
 
   app.put('/v1/accounting/qbo/settings', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, ['OWNER', 'MANAGER', 'SERVICE_ADVISOR']);
+    requirePermission(session, 'shop.integrations_manage');
     const body = UpdateQboSyncSettingsBodySchema.parse(request.body ?? {});
 
     const settings = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
@@ -518,7 +519,7 @@ export function registerAccountingSyncRoutes(app: FastifyInstance, ctx: AppConte
 
   app.post('/v1/accounting/qbo/sync', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, ['OWNER', 'MANAGER', 'SERVICE_ADVISOR']);
+    requireAnyPermission(session, ['accounting.closeout_tax', 'shop.integrations_manage']);
     const body = QboSyncBodySchema.parse(request.body ?? {});
 
     const headerIdem = request.headers['idempotency-key'];
@@ -551,7 +552,7 @@ export function registerAccountingSyncRoutes(app: FastifyInstance, ctx: AppConte
 
   app.post('/v1/accounting/qbo/pull', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, ['OWNER', 'MANAGER', 'SERVICE_ADVISOR']);
+    requireAnyPermission(session, ['accounting.closeout_tax', 'shop.integrations_manage']);
     const body = QboPullBodySchema.parse(request.body ?? {});
 
     const out = await runQboPullSync(ctx, {

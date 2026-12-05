@@ -8,6 +8,7 @@ import {
   seedV123MultiShopDemo,
   seedV124GoLiveDemo,
   seedV126BookkeeperDemo,
+  seedV127TeamDemo,
   withTenantTx,
 } from '@openmechanic/db';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -2673,5 +2674,125 @@ describe('Stage 2A EXPLAIN ANALYZE Composite Index & Latency Proofs (< 15 ms)', 
       );
     }
     expect(failures).toEqual([]);
+  });
+
+  it('executes V1.27 0027 session-state, PIN lookup, and staff_invite_tokens index queries in < 15 ms without unintended Seq Scan', async () => {
+    const { shopAId, techAId, multiShopOwnerId } = pg.seed;
+    await seedV127TeamDemo(pg.adminPool, pg.seed);
+
+    const tokenHash = Buffer.from('0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef', 'hex');
+    await pg.adminPool.query(
+      `INSERT INTO public.staff_invite_tokens (shop_id, user_id, created_by_user_id, token_hash, expires_at)
+       VALUES ($1, $2, $3, $4, now() + interval '72 hours')
+       ON CONFLICT (token_hash) DO NOTHING`,
+      [shopAId, techAId, multiShopOwnerId, tokenHash],
+    );
+    await pg.adminPool.query('ANALYZE users, user_shop_roles, staff_invite_tokens');
+
+    const plans = await (async () => {
+      const adminClient = await pg.adminPool.connect();
+      let sessionVerify: ExplainJsonRow['QUERY PLAN'][0];
+      let pinEmailLookup: ExplainJsonRow['QUERY PLAN'][0];
+      let inviteResolveByHash: ExplainJsonRow['QUERY PLAN'][0];
+      try {
+        await adminClient.query('BEGIN');
+        await adminClient.query('SET LOCAL enable_seqscan = off');
+        sessionVerify = (
+          await adminClient.query<ExplainJsonRow>(
+            `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+             SELECT u.id, u.is_active, usr.is_active AS membership_active, u.token_version
+             FROM public.users u
+             JOIN public.user_shop_roles usr ON usr.user_id = u.id AND usr.shop_id = $2
+             WHERE u.id = $1
+             LIMIT 1`,
+            [techAId, shopAId],
+          )
+        ).rows[0]!['QUERY PLAN'][0]!;
+
+        pinEmailLookup = (
+          await adminClient.query<ExplainJsonRow>(
+            `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+             SELECT u.id, u.pin_hash
+             FROM public.users u
+             WHERE pg_catalog.lower(pg_catalog.btrim(u.email)) = pg_catalog.lower(pg_catalog.btrim($1))
+             LIMIT 1`,
+            ['tech@shopa.local'],
+          )
+        ).rows[0]!['QUERY PLAN'][0]!;
+
+        inviteResolveByHash = (
+          await adminClient.query<ExplainJsonRow>(
+            `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+             SELECT sit.id, sit.shop_id, sit.user_id, sit.expires_at
+             FROM public.staff_invite_tokens sit
+             WHERE sit.token_hash = $1
+             LIMIT 1`,
+            [tokenHash],
+          )
+        ).rows[0]!['QUERY PLAN'][0]!;
+        await adminClient.query('ROLLBACK');
+      } finally {
+        adminClient.release();
+      }
+
+      const tenantPlans = await withTenantTx(pg.appPool, shopAId, multiShopOwnerId, async (client) => {
+        await client.query('SET LOCAL enable_seqscan = off');
+
+        const inviteTokenByShopHash = (
+          await client.query<ExplainJsonRow>(
+            `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+             SELECT id, shop_id, user_id, expires_at
+             FROM public.staff_invite_tokens
+             WHERE shop_id = $1 AND token_hash = $2
+             LIMIT 1`,
+            [shopAId, tokenHash],
+          )
+        ).rows[0]!['QUERY PLAN'][0]!;
+
+        const inviteTokensByShopUser = (
+          await client.query<ExplainJsonRow>(
+            `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+             SELECT id, expires_at, created_at
+             FROM public.staff_invite_tokens
+             WHERE shop_id = $1 AND user_id = $2
+             ORDER BY created_at DESC
+             LIMIT 5`,
+            [shopAId, techAId],
+          )
+        ).rows[0]!['QUERY PLAN'][0]!;
+
+        return { inviteTokenByShopHash, inviteTokensByShopUser };
+      });
+
+      return {
+        sessionVerify,
+        pinEmailLookup,
+        inviteResolveByHash,
+        ...tenantPlans,
+      };
+    })();
+
+    for (const [label, qPlan, rel] of [
+      ['verify_user_session_state join', plans.sessionVerify, 'user_shop_roles'],
+      ['authenticate_pin_lookup lower(btrim(email))', plans.pinEmailLookup, 'users'],
+      ['resolve_staff_invite_token hash', plans.inviteResolveByHash, 'staff_invite_tokens'],
+      ['staff_invite_tokens shop+token_hash', plans.inviteTokenByShopHash, 'staff_invite_tokens'],
+      ['staff_invite_tokens shop+user+created', plans.inviteTokensByShopUser, 'staff_invite_tokens'],
+    ] as const) {
+      const nodes = collectPlanNodes(qPlan.Plan);
+      const seqScans = nodes.filter((n) => n['Node Type'] === 'Seq Scan' && n['Relation Name'] === rel);
+      const idxScans = nodes.filter(
+        (n) =>
+          n['Node Type'] === 'Index Scan' ||
+          n['Node Type'] === 'Index Only Scan' ||
+          n['Node Type'] === 'Bitmap Index Scan',
+      );
+      expect(seqScans, `${label} must not Seq Scan ${rel}: ${JSON.stringify(qPlan.Plan)}`).toHaveLength(0);
+      expect(idxScans.length, `${label} must use an index scan`).toBeGreaterThanOrEqual(1);
+      expect(qPlan['Execution Time']).toBeLessThan(15);
+      console.info(
+        `[EXPLAIN ANALYZE] ${label}: ${qPlan['Execution Time'].toFixed(3)} ms via ${idxScans[0]?.['Index Name'] ?? 'index'}`,
+      );
+    }
   });
 });

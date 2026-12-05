@@ -8,6 +8,7 @@ import {
   seedV123MultiShopDemo,
   seedV124GoLiveDemo,
   seedV126BookkeeperDemo,
+  seedV127TeamDemo,
   withTenantTx,
 } from '@openmechanic/db';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -2786,5 +2787,170 @@ describe('Stage 2A Cross-Tenant RLS Penetration & Least-Privilege Role Enforceme
         client.release();
       }
     }
+  });
+
+  it('enforces V1.27 0027_team_access_and_permissions.sql staff_invite_tokens FORCE RLS, om_portal 42501 denial, 22P02 guard, and users multi-shop UPDATE RLS', async () => {
+    const { orgAId, shopAId, shopBId, advisorAId, advisorBId, multiShopOwnerId, techAId } = pg.seed;
+    await seedV127TeamDemo(pg.adminPool, pg.seed);
+
+    // 1. Verify staff_invite_tokens has ENABLE + FORCE ROW LEVEL SECURITY and 22P02-safe policy
+    const rlsRes = await pg.adminPool.query<{
+      relname: string;
+      relrowsecurity: boolean;
+      relforcerowsecurity: boolean;
+    }>(
+      `SELECT relname, relrowsecurity, relforcerowsecurity
+       FROM pg_class
+       WHERE relnamespace = 'public'::regnamespace
+         AND relname = 'staff_invite_tokens'`,
+    );
+    expect(rlsRes.rows).toHaveLength(1);
+    expect(rlsRes.rows[0]!.relrowsecurity).toBe(true);
+    expect(rlsRes.rows[0]!.relforcerowsecurity).toBe(true);
+
+    const policyRes = await pg.adminPool.query<{
+      tablename: string;
+      policyname: string;
+      qual: string;
+      with_check: string;
+    }>(
+      `SELECT tablename, policyname, qual, with_check
+       FROM pg_policies
+       WHERE schemaname = 'public'
+         AND tablename = 'staff_invite_tokens'`,
+    );
+    expect(policyRes.rows).toHaveLength(1);
+    expect(policyRes.rows[0]!.policyname).toBe('tenant_isolation');
+    expect(policyRes.rows[0]!.qual).toContain('~*');
+    expect(policyRes.rows[0]!.with_check).toContain('~*');
+
+    // 2. Insert a Shop A invite token via adminPool and confirm om_portal is denied (42501) across all verbs
+    const inviteTokenHash = createHash('sha256').update('v127-rls-invite-token-shop-a').digest();
+    const insertedInvite = await pg.adminPool.query<{ id: string }>(
+      `INSERT INTO public.staff_invite_tokens (shop_id, user_id, created_by_user_id, token_hash, expires_at)
+       VALUES ($1, $2, $3, $4, now() + interval '72 hours')
+       RETURNING id`,
+      [shopAId, techAId, multiShopOwnerId, inviteTokenHash],
+    );
+    const inviteId = insertedInvite.rows[0]!.id;
+
+    for (const sql of [
+      `SELECT id FROM public.staff_invite_tokens LIMIT 1`,
+      `INSERT INTO public.staff_invite_tokens (shop_id, user_id, token_hash, expires_at) VALUES ('${shopBId}'::uuid, '${advisorBId}'::uuid, decode('deadbeef', 'hex'), now() + interval '1 day')`,
+      `UPDATE public.staff_invite_tokens SET revoked_at = now() WHERE id = '${inviteId}'::uuid`,
+      `DELETE FROM public.staff_invite_tokens WHERE id = '${inviteId}'::uuid`,
+    ]) {
+      await expect(pg.portalPool.query(sql)).rejects.toMatchObject({ code: '42501' });
+    }
+
+    // 3. Shop A om_app sees Shop A invite; Shop B om_app sees 0 rows and cannot UPDATE/DELETE/cross-INSERT
+    const shopAInvites = await withTenantTx(pg.appPool, shopAId, multiShopOwnerId, (c) =>
+      c.query<{ id: string }>(`SELECT id FROM public.staff_invite_tokens WHERE id = $1`, [inviteId]),
+    );
+    expect(shopAInvites.rows).toHaveLength(1);
+
+    await withTenantTx(pg.appPool, shopBId, advisorBId, async (c) => {
+      expect(
+        (await c.query(`SELECT id FROM public.staff_invite_tokens WHERE shop_id = $1`, [shopAId])).rows,
+      ).toHaveLength(0);
+      expect(
+        (await c.query(`UPDATE public.staff_invite_tokens SET revoked_at = now() WHERE id = $1`, [inviteId]))
+          .rowCount,
+      ).toBe(0);
+      expect(
+        (await c.query(`DELETE FROM public.staff_invite_tokens WHERE id = $1`, [inviteId])).rowCount,
+      ).toBe(0);
+    });
+
+    await expect(
+      withTenantTx(pg.appPool, shopBId, advisorBId, (c) =>
+        c.query(
+          `INSERT INTO public.staff_invite_tokens (shop_id, user_id, token_hash, expires_at)
+           VALUES ($1, $2, $3, now() + interval '72 hours')`,
+          [shopAId, techAId, createHash('sha256').update('cross-tenant-invite').digest()],
+        ),
+      ),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    // 4. 22P02-safe bad settings on staff_invite_tokens AND users UPDATE
+    for (const badSetting of ['portal_guest', 'not-a-uuid', '', null] as const) {
+      const client = await pg.appPool.connect();
+      try {
+        await client.query('BEGIN');
+        if (badSetting === null) {
+          await client.query(`SELECT set_config('app.current_shop_id', '', true)`);
+          await client.query(`RESET app.current_shop_id`);
+          await client.query(`SELECT set_config('app.current_user_id', '', true)`);
+          await client.query(`RESET app.current_user_id`);
+        } else {
+          await client.query(`SELECT set_config('app.current_shop_id', $1, true)`, [badSetting]);
+          await client.query(`SELECT set_config('app.current_user_id', $1, true)`, [badSetting]);
+        }
+
+        const tokenRead = await client.query(`SELECT id FROM public.staff_invite_tokens`);
+        expect(tokenRead.rows).toHaveLength(0);
+
+        const userUpdate = await client.query(
+          `UPDATE public.users SET full_name = 'Tampered' WHERE id = $1`,
+          [techAId],
+        );
+        expect(userUpdate.rowCount).toBe(0);
+
+        await client.query('ROLLBACK');
+      } finally {
+        client.release();
+      }
+    }
+
+    // 5. users multi-shop UPDATE RLS: create second shop in Org A (Shop A2), attach techAId (home shop_id = Shop A) to Shop A2,
+    //    and confirm: (a) self-service UPDATE in Shop A2 succeeds, (b) Org A OWNER in Shop A2 updates techAId,
+    //    and (c) cross-org users.shop_id tampering (setting shop_id = shopBId) fails with 42501!
+    const v123 = await seedV123MultiShopDemo(pg.adminPool, pg.seed);
+    const shopA2Id = v123.shopA2Id;
+    const techRoleId = (
+      await pg.adminPool.query<{ id: string }>(`SELECT id FROM public.roles WHERE code = 'TECH'`)
+    ).rows[0]!.id;
+    await pg.adminPool.query(
+      `INSERT INTO public.user_shop_roles (shop_id, user_id, role_id, is_active)
+       VALUES ($1, $2, $3, true)
+       ON CONFLICT (shop_id, user_id, role_id) DO UPDATE SET is_active = true`,
+      [shopA2Id, techAId, techRoleId],
+    );
+
+    // Self-service update in active Shop A2 when home users.shop_id is Shop A
+    const selfUpdateRes = await withTenantTx(pg.appPool, shopA2Id, techAId, (c) =>
+      c.query(`UPDATE public.users SET job_title = 'Master Diag Tech' WHERE id = $1`, [techAId]),
+    );
+    expect(selfUpdateRes.rowCount).toBe(1);
+
+    // Org OWNER in Shop A2 updates techAId (whose home users.shop_id is Shop A)
+    const ownerUpdateRes = await withTenantTx(pg.appPool, shopA2Id, multiShopOwnerId, (c) =>
+      c.query(`UPDATE public.users SET phone = '+14155550999' WHERE id = $1`, [techAId]),
+    );
+    expect(ownerUpdateRes.rowCount).toBe(1);
+
+    // Cross-org shop_id tampering on users fails closed with 42501
+    await expect(
+      withTenantTx(pg.appPool, shopAId, multiShopOwnerId, (c) =>
+        c.query(`UPDATE public.users SET shop_id = $1 WHERE id = $2`, [shopBId, advisorAId]),
+      ),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    // Non-member in Shop B cannot update Shop A user
+    const crossShopUserUpdate = await withTenantTx(pg.appPool, shopBId, advisorBId, (c) =>
+      c.query(`UPDATE public.users SET full_name = 'CrossOrg' WHERE id = $1`, [techAId]),
+    );
+    expect(crossShopUserUpdate.rowCount).toBe(0);
+
+    // Verify Org A integrity intact
+    const checkTech = await pg.adminPool.query<{ organization_id: string; job_title: string; phone: string }>(
+      `SELECT organization_id, job_title, phone FROM public.users WHERE id = $1`,
+      [techAId],
+    );
+    expect(checkTech.rows[0]).toMatchObject({
+      organization_id: orgAId,
+      job_title: 'Master Diag Tech',
+      phone: '+14155550999',
+    });
   });
 });

@@ -23,6 +23,11 @@ import {
   type CaCdtfaInvoiceLineInput,
 } from '@openmechanic/finance';
 import { ApiError, requireAuth, requireRoles } from '../auth.js';
+import {
+  hasPermission,
+  requireAnyPermission,
+  requirePermission,
+} from '../lib/permissions.js';
 import { runTenantTx, type AppContext } from '../db.js';
 import { toBigInt, toSafeNumber } from '../financial-service.js';
 import { escapeCsvCellRfc4180, serializeCsvRfc4180 } from '../lib/csv.js';
@@ -52,6 +57,7 @@ function escapeCsvCell(val: unknown): string {
 export function registerReportsRoutes(app: FastifyInstance, ctx: AppContext): void {
   app.get('/v1/reports/kpi', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
+    requirePermission(session, 'reports.financial_view');
     const { fromIso, toIso } = parseDateRange(request.query as { from?: string; to?: string });
 
     const kpi = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
@@ -368,12 +374,9 @@ export function registerReportsRoutes(app: FastifyInstance, ctx: AppContext): vo
 
   app.get('/v1/reports/payroll', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, ['OWNER', 'MANAGER', 'BOOKKEEPER', 'SERVICE_ADVISOR']);
+    requirePermission(session, 'reports.financial_view');
     const { fromIso, toIso } = parseDateRange(request.query as { from?: string; to?: string });
-    const canViewPayRates =
-      session.roleCode === 'OWNER' ||
-      session.roleCode === 'MANAGER' ||
-      session.roleCode === 'BOOKKEEPER';
+    const canViewPayRates = hasPermission(session, 'payroll.view_rates');
 
     const report = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
       const full = await computePayrollReport(client, session.shopId, fromIso, toIso);
@@ -492,7 +495,7 @@ export function registerReportsRoutes(app: FastifyInstance, ctx: AppContext): vo
 
   app.get('/v1/reports/payroll.csv', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, ['OWNER', 'MANAGER', 'BOOKKEEPER', 'SERVICE_ADVISOR']);
+    requirePermission(session, 'reports.financial_view');
     const { fromIso, toIso } = parseDateRange(request.query as { from?: string; to?: string });
 
     const report = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
@@ -538,6 +541,7 @@ export function registerReportsRoutes(app: FastifyInstance, ctx: AppContext): vo
 
   app.get('/v1/reports/ar-aging', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
+    requirePermission(session, 'reports.financial_view');
 
     const aging = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
       const invRes = await client.query<{
@@ -708,6 +712,7 @@ export function registerReportsRoutes(app: FastifyInstance, ctx: AppContext): vo
 
   app.get('/v1/reports/trends', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
+    requirePermission(session, 'reports.financial_view');
     const { fromIso, toIso } = parseDateRange(request.query as { from?: string; to?: string });
 
     const trends = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
@@ -1053,7 +1058,7 @@ export function registerReportsRoutes(app: FastifyInstance, ctx: AppContext): vo
 
   app.get('/v1/reports/sales-tax', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, ['OWNER', 'MANAGER', 'BOOKKEEPER', 'SERVICE_ADVISOR']);
+    requireAnyPermission(session, ['accounting.closeout_tax', 'reports.financial_view']);
     const query = request.query as {
       month?: string;
       from?: string;
@@ -1527,6 +1532,7 @@ export function registerReportsRoutes(app: FastifyInstance, ctx: AppContext): vo
 
   app.get('/v1/reports/advisor-performance', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
+    requirePermission(session, 'reports.financial_view');
     const { fromIso, toIso } = parseDateRange(request.query as { from?: string; to?: string });
 
     const data = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {

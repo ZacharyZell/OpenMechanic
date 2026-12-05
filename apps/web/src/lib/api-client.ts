@@ -13,6 +13,8 @@ import type {
   ApproveInterShopTransferBody,
   AseCertificationCode,
   AuditRoCloseoutBody,
+  AuthMethod,
+  AcceptInviteBody,
   BackupDrillStatus,
   BackupEncryptedEnvelopeMeta,
   BackupVerificationDrillDto,
@@ -20,6 +22,7 @@ import type {
   BookkeeperPatchTimeEntryBody,
   CancelInterShopTransferBody,
   Cdtfa401ASummaryDto,
+  ChangePasswordBody,
   CloseDailyBatchBody,
   CloseoutCatchupDayDto,
   CloseoutRoEntryDto,
@@ -31,31 +34,45 @@ import type {
   CreateLoanerVehicleBody,
   CreatePtoRequestBody,
   CreateShuttleRequestBody,
+  CreateTeamMemberBody,
+  CreateTeamMemberResponse,
   DailyCloseoutBatchDto,
   DailyCloseoutResponse,
   DailyCloseoutStatus,
   DecisionPtoRequestBody,
   EmployeePtoProfileDto,
   EnhancedSalesTaxReportResponse,
+  InvitePreviewResponse,
+  PermissionCategory,
+  PermissionCode,
+  PermissionOverrides,
+  PinLoginBody,
   PtoLedgerEntryDto,
   PtoRequestDto,
   PtoRequestStatus,
   PtoType,
   QbdPayrollJournalLine,
   QbdPayrollJournalResponse,
+  ResetMemberPasswordBody,
+  ResetMemberPasswordResponse,
   RoAuditStatus,
   RunJan1SickResetBody,
   SalesTaxCategoryTotals,
   SalesTaxResellerSummaryDto,
   SalesTaxRoFlatRowDto,
+  SetPinBody,
   ShopCloseoutSettings,
   ShopPayrollV126Settings,
+  StaffOnboardingMode,
+  TeamMemberDetailDto,
+  TeamMembersListResponse,
   TechPtoSummaryResponse,
   TimecardGridDayCell,
   TimecardGridEmployeeRow,
   TimecardGridPunch,
   UpdateShopCloseoutSettingsBody,
   UpdateShopPayrollV126SettingsBody,
+  UpdateTeamMemberBody,
   UpsertEmployeePtoProfileItem,
   UpsertEmployeePtoProfilesBody,
   VacationMilestoneTier,
@@ -966,6 +983,12 @@ export interface AuthUserSummary {
   email: string;
   full_name: string;
   organization_id: string;
+  phone?: string | null;
+  job_title?: string | null;
+  must_change_password?: boolean;
+  has_pin?: boolean;
+  last_login_at?: string | null;
+  password_changed_at?: string | null;
 }
 
 export interface ShopMembershipSummary {
@@ -974,6 +997,8 @@ export interface ShopMembershipSummary {
   shop_name: string;
   role_code: RoleCode;
   logo_url?: string | null;
+  effective_permissions?: PermissionCode[];
+  permission_overrides?: Record<string, boolean>;
 }
 
 export interface AuthSessionResponse {
@@ -981,6 +1006,7 @@ export interface AuthSessionResponse {
   activeShop: ShopMembershipSummary;
   shops: ShopMembershipSummary[];
   token?: string;
+  auth_method?: AuthMethod;
 }
 
 export interface VinDecodeApiResponse {
@@ -2266,9 +2292,34 @@ export interface UpsertVehicleSpecsInput {
 // Typed API Helpers
 // ---------------------------------------------------------------------------
 
+export type {
+  AcceptInviteBody,
+  AuthMethod,
+  ChangePasswordBody,
+  CreateTeamMemberBody,
+  CreateTeamMemberResponse,
+  InvitePreviewResponse,
+  PermissionCategory,
+  PermissionCode,
+  PermissionOverrides,
+  PinLoginBody,
+  ResetMemberPasswordBody,
+  ResetMemberPasswordResponse,
+  SetPinBody,
+  StaffOnboardingMode,
+  TeamMemberDetailDto,
+  TeamMembersListResponse,
+  UpdateTeamMemberBody,
+};
+
 export const authApi = {
   login: (input: { email: string; password: string; shop_id?: string }) =>
     apiFetch<AuthSessionResponse>('/v1/auth/login', {
+      method: 'POST',
+      body: input,
+    }),
+  pinLogin: (input: PinLoginBody) =>
+    apiFetch<AuthSessionResponse>('/v1/auth/pin-login', {
       method: 'POST',
       body: input,
     }),
@@ -2280,10 +2331,59 @@ export const authApi = {
       activeShop: ShopMembershipSummary;
       shops: ShopMembershipSummary[];
       token?: string;
+      auth_method?: AuthMethod;
     }>('/v1/auth/switch-shop', {
       method: 'POST',
       body: { shop_id: shopId },
     }),
+  changePassword: (body: ChangePasswordBody) =>
+    apiFetch<{ ok: boolean; must_change_password?: boolean; auth_method?: AuthMethod }>(
+      '/v1/auth/change-password',
+      { method: 'POST', body },
+    ),
+  setPin: (body: SetPinBody) =>
+    apiFetch<{ ok: boolean; has_pin: boolean }>('/v1/auth/set-pin', {
+      method: 'POST',
+      body,
+    }),
+  getInvite: (token: string) =>
+    apiFetch<InvitePreviewResponse>(
+      `/v1/public/invites/${encodeURIComponent(token)}`,
+    ),
+  acceptInvite: (token: string, body: AcceptInviteBody) =>
+    apiFetch<AuthSessionResponse>(
+      `/v1/public/invites/${encodeURIComponent(token)}/accept`,
+      { method: 'POST', body },
+    ),
+};
+
+export const teamApi = {
+  listMembers: () => apiFetch<TeamMembersListResponse>('/v1/team/members'),
+  createMember: (body: CreateTeamMemberBody) =>
+    apiFetch<CreateTeamMemberResponse>('/v1/team/members', {
+      method: 'POST',
+      body,
+    }),
+  updateMember: (userId: string, body: UpdateTeamMemberBody) =>
+    apiFetch<{ member: TeamMemberDetailDto }>(
+      `/v1/team/members/${encodeURIComponent(userId)}`,
+      { method: 'PATCH', body },
+    ),
+  resetPassword: (userId: string, body: ResetMemberPasswordBody) =>
+    apiFetch<ResetMemberPasswordResponse>(
+      `/v1/team/members/${encodeURIComponent(userId)}/reset-password`,
+      { method: 'POST', body },
+    ),
+  deactivateMember: (userId: string) =>
+    apiFetch<{ member: TeamMemberDetailDto }>(
+      `/v1/team/members/${encodeURIComponent(userId)}/deactivate`,
+      { method: 'POST', body: {} },
+    ),
+  reactivateMember: (userId: string) =>
+    apiFetch<{ member: TeamMemberDetailDto }>(
+      `/v1/team/members/${encodeURIComponent(userId)}/reactivate`,
+      { method: 'POST', body: {} },
+    ),
 };
 
 export const intakeApi = {
@@ -5608,4 +5708,5 @@ export const apiClient = {
   enterprise: enterpriseApi,
   golive: goliveApi,
   closeout: closeoutApi,
+  team: teamApi,
 };

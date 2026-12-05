@@ -10,6 +10,7 @@ import {
   calculateInvoiceBalance,
 } from '@openmechanic/finance';
 import { appendAuditLog, ApiError, requireAuth } from '../auth.js';
+import { requireAnyPermission, requirePermission } from '../lib/permissions.js';
 import { runTenantTx, type AppContext } from '../db.js';
 import {
   computeRoFinancialSummary,
@@ -64,6 +65,7 @@ function centsToDollars(cents: number | string | bigint): string {
 export function registerInvoicesExportsRoutes(app: FastifyInstance, ctx: AppContext): void {
   app.get('/v1/invoices/:id', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
+    requirePermission(session, 'reports.financial_view');
     const { id } = request.params as { id: string };
 
     const data = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
@@ -107,6 +109,7 @@ export function registerInvoicesExportsRoutes(app: FastifyInstance, ctx: AppCont
 
   app.post('/v1/repair-orders/:id/finalize-invoice', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
+    requirePermission(session, 'billing.invoice_collect');
     const { id } = request.params as { id: string };
     const body = FinalizeInvoiceBodySchema.parse(request.body ?? {});
 
@@ -408,6 +411,7 @@ export function registerInvoicesExportsRoutes(app: FastifyInstance, ctx: AppCont
 
   app.post('/v1/invoices/:id/payments', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
+    requirePermission(session, 'billing.invoice_collect');
     const { id } = request.params as { id: string };
     const body = RecordPaymentBodySchema.parse(request.body);
     const headerIdem = request.headers['idempotency-key'];
@@ -592,6 +596,7 @@ export function registerInvoicesExportsRoutes(app: FastifyInstance, ctx: AppCont
 
   app.post('/v1/invoices/:id/void', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
+    requirePermission(session, 'billing.void_refund');
     const { id } = request.params as { id: string };
     const body = VoidInvoiceBodySchema.parse(request.body);
 
@@ -626,6 +631,7 @@ export function registerInvoicesExportsRoutes(app: FastifyInstance, ctx: AppCont
 
   app.get('/v1/exports/accounting.csv', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
+    requireAnyPermission(session, ['accounting.closeout_tax', 'reports.financial_view']);
 
     const csv = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
       const invRes = await client.query(
@@ -759,6 +765,7 @@ export function registerInvoicesExportsRoutes(app: FastifyInstance, ctx: AppCont
 
   app.get('/v1/exports/accounting.iif', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
+    requireAnyPermission(session, ['accounting.closeout_tax', 'reports.financial_view']);
 
     const iif = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
       const invRes = await client.query(
@@ -823,6 +830,7 @@ export function registerInvoicesExportsRoutes(app: FastifyInstance, ctx: AppCont
 
   app.get('/v1/exports/shop-backup.json', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
+    requireAnyPermission(session, ['shop.backups_import', 'reports.financial_view']);
 
     const backup = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
       const shopRes = await client.query('SELECT id, name, phone, address, state_code, compliance_profile, state_reg_label, state_reg_number, epa_number, warranty_terms_text, shop_supplies_disclosure_text, timezone, created_at FROM shops');

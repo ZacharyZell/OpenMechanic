@@ -3,7 +3,8 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { appendAuditLog, ApiError, requireAuth, requireRoles } from '../auth.js';
+import { appendAuditLog, ApiError, requireAuth } from '../auth.js';
+import { requirePermission } from '../lib/permissions.js';
 import { runTenantTx, type AppContext } from '../db.js';
 import { toSafeNumber } from '../financial-service.js';
 
@@ -56,7 +57,7 @@ function verifySha256Hex(expectedHex: string, actualHex: string): boolean {
 export function registerBackupRoutes(app: FastifyInstance, ctx: AppContext): void {
   app.get('/v1/shop/backups', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, ['OWNER', 'MANAGER']);
+    requirePermission(session, 'shop.backups_import');
 
     const snapshots = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
       const res = await client.query(
@@ -77,7 +78,7 @@ export function registerBackupRoutes(app: FastifyInstance, ctx: AppContext): voi
 
   app.post('/v1/shop/backups', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, ['OWNER', 'MANAGER']);
+    requirePermission(session, 'shop.backups_import');
     const body = CreateBackupBodySchema.parse(request.body ?? {});
 
     const snapshotId = randomUUID();
@@ -230,7 +231,7 @@ export function registerBackupRoutes(app: FastifyInstance, ctx: AppContext): voi
 
   app.get('/v1/shop/backups/:id/download', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, ['OWNER', 'MANAGER']);
+    requirePermission(session, 'shop.backups_import');
     const { id } = request.params as { id: string };
     const safePath = resolveSafeBackupPath(ctx.config.mediaStorageDir, session.shopId, id);
 
@@ -264,7 +265,7 @@ export function registerBackupRoutes(app: FastifyInstance, ctx: AppContext): voi
 
   app.post('/v1/shop/backups/:id/verify', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, ['OWNER', 'MANAGER']);
+    requirePermission(session, 'shop.backups_import');
     const { id } = request.params as { id: string };
     const safePath = resolveSafeBackupPath(ctx.config.mediaStorageDir, session.shopId, id);
 
@@ -381,7 +382,7 @@ export function registerBackupRoutes(app: FastifyInstance, ctx: AppContext): voi
 
   app.post('/v1/shop/backups/restore-preview', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, ['OWNER', 'MANAGER']);
+    requirePermission(session, 'shop.backups_import');
     const rawBody = (request.body ?? {}) as Record<string, unknown>;
 
     const preview = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
@@ -416,7 +417,7 @@ export function registerBackupRoutes(app: FastifyInstance, ctx: AppContext): voi
 
   app.post('/v1/shop/backups/restore', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, ['OWNER', 'MANAGER']);
+    requirePermission(session, 'shop.backups_import');
     const rawBody = (request.body ?? {}) as Record<string, unknown>;
 
     const restored = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {

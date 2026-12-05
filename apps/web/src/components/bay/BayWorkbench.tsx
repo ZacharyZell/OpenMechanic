@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import {
   AlertTriangle,
+  ArrowLeftRight,
   BookOpen,
   CalendarDays,
   CheckCircle2,
@@ -12,6 +13,7 @@ import {
   Coffee,
   Cpu,
   ExternalLink,
+  KeyRound,
   LogIn,
   LogOut,
   OctagonAlert,
@@ -52,6 +54,8 @@ import {
 } from '@/lib/api-client';
 import { BayOnboardingBanner } from '@/components/bay/BayOnboardingBanner';
 import { BayMyStubsModal } from '@/components/bay/BayMyStubsModal';
+import { BayPasswordPinModal } from '@/components/bay/BayPasswordPinModal';
+import { BayPinSignInCard } from '@/components/bay/BayPinSignInCard';
 import { BayTimeOffModal } from '@/components/bay/BayTimeOffModal';
 import { formatMinutesAsHoursBigInt } from '@/lib/payroll-format';
 
@@ -181,6 +185,8 @@ export function BayWorkbench() {
   const [scannerOpen, setScannerOpen] = useState(false);
   const [myStubsOpen, setMyStubsOpen] = useState(false);
   const [timeOffOpen, setTimeOffOpen] = useState(false);
+  const [passwordPinOpen, setPasswordPinOpen] = useState(false);
+  const [switchTechOpen, setSwitchTechOpen] = useState(false);
   const [vinFilter, setVinFilter] = useState<string | null>(null);
   const [scannedVehicleLabel, setScannedVehicleLabel] = useState<{
     year?: number | null;
@@ -776,6 +782,28 @@ export function BayWorkbench() {
             >
               Time Off
             </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              size="touch"
+              className="min-h-[44px] sm:min-h-[48px] shrink-0"
+              onClick={() => setPasswordPinOpen(true)}
+              leftIcon={<KeyRound className="h-4 w-4" aria-hidden="true" />}
+              data-testid="bay-password-pin-btn"
+            >
+              Password &amp; PIN
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              size="touch"
+              className="min-h-[44px] sm:min-h-[48px] shrink-0"
+              onClick={() => setSwitchTechOpen(true)}
+              leftIcon={<ArrowLeftRight className="h-4 w-4" aria-hidden="true" />}
+              data-testid="bay-switch-tech-btn"
+            >
+              Switch Tech (PIN)
+            </Button>
             <Link
               href="/bay/onboarding"
               data-testid="bay-onboarding-launcher"
@@ -1342,6 +1370,35 @@ export function BayWorkbench() {
         open={timeOffOpen}
         onClose={() => setTimeOffOpen(false)}
       />
+
+      <BayPasswordPinModal
+        open={passwordPinOpen}
+        onClose={() => setPasswordPinOpen(false)}
+        onSessionUpdated={() => {
+          window.dispatchEvent(new Event('om:bay-session-updated'));
+          void loadData();
+        }}
+      />
+
+      <ModalSheet
+        open={switchTechOpen}
+        onClose={() => setSwitchTechOpen(false)}
+        title="Switch Tech (Bay PIN)"
+        description="Sign in with another technician's work email and 4–6 digit Bay PIN."
+        size="md"
+        testId="z72-bay-switch-tech-modal"
+      >
+        <BayPinSignInCard
+          mode="modal"
+          onSuccess={(newSession) => {
+            setSwitchTechOpen(false);
+            window.dispatchEvent(
+              new CustomEvent('om:bay-session-updated', { detail: newSession }),
+            );
+            void loadData();
+          }}
+        />
+      </ModalSheet>
     </div>
   );
 }

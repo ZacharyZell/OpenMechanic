@@ -18,7 +18,8 @@ import {
   calculatePoPartsSubtotalCents,
   qtyToMicro,
 } from '@openmechanic/finance';
-import { appendAuditLog, ApiError, requireAuth, requireRoles } from '../auth.js';
+import { appendAuditLog, ApiError, requireAuth } from '../auth.js';
+import { requirePermission } from '../lib/permissions.js';
 import { runTenantTx, type AppContext } from '../db.js';
 import {
   loadCustomerAndVehiclePricing,
@@ -261,7 +262,7 @@ export function registerWholesalerPunchoutRoutes(app: FastifyInstance, ctx: AppC
 
   app.post('/v1/wholesaler/punchout/sessions', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, ['OWNER', 'MANAGER', 'PARTS_MANAGER', 'SERVICE_ADVISOR']);
+    requirePermission(session, 'parts.po_order_receive');
     const body = CreateWholesalerPunchoutBodySchema.parse(request.body ?? {});
 
     const out = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
@@ -392,7 +393,7 @@ export function registerWholesalerPunchoutRoutes(app: FastifyInstance, ctx: AppC
 
   app.post('/v1/wholesaler/punchout/sessions/:id/import', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, ['OWNER', 'MANAGER', 'PARTS_MANAGER', 'SERVICE_ADVISOR']);
+    requirePermission(session, 'parts.po_order_receive');
     const { id } = request.params as { id: string };
     const body = ImportWholesalerCartBodySchema.parse(request.body ?? {});
 

@@ -21,25 +21,16 @@ import {
   type IntegrationPreflightItem,
   type IntegrationPreflightProvider,
   type PrintCalibrationPayload,
-  type RoleCode,
 } from '@openmechanic/contracts';
 import { analyzeCsvDryRunRows, computeGoLiveReadinessScore } from '@openmechanic/finance';
-import { appendAuditLog, ApiError, requireAuth, requireRoles } from '../auth.js';
+import { appendAuditLog, ApiError, requireAuth } from '../auth.js';
+import { requireAnyPermission, requirePermission } from '../lib/permissions.js';
 import { runTenantTx, type AppContext } from '../db.js';
 import { toSafeNumber } from '../financial-service.js';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DRILL_ENTITY_ID = 'backup_drill';
 const DRILL_FRESHNESS_MS = 7 * 24 * 60 * 60 * 1000;
-
-const GOLIVE_READ_ROLES: RoleCode[] = [
-  'OWNER',
-  'MANAGER',
-  'SERVICE_ADVISOR',
-  'PARTS_MANAGER',
-  'BOOKKEEPER',
-];
-const BACKUP_DRILL_ROLES: RoleCode[] = ['OWNER', 'MANAGER'];
 
 const DRILL_TABLES = [
   'shops',
@@ -157,7 +148,12 @@ export function registerGoLiveRoutes(app: FastifyInstance, ctx: AppContext): voi
 
   app.get('/v1/golive/readiness', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, GOLIVE_READ_ROLES);
+    requireAnyPermission(session, [
+      'shop.backups_import',
+      'ro.estimate_write',
+      'parts.inventory_manage',
+      'accounting.closeout_tax',
+    ]);
 
     const query = readinessQuerySchema.parse(request.query ?? {});
     const shouldPersist = query.persist === 'true' || query.persist === true;
@@ -552,7 +548,7 @@ export function registerGoLiveRoutes(app: FastifyInstance, ctx: AppContext): voi
   // --------------------------------------------------------------------------
   app.post('/v1/golive/backup-drill', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, BACKUP_DRILL_ROLES);
+    requirePermission(session, 'shop.backups_import');
 
     const body = RunBackupDrillBodySchema.parse(request.body ?? {});
     const startedMs = Date.now();
@@ -763,7 +759,12 @@ export function registerGoLiveRoutes(app: FastifyInstance, ctx: AppContext): voi
   // --------------------------------------------------------------------------
   app.post('/v1/golive/import-dry-run', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, GOLIVE_READ_ROLES);
+    requireAnyPermission(session, [
+      'shop.backups_import',
+      'ro.estimate_write',
+      'parts.inventory_manage',
+      'accounting.closeout_tax',
+    ]);
 
     const body = CsvDryRunBodySchema.parse(request.body ?? {});
 
@@ -815,7 +816,12 @@ export function registerGoLiveRoutes(app: FastifyInstance, ctx: AppContext): voi
   // --------------------------------------------------------------------------
   app.get('/v1/golive/print-calibration/:format', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, GOLIVE_READ_ROLES);
+    requireAnyPermission(session, [
+      'shop.backups_import',
+      'ro.estimate_write',
+      'parts.inventory_manage',
+      'accounting.closeout_tax',
+    ]);
 
     const { format: rawFormat } = request.params as { format: string };
     const formatParsed = PrintCalibrationFormatSchema.safeParse(rawFormat);

@@ -13,7 +13,8 @@ import {
   parseTimeToMinutes,
   type DailyCapacityBar,
 } from '@openmechanic/contracts';
-import { appendAuditLog, ApiError, requireAuth, requireRoles } from '../auth.js';
+import { appendAuditLog, ApiError, requireAuth } from '../auth.js';
+import { requirePermission } from '../lib/permissions.js';
 import { runTenantTx, type AppContext } from '../db.js';
 import { sanitizeBusinessHours } from './drivers.js';
 
@@ -427,7 +428,7 @@ export function registerSchedulerRoutes(app: FastifyInstance, ctx: AppContext): 
 
   app.put('/v1/scheduler/business-hours', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, ['OWNER', 'MANAGER']);
+    requirePermission(session, 'shop.settings_edit');
     const body = UpdateBusinessHoursBodySchema.parse(request.body ?? {});
 
     for (const [dayKey, val] of Object.entries(body.business_hours)) {
@@ -470,7 +471,7 @@ export function registerSchedulerRoutes(app: FastifyInstance, ctx: AppContext): 
 
   app.post('/v1/scheduler/exceptions', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, ['OWNER', 'MANAGER']);
+    requirePermission(session, 'shop.settings_edit');
     const body = UpsertScheduleExceptionBodySchema.parse(request.body ?? {});
 
     const exception = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
@@ -547,7 +548,7 @@ export function registerSchedulerRoutes(app: FastifyInstance, ctx: AppContext): 
 
   app.delete('/v1/scheduler/exceptions/:id', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, ['OWNER', 'MANAGER']);
+    requirePermission(session, 'shop.settings_edit');
     const { id } = request.params as { id: string };
 
     await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
@@ -576,7 +577,7 @@ export function registerSchedulerRoutes(app: FastifyInstance, ctx: AppContext): 
 
   app.put('/v1/scheduler/employees/:userId/weekly-schedule', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, ['OWNER', 'MANAGER']);
+    requirePermission(session, 'shop.settings_edit');
     const { userId } = request.params as { userId: string };
     const body = UpsertEmployeeWeeklyScheduleBodySchema.parse(request.body ?? {});
 
@@ -770,7 +771,7 @@ export function registerSchedulerRoutes(app: FastifyInstance, ctx: AppContext): 
 
   app.patch('/v1/scheduler/time-off/:id/review', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, ['OWNER', 'MANAGER']);
+    requirePermission(session, 'shop.settings_edit');
     const { id } = request.params as { id: string };
     const body = ReviewTimeOffBodySchema.parse(request.body ?? {});
 

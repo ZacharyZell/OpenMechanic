@@ -16,7 +16,8 @@ import {
   TaxCalculationModeSchema,
   UpsertMechanicProfileBodySchema,
 } from '@openmechanic/contracts';
-import { appendAuditLog, ApiError, requireAuth, requireRoles } from '../auth.js';
+import { appendAuditLog, ApiError, requireAuth } from '../auth.js';
+import { requireAnyPermission, requirePermission } from '../lib/permissions.js';
 import { runTenantTx, type AppContext } from '../db.js';
 import { toSafeNumber } from '../financial-service.js';
 
@@ -331,7 +332,7 @@ export function registerSettingsRoutes(app: FastifyInstance, ctx: AppContext): v
 
   app.post('/v1/shop/logo', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, ['OWNER', 'MANAGER']);
+    requirePermission(session, 'shop.settings_edit');
 
     let rawBuffer: Buffer | null = null;
     if (request.isMultipart()) {
@@ -443,7 +444,7 @@ export function registerSettingsRoutes(app: FastifyInstance, ctx: AppContext): v
 
   app.delete('/v1/shop/logo', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, ['OWNER', 'MANAGER']);
+    requirePermission(session, 'shop.settings_edit');
 
     await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
       const prevRes = await client.query<{ logo_storage_key: string | null }>(
@@ -653,9 +654,7 @@ export function registerSettingsRoutes(app: FastifyInstance, ctx: AppContext): v
 
   app.patch('/v1/shop/settings', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    if (session.roleCode === 'TECH') {
-      throw new ApiError(403, 'FORBIDDEN', 'Technicians cannot modify shop settings');
-    }
+    requireAnyPermission(session, ['shop.settings_edit', 'ro.estimate_write']);
     const body = UpdateSettingsBodySchema.parse(request.body ?? {});
 
     const updated = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
@@ -893,6 +892,7 @@ export function registerSettingsRoutes(app: FastifyInstance, ctx: AppContext): v
 
   app.post('/v1/canned-jobs', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
+    requireAnyPermission(session, ['shop.settings_edit', 'ro.estimate_write']);
     const body = CreateCannedJobBodySchema.parse(request.body);
 
     const cannedJob = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
@@ -967,6 +967,7 @@ export function registerSettingsRoutes(app: FastifyInstance, ctx: AppContext): v
 
   app.patch('/v1/canned-jobs/:id', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
+    requireAnyPermission(session, ['shop.settings_edit', 'ro.estimate_write']);
     const { id } = request.params as { id: string };
     const body = UpdateCannedJobBodySchema.parse(request.body ?? {});
 
@@ -1171,7 +1172,7 @@ export function registerSettingsRoutes(app: FastifyInstance, ctx: AppContext): v
 
   app.patch('/v1/shop/mechanics/:userId', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, ['OWNER', 'MANAGER']);
+    requirePermission(session, 'shop.settings_edit');
     const { userId } = request.params as { userId: string };
     const body = UpsertMechanicProfileBodySchema.parse(request.body ?? {});
 
@@ -1360,7 +1361,7 @@ export function registerSettingsRoutes(app: FastifyInstance, ctx: AppContext): v
 
   app.patch('/v1/shop/reviews/:id', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, ['OWNER', 'MANAGER']);
+    requirePermission(session, 'shop.settings_edit');
     const { id } = request.params as { id: string };
     const body = ModerateCustomerReviewBodySchema.parse(request.body ?? {});
 
@@ -1429,6 +1430,7 @@ export function registerSettingsRoutes(app: FastifyInstance, ctx: AppContext): v
 
   app.delete('/v1/canned-jobs/:id', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
+    requireAnyPermission(session, ['shop.settings_edit', 'ro.estimate_write']);
     const { id } = request.params as { id: string };
 
     await runTenantTx(ctx, session.shopId, session.userId, async (client) => {

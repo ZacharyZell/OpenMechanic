@@ -6,6 +6,7 @@ import {
   calculateInvoiceBalance,
 } from '@openmechanic/finance';
 import { appendAuditLog, ApiError, requireAuth } from '../auth.js';
+import { requirePermission } from '../lib/permissions.js';
 import { runTenantTx, type AppContext } from '../db.js';
 import {
   computeRoFinancialSummary,
@@ -388,6 +389,7 @@ export function registerCrmRoutes(app: FastifyInstance, ctx: AppContext): void {
 
   app.patch('/v1/vehicles/:id', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
+    requirePermission(session, 'ro.estimate_write');
     const { id } = request.params as { id: string };
     const body = PatchVehicleBodySchema.parse(request.body ?? {});
 
@@ -460,6 +462,7 @@ export function registerCrmRoutes(app: FastifyInstance, ctx: AppContext): void {
 
   app.post('/v1/repair-orders/:id/requote-declined', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
+    requirePermission(session, 'ro.estimate_write');
     const { id } = request.params as { id: string };
     const body = RequoteDeclinedBodySchema.parse(request.body);
     const sourceJobId = (body.job_id ?? body.declined_job_id)!;
@@ -685,6 +688,7 @@ export function registerCrmRoutes(app: FastifyInstance, ctx: AppContext): void {
 
   app.get('/v1/customers/:id/statement', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
+    requirePermission(session, 'reports.financial_view');
     const { id } = request.params as { id: string };
 
     const statement = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
@@ -883,6 +887,7 @@ export function registerCrmRoutes(app: FastifyInstance, ctx: AppContext): void {
 
   app.post('/v1/customers/:id/batch-payment', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
+    requirePermission(session, 'billing.invoice_collect');
     const { id } = request.params as { id: string };
     const body = BatchPaymentBodySchema.parse(request.body ?? {});
 

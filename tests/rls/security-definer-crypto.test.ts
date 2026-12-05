@@ -7,7 +7,7 @@ import {
   TenantSecretCryptoError,
   type EncryptedSecretEnvelope,
 } from '@openmechanic/contracts';
-import { seedV120FleetDemo, seedV123MultiShopDemo, withTenantTx } from '@openmechanic/db';
+import { seedV120FleetDemo, seedV123MultiShopDemo, seedV127TeamDemo, withTenantTx } from '@openmechanic/db';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startEphemeralPg17, type EphemeralPgCluster } from './pg-harness.js';
 
@@ -533,5 +533,159 @@ describe('Stage 2A SECURITY DEFINER Hardening & Tenant Secret Encryption AAD/Rot
       [advisorAId, orgAId],
     );
     expect(advisorOrgARollup.rows).toHaveLength(0);
+  });
+
+  it('verifies V1.27 0027 SECURITY DEFINER hardening, om_portal 42501 denial, PIN lookup email uniqueness, and cross-org find_org_user_by_email isolation', async () => {
+    const { orgAId, orgBId, shopAId, shopBId, techAId, advisorBId, multiShopOwnerId } = pg.seed;
+    await seedV127TeamDemo(pg.adminPool, pg.seed);
+
+    const v127Fns = [
+      'authenticate_user_lookup_v2',
+      'list_user_shops',
+      'verify_user_session_state',
+      'authenticate_pin_lookup',
+      'record_pin_attempt',
+      'record_password_login_success',
+      'resolve_staff_invite_token',
+      'find_org_user_by_email',
+      'count_active_user_memberships',
+      'get_shop_organization_id',
+      'is_shop_owner_actor',
+    ] as const;
+
+    const fnRes = await pg.adminPool.query<{
+      proname: string;
+      prosecdef: boolean;
+      proconfig: string[] | null;
+      public_exec: boolean;
+      app_exec: boolean;
+      portal_exec: boolean;
+    }>(
+      `SELECT
+         p.proname,
+         p.prosecdef,
+         p.proconfig,
+         has_function_privilege('public', p.oid, 'EXECUTE') AS public_exec,
+         has_function_privilege('om_app', p.oid, 'EXECUTE') AS app_exec,
+         has_function_privilege('om_portal', p.oid, 'EXECUTE') AS portal_exec
+       FROM pg_proc p
+       JOIN pg_namespace n ON n.oid = p.pronamespace
+       WHERE n.nspname = 'public'
+         AND p.proname = ANY($1::text[])
+       ORDER BY p.proname`,
+      [v127Fns],
+    );
+
+    expect(fnRes.rows).toHaveLength(v127Fns.length);
+    for (const fn of fnRes.rows) {
+      expect(fn.prosecdef, `${fn.proname} must be SECURITY DEFINER`).toBe(true);
+      expect(fn.proconfig ?? [], `${fn.proname} must pin search_path`).toContain(
+        'search_path=pg_catalog, public',
+      );
+      expect(fn.public_exec, `PUBLIC must not execute ${fn.proname}`).toBe(false);
+      expect(fn.portal_exec, `om_portal must NOT execute ${fn.proname}`).toBe(false);
+      expect(fn.app_exec, `om_app must be able to execute ${fn.proname}`).toBe(true);
+    }
+
+    // om_portal is denied executing all V1.27 SECURITY DEFINER helpers
+    await expect(
+      pg.portalPool.query('SELECT * FROM public.authenticate_user_lookup_v2($1)', ['tech@shopa.local']),
+    ).rejects.toMatchObject({ code: '42501' });
+    await expect(
+      pg.portalPool.query('SELECT * FROM public.verify_user_session_state($1, $2)', [techAId, shopAId]),
+    ).rejects.toMatchObject({ code: '42501' });
+    await expect(
+      pg.portalPool.query('SELECT * FROM public.authenticate_pin_lookup($1, $2, $3)', ['tech@shopa.local', null, null]),
+    ).rejects.toMatchObject({ code: '42501' });
+    await expect(
+      pg.portalPool.query('SELECT * FROM public.resolve_staff_invite_token($1)', [Buffer.from('abc')]),
+    ).rejects.toMatchObject({ code: '42501' });
+    await expect(
+      pg.portalPool.query('SELECT * FROM public.find_org_user_by_email($1, $2)', [orgAId, 'advisor@shopb.local']),
+    ).rejects.toMatchObject({ code: '42501' });
+    await expect(
+      pg.portalPool.query('SELECT public.count_active_user_memberships($1)', [techAId]),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    // Exercise verify_user_session_state & authenticate_pin_lookup
+    const sessionState = await pg.appPool.query<{
+      user_id: string;
+      is_active: boolean;
+      membership_active: boolean;
+      has_pin: boolean;
+      role_code: string;
+    }>('SELECT user_id, is_active, membership_active, has_pin, role_code FROM public.verify_user_session_state($1, $2)', [
+      techAId,
+      shopAId,
+    ]);
+    expect(sessionState.rows[0]).toMatchObject({
+      user_id: techAId,
+      is_active: true,
+      membership_active: true,
+      has_pin: true,
+      role_code: 'TECH',
+    });
+
+    const pinLookup = await pg.appPool.query<{ user_id: string; role_code: string }>(
+      'SELECT user_id, role_code FROM public.authenticate_pin_lookup($1, $2, $3)',
+      ['  TECH@SHOPA.LOCAL  ', shopAId, null],
+    );
+    expect(pinLookup.rows[0]).toMatchObject({ user_id: techAId, role_code: 'TECH' });
+
+    // find_org_user_by_email never leaks cross-org PII (advisor@shopb.local is in Org B)
+    const crossOrgCheck = await pg.appPool.query<{
+      user_id: string | null;
+      same_org: boolean;
+      is_active: boolean;
+      full_name: string | null;
+    }>('SELECT * FROM public.find_org_user_by_email($1, $2)', [orgAId, 'advisor@shopb.local']);
+    expect(crossOrgCheck.rows).toHaveLength(1);
+    expect(crossOrgCheck.rows[0]).toEqual({
+      user_id: null,
+      same_org: false,
+      is_active: false,
+      full_name: null,
+    });
+
+    const sameOrgCheck = await pg.appPool.query<{
+      user_id: string | null;
+      same_org: boolean;
+      is_active: boolean;
+      full_name: string | null;
+    }>('SELECT * FROM public.find_org_user_by_email($1, $2)', [orgBId, 'advisor@shopb.local']);
+    expect(sameOrgCheck.rows[0]).toMatchObject({
+      user_id: advisorBId,
+      same_org: true,
+      is_active: true,
+    });
+
+    // count_active_user_memberships reflects multi-shop owner memberships
+    const membershipCount = await pg.appPool.query<{ cnt: string }>(
+      'SELECT public.count_active_user_memberships($1)::text AS cnt',
+      [multiShopOwnerId],
+    );
+    expect(Number(membershipCount.rows[0]!.cnt)).toBeGreaterThanOrEqual(2);
+
+    // resolve_staff_invite_token resolves active token hash and omits unknown token hashes
+    const rawInvite = 'secdef-v127-test-invite-token';
+    const inviteHash = createHash('sha256').update(rawInvite, 'utf8').digest();
+    await pg.adminPool.query(
+      `INSERT INTO public.staff_invite_tokens (shop_id, user_id, token_hash, expires_at)
+       VALUES ($1, $2, $3, now() + interval '72 hours')`,
+      [shopAId, techAId, inviteHash],
+    );
+    const resolved = await pg.appPool.query<{ shop_id: string; user_id: string; role_code: string }>(
+      'SELECT shop_id, user_id, role_code FROM public.resolve_staff_invite_token($1)',
+      [inviteHash],
+    );
+    expect(resolved.rows[0]).toMatchObject({
+      shop_id: shopAId,
+      user_id: techAId,
+      role_code: 'TECH',
+    });
+    expect(
+      (await pg.appPool.query('SELECT * FROM public.resolve_staff_invite_token($1)', [createHash('sha256').update('missing').digest()])).rows,
+    ).toHaveLength(0);
+    expect(shopBId).toBeTruthy();
   });
 });

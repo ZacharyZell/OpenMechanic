@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { calculatePartSellPrice, type PartsMatrixSpec } from '@openmechanic/finance';
 import { appendAuditLog, ApiError, requireAuth } from '../auth.js';
+import { requirePermission } from '../lib/permissions.js';
 import { runTenantTx, type AppContext } from '../db.js';
 import { loadShopPricingContext, toSafeNumber } from '../financial-service.js';
 
@@ -103,6 +104,7 @@ function computeCatalogSellPrice(
 export function registerCatalogRoutes(app: FastifyInstance, ctx: AppContext): void {
   app.post('/v1/vendors/:vendorId/catalog/import', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
+    requirePermission(session, 'parts.inventory_manage');
     const { vendorId } = request.params as { vendorId: string };
     const body = ImportVendorCatalogBodySchema.parse(request.body ?? {});
 

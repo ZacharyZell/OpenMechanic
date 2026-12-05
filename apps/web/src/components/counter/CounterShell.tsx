@@ -27,6 +27,7 @@ import {
   Database,
   FileDown,
   FilePlus2,
+  KeyRound,
   Landmark,
   LayoutGrid,
   ListChecks,
@@ -48,6 +49,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { Badge, Button, Input, ModalSheet, ThemeToggle } from '@/components/ui';
+import { AccountSecurityModal } from '@/components/counter/team/AccountSecurityModal';
 import {
   ApiError,
   authApi,
@@ -123,6 +125,7 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
   const [addingShop, setAddingShop] = useState(false);
   const [addShopError, setAddShopError] = useState<string | null>(null);
   const [unreadInboxCount, setUnreadInboxCount] = useState<number>(0);
+  const [securityModalOpen, setSecurityModalOpen] = useState(false);
 
   const setSlashHandler = useCallback((fn: (() => void) | null) => {
     setSlashHandlerState(() => fn);
@@ -433,8 +436,19 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
     session?.activeShop.role_code && session.activeShop.role_code !== 'TECH',
   );
 
+  const effectivePermSet = useMemo(() => {
+    const list = session?.activeShop.effective_permissions;
+    return Array.isArray(list) ? new Set<string>(list) : null;
+  }, [session]);
+
   const canSeeCloseoutNav = Boolean(
-    !session || session.activeShop.role_code !== 'TECH',
+    !session ||
+      (session.activeShop.role_code !== 'TECH' &&
+        (effectivePermSet
+          ? effectivePermSet.has('accounting.closeout_tax')
+          : session.activeShop.role_code === 'OWNER' ||
+            session.activeShop.role_code === 'MANAGER' ||
+            session.activeShop.role_code === 'BOOKKEEPER')),
   );
 
   const isTechUser = Boolean(
@@ -1073,6 +1087,17 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
                   </span>
                   <button
                     type="button"
+                    onClick={() => setSecurityModalOpen(true)}
+                    aria-label="Password & PIN"
+                    title="Password & PIN"
+                    data-testid="counter-account-security-btn"
+                    className="min-h-[34px] px-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-primary)] hover:bg-[var(--bg-surface-alt)] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                  >
+                    <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span className="hidden lg:inline">Password &amp; PIN</span>
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => void handleLogout()}
                     aria-label="Sign out"
                     title="Sign out"
@@ -1245,6 +1270,14 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
             </div>
           </form>
         </ModalSheet>
+
+        <AccountSecurityModal
+          open={securityModalOpen || Boolean(session?.user.must_change_password)}
+          forced={Boolean(session?.user.must_change_password)}
+          session={session}
+          onClose={() => setSecurityModalOpen(false)}
+          onSessionRefresh={refreshSession}
+        />
       </div>
     </CounterShellContext.Provider>
   );

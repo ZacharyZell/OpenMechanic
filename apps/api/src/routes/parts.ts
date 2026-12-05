@@ -27,6 +27,7 @@ import {
   qtyToMicro,
 } from '@openmechanic/finance';
 import { appendAuditLog, ApiError, requireAuth } from '../auth.js';
+import { requirePermission } from '../lib/permissions.js';
 import { runTenantTx, type AppContext } from '../db.js';
 import { loadShopPricingContext, sha256Json, toBigInt, toSafeNumber } from '../financial-service.js';
 import {
@@ -220,6 +221,7 @@ export function registerPartsRoutes(app: FastifyInstance, ctx: AppContext): void
 
   app.post('/v1/inventory', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
+    requirePermission(session, 'parts.inventory_manage');
     const body = UpsertInventoryItemBodySchema.parse(request.body ?? {});
 
     const item = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
@@ -323,6 +325,7 @@ export function registerPartsRoutes(app: FastifyInstance, ctx: AppContext): void
 
   app.post('/v1/inventory/:id/adjust', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
+    requirePermission(session, 'parts.inventory_manage');
     const { id } = request.params as { id: string };
     const body = AdjustInventoryBodySchema.parse(request.body ?? {});
 
@@ -424,6 +427,7 @@ export function registerPartsRoutes(app: FastifyInstance, ctx: AppContext): void
 
   app.post('/v1/inventory/cycle-counts', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
+    requirePermission(session, 'parts.inventory_manage');
     const body = CommitCycleCountBodySchema.parse(request.body ?? {});
 
     const out = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
@@ -641,6 +645,7 @@ export function registerPartsRoutes(app: FastifyInstance, ctx: AppContext): void
 
   app.post('/v1/purchase-orders', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
+    requirePermission(session, 'parts.po_order_receive');
     const body = CreatePoBodySchema.parse(request.body);
 
     const created = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
@@ -720,6 +725,7 @@ export function registerPartsRoutes(app: FastifyInstance, ctx: AppContext): void
 
   app.post('/v1/purchase-orders/:id/submit', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
+    requirePermission(session, 'parts.po_order_receive');
     const { id } = request.params as { id: string };
     const headerKey = request.headers['idempotency-key'];
     const bodyObj = (request.body ?? {}) as { idempotency_key?: string };
@@ -836,6 +842,7 @@ export function registerPartsRoutes(app: FastifyInstance, ctx: AppContext): void
 
   app.post('/v1/purchase-orders/:id/receive', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
+    requirePermission(session, 'parts.po_order_receive');
     const { id } = request.params as { id: string };
     const body = ReceivePoBodySchema.parse(request.body);
 
@@ -1308,6 +1315,7 @@ export function registerPartsRoutes(app: FastifyInstance, ctx: AppContext): void
 
   app.patch('/v1/core-returns/:id', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
+    requirePermission(session, 'parts.cores_rma_sublets');
     const { id } = request.params as { id: string };
     const body = PatchCoreReturnBodySchema.parse(request.body);
 
@@ -1530,6 +1538,7 @@ export function registerPartsRoutes(app: FastifyInstance, ctx: AppContext): void
 
   app.patch('/v1/purchase-orders/:id/delivery', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
+    requirePermission(session, 'parts.po_order_receive');
     const { id } = request.params as { id: string };
     const body = UpdatePoDeliveryBodySchema.parse(request.body ?? {});
 

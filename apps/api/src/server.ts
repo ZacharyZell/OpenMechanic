@@ -4,13 +4,20 @@ import fastifyCors from '@fastify/cors';
 import fastifyMultipart from '@fastify/multipart';
 import type { Pool } from 'pg';
 import { ZodError } from 'zod';
-import type { NhtsaVehicleProvider } from '@openmechanic/contracts';
+import { PermissionOverridesSchema, RoleCodeSchema, type NhtsaVehicleProvider } from '@openmechanic/contracts';
 import {
   FinanceMathError,
   InvalidStateTransitionError,
   ShopSupplyComplianceError,
 } from '@openmechanic/finance';
-import { ApiError, requireAuth } from './auth.js';
+import {
+  ApiError,
+  clearSessionCookie,
+  extractSession,
+  requireAuth,
+  setResolvedRequestSession,
+} from './auth.js';
+import { computeEffectivePermissions } from './lib/permissions.js';
 import { loadConfig, type ApiConfig } from './config.js';
 import { createPools, type AppContext } from './db.js';
 import { ShopEventBus } from './events.js';
@@ -33,6 +40,7 @@ import { registerKioskLoanersShuttleRoutes } from './routes/kiosk-loaners-shuttl
 import { registerEnterpriseRoutes } from './routes/enterprise.js';
 import { registerGoLiveRoutes } from './routes/golive.js';
 import { registerCloseoutRoutes } from './routes/closeout.js';
+import { registerTeamRoutes } from './routes/team.js';
 import { registerWarrantyCoresSubletsRoutes } from './routes/warranty-cores-sublets.js';
 import { registerIntegrationRoutes } from './routes/integrations.js';
 import { registerObdScanRoutes } from './routes/obd-scans.js';
@@ -232,6 +240,93 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<{
     });
   });
 
+  app.addHook('preHandler', async (request, reply) => {
+    const urlPath = (request.url ?? '/').split('?')[0] ?? '/';
+    if (
+      urlPath === '/v1/health' ||
+      urlPath.startsWith('/v1/public/') ||
+      urlPath.startsWith('/v1/portal/') ||
+      urlPath.startsWith('/v1/webhooks/') ||
+      urlPath === '/v1/auth/login' ||
+      urlPath === '/v1/auth/pin-login' ||
+      urlPath === '/v1/auth/logout'
+    ) {
+      return;
+    }
+
+    const parsed = extractSession(request, ctx.config);
+    if (!parsed) {
+      return;
+    }
+
+    const stateRes = await ctx.appPool.query<{
+      user_id: string;
+      organization_id: string;
+      shop_id: string;
+      email: string;
+      full_name: string;
+      is_active: boolean;
+      membership_active: boolean;
+      must_change_password: boolean;
+      token_version: number;
+      role_code: string;
+      permission_overrides_jsonb: unknown;
+    }>('SELECT * FROM public.verify_user_session_state($1, $2)', [
+      parsed.userId,
+      parsed.shopId,
+    ]);
+    const state = stateRes.rows[0];
+
+    if (
+      !state ||
+      !state.is_active ||
+      !state.membership_active ||
+      Number(state.token_version) !== (parsed.tokenVersion ?? 1)
+    ) {
+      clearSessionCookie(reply);
+      throw new ApiError(
+        401,
+        'SESSION_REVOKED',
+        'Your session is no longer active; please sign in again.',
+      );
+    }
+
+    if (state.must_change_password === true) {
+      const allowedDuringPasswordChange =
+        (request.method === 'GET' && urlPath === '/v1/auth/me') ||
+        (request.method === 'POST' &&
+          (urlPath === '/v1/auth/logout' || urlPath === '/v1/auth/change-password'));
+      if (!allowedDuringPasswordChange) {
+        throw new ApiError(
+          403,
+          'PASSWORD_CHANGE_REQUIRED',
+          'You must change your temporary password before accessing shop operations.',
+        );
+      }
+    }
+
+    const roleCode = RoleCodeSchema.parse(state.role_code);
+    const overridesParsed = PermissionOverridesSchema.safeParse(
+      state.permission_overrides_jsonb ?? {},
+    );
+    const permissionOverrides = overridesParsed.success ? overridesParsed.data : {};
+    const effectivePermissions = computeEffectivePermissions(roleCode, permissionOverrides);
+
+    setResolvedRequestSession(request, {
+      ...parsed,
+      organizationId: parsed.organizationId,
+      shopId: state.shop_id,
+      roleCode,
+      email: state.email,
+      fullName: state.full_name,
+      tokenVersion: Number(state.token_version),
+      authMethod: parsed.authMethod ?? 'PASSWORD',
+      mustChangePassword: Boolean(state.must_change_password),
+      effectivePermissions,
+      permissionOverrides,
+    });
+  });
+
   app.get('/v1/health', async (_request, reply) => {
     await ctx.appPool.query('SELECT 1');
     return reply.send({
@@ -332,6 +427,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<{
   registerEnterpriseRoutes(app, ctx);
   registerGoLiveRoutes(app, ctx);
   registerCloseoutRoutes(app, ctx);
+  registerTeamRoutes(app, ctx);
 
   app.addHook('onClose', async () => {
     await events.close();

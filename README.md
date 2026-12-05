@@ -2,7 +2,7 @@
 
 An all-in-one, self-hostable and cloud-ready open-source **Shop Management System (SMS)**, **Bay Digital Vehicle Inspection (DVI) PWA**, **Customer Approval & Payment Portal**, and **Parts Procurement & Core-Return Ledger** for independent automotive repair shops.
 
-> **Release V1.26 (`v0.26.0`) — Bookkeeper Daily Closeout, CA CDTFA Sales Tax & Weekly Mon–Fri ADP/PTO Workbench (`Z71`)** — Adds the end-to-end Bookkeeper & Payroll suite ([Section 26](docs/CROSS-PLATFORM.md#26-bookkeeper-daily-closeout-ca-cdtfa-sales-tax--weekly-mon-fri-adp--pto-workbench-v0260)) backed by PostgreSQL 17 migration `0026_bookkeeper_closeout_tax_and_pto.sql` (`6` `FORCE RLS` tables, `56` Vitest files / `305` tests, `27` Playwright E2E specs / `71` tests, `48` RLS/EXPLAIN checks): **`/counter/closeout`** Daily Closeout & Bank Deposit Audit (matching Credit Card batches, Checks & Cash while excluding On-Account/Fleet A/R, RO Visual Audit + Owner Flag resolution, Close Day lock, 5-column `Make Deposits` printable worksheet, and balanced QuickBooks Desktop `.iif` `DEPOSIT` export); **CA CDTFA-401-A Monthly Sales Tax Workbench** on `/counter/reports` (Lines 1–19, 18 CCR 1546 Repair + Diagnostic combined non-taxable labor, Sales to Resellers w/ Resale Certificate # audit, and 1-row-per-RO flat CSV); **Weekly Mon–Fri Digital Timecard Grid** -> Following Friday payday, **CA SB 616 Jan-1 `40h` Sick Leave Reset (zero rollover)** + hire-date milestone Vacation accrual, Bay `Time Off` modal requests, **ADP RUN `SICK`/`VAC` CSV**, balanced **QuickBooks Desktop Payroll Journal `.iif`**, and **Native Android `1.26.0`** (`versionCode 12600`) — building on V1.25 UX Hardening, V1.24 Go-Live Hardening, V1.23 Multi-Location Rollup, V1.22 Kiosk & Loaners, and V1.21 Warranty Split Billing.
+> **Release V1.27 (`v0.27.0`) — Team, Employee Profiles, Staff Login & Granular Permissions (`Z72`)** — Adds `$0 / Seat` unlimited team management, granular permissions, and shop-floor Bay PIN sign-in ([Section 27](docs/CROSS-PLATFORM.md#27-team-employee-profiles-staff-login--granular-permissions-v0270)) backed by PostgreSQL 17 migration `0027_team_access_and_permissions.sql` (`staff_invite_tokens` `FORCE RLS`, `11` `SECURITY DEFINER` helpers, `58` Vitest files / `318` tests, `28` Playwright E2E specs / `74` tests, `51` RLS & `EXPLAIN ANALYZE` checks): **Shop Settings -> Team & Access** (`+ Add Employee` w/ 72h SHA-256 single-use `/invite/[token]` links or temp-password `PASSWORD_CHANGE_REQUIRED` forced rotation, per-member **16 Granular Capabilities** across `COUNTER` / `PARTS` / `ACCOUNTING` / `ADMIN` with `403 MISSING_PERMISSION` enforcement, deactivate/reactivate w/ immediate `token_version` `401 SESSION_REVOKED`, and last-owner / anti-escalation guards), **Shop-Floor Bay Quick PIN (`4–6 Digits`)** on `/` and `390px` `/bay` (`>= 48px` touch keypad, `scrypt` hashes, 5-attempt `429 PIN_LOCKED` lockout, PIN-session password check for `/v1/auth/set-pin`), and **Native Android `1.27.0`** (`versionCode 12700`) — building on V1.26 Bookkeeper Closeout & CDTFA Tax, V1.25 UX Hardening, V1.24 Go-Live Hardening, V1.23 Multi-Location Rollup, and V1.22 Kiosk & Loaners.
 
 ---
 
@@ -290,6 +290,24 @@ An all-in-one, self-hostable and cloud-ready open-source **Shop Management Syste
 | --- | --- |
 | ![Bay Time Off Modal 390](docs/screenshots/Z71-bay-time-off-modal-390.png) | ![Closeout Mobile 390](docs/screenshots/Z71-closeout-mobile-390.png) |
 
+### Team, Employee Profiles, Staff Login & Granular Permissions (Z72)
+
+| Team & Access Roster (`/counter/settings`, `1440px`) | Add Employee & 72h One-Time Invite (`1440px`) |
+| --- | --- |
+| ![Team Roster 1440](docs/screenshots/Z72-team-roster-1440.png) | ![Add Employee Invite 1440](docs/screenshots/Z72-add-employee-invite-1440.png) |
+
+| 16 Granular Capabilities Overrides | Login, Temp Password & Bay PIN Security (`1440px`) |
+| --- | --- |
+| ![Member Permissions Closeup](docs/screenshots/Z72-member-permissions-closeup.png) | ![Member PIN Security 1440](docs/screenshots/Z72-member-pin-security-1440.png) |
+
+| One-Time Employee Invite Acceptance (`/invite/[token]`) | Staff Home Quick Bay PIN Pad (`1440px`) |
+| --- | --- |
+| ![Invite Accept 1440](docs/screenshots/Z72-invite-accept-1440.png) | ![Home Quick PIN 1440](docs/screenshots/Z72-home-quick-pin-1440.png) |
+
+| Shop Bay Touch PIN Pad (`390px` Mobile) | Password & Bay PIN Self-Service (`390px` Mobile) |
+| --- | --- |
+| ![Bay PIN Pad 390](docs/screenshots/Z72-bay-pin-pad-390.png) | ![Bay Password PIN Closeup 390](docs/screenshots/Z72-bay-password-pin-closeup-390.png) |
+
 ---
 
 ## Quick Start
@@ -304,13 +322,14 @@ Prerequisites for native builds: **Node.js >= 22**, **pnpm >= 10** (`pnpm@12.23.
 | **Windows 10/11 (Local)** | `powershell -ExecutionPolicy Bypass -File scripts\install-windows-app.ps1` (add `-CleanInstall` to skip demo seed for `/setup`) | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#2-windows-1011-native-app--scheduled-task) · [`package-windows-bundle.sh`](scripts/package-windows-bundle.sh) · [`uninstall-windows-app.ps1`](scripts/uninstall-windows-app.ps1) |
 | **macOS (Local)** | `pnpm install:mac-app` after `pnpm setup:mac` (or `bash scripts/setup-mac.sh --clean` for `/setup`) | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#3-macos-native-app--launchagent) · [`build-mac-dmg.sh`](scripts/build-mac-dmg.sh) · [`uninstall-mac-app.sh`](scripts/uninstall-mac-app.sh) |
 | **iOS / Android + Mobile Bay QR** | Scan offline Bay / Booking QR in **Settings -> Mobile & Bay QR** over LAN Caddy HTTPS or `tailscale serve` | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#4-ios-ipados-android-pwa-mobile-bay-qr-public-booking--tailscale-setup) |
-| **Native Android APK (`API 35`)** | `bash scripts/build-android-apk.sh --out-dir /tmp/openmechanic-v0.26.0 --apk-name OpenMechanic-android.apk` | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#26-bookkeeper-daily-closeout-ca-cdtfa-sales-tax--weekly-mon-fri-adp--pto-workbench-v0260) · [`build-android-apk.sh`](scripts/build-android-apk.sh) |
+| **Native Android APK (`API 35`)** | `bash scripts/build-android-apk.sh --out-dir /tmp/openmechanic-v0.27.0 --apk-name OpenMechanic-v0.27.0-android.apk` | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#27-team-employee-profiles-staff-login--granular-permissions-v0270) · [`build-android-apk.sh`](scripts/build-android-apk.sh) |
 | **Warranty, Cores & Sublets (`v0.21.0`)** | Open `/counter/warranties` (`Daily Desk -> Warranty, Cores & Sublets`) or inline inside `/counter/ro/[id]` | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#21-warranty-split-billing-core-rma-returns--sublets-v0210) |
 | **Kiosk, Loaners & Shuttle (`v0.22.0`)** | Open `/kiosk/[slug]` for after-hours key drop or `/counter/loaners` for Loaner Fleet & Shuttle Dispatch | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#22-after-hours-key-drop-kiosk-loaner-agreements--shuttle-dispatch-v0220) |
 | **Multi-Location Enterprise (`v0.23.0`)** | Open `/counter/enterprise` (`Shop Office -> Multi-Location`) for multi-shop KPIs & inter-shop parts transfers | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#23-multi-location-owner-rollup--inter-shop-parts-transfers-v0230) |
 | **Go-Live Readiness (`v0.24.0`)** | Open `/counter/go-live` (`Shop Office -> Go-Live Readiness`) or cross-links on `/counter/settings` & `/counter/onboarding` | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#24-real-shop-go-live-hardening--production-readiness-suite-v0240) |
 | **Plain-English UX & Shift Clock (`v0.25.0`)** | `Simple` 9-link Counter navigation, `/bay` shift clock & breaks, HD torque gate & mobile portals (`Z70`) | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#25-plain-english-ux-hardening-tech-shift-clock--hd-safety-gates-v0250) |
 | **Bookkeeper Closeout, CDTFA & PTO (`v0.26.0`)** | Open `/counter/closeout`, `/counter/reports` (CDTFA-401-A), `/counter/payroll` (Mon–Fri Grid & PTO) & `/bay` Time Off (`Z71`) | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#26-bookkeeper-daily-closeout-ca-cdtfa-sales-tax--weekly-mon-fri-adp--pto-workbench-v0260) |
+| **Team, Permissions & Bay PIN (`v0.27.0`)** | Open **Shop Settings -> Team & Access**, `/invite/[token]`, or `Quick Bay PIN` on `/` & `/bay` (`Z72`) | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#27-team-employee-profiles-staff-login--granular-permissions-v0270) |
 
 ### Manual Local Development
 

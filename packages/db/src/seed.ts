@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, scryptSync } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -3136,6 +3136,9 @@ export async function seedGenuineMotorsDemoExtras(pool: Pool, seed: SeedResult):
 
   // V1.26 Bookkeeper Daily Closeout, CA CDTFA Sales Tax & Weekly Mon-Fri ADP/PTO
   await seedV126BookkeeperDemo(pool, seed);
+
+  // V1.27 Team, Employee Profiles, Staff Login & Granular Permissions
+  await seedV127TeamDemo(pool, seed);
 }
 
 export interface SeedV113DemoExtrasResult {
@@ -7418,6 +7421,173 @@ export async function seedV126BookkeeperDemo(
       seededRoNumbers: [1120, 1121, 1122, 1123],
       lastWeekPayrollPeriodId,
       ptoProfilesSeeded,
+    };
+  } catch (err) {
+    if (isPool) {
+      try {
+        await client.query('ROLLBACK');
+      } catch {
+        // ignore rollback error
+      }
+    }
+    throw err;
+  } finally {
+    if (isPool) {
+      client.release();
+    }
+  }
+}
+
+export interface SeedV127TeamDemoResult {
+  shopAId: string;
+  managerUserId: string;
+  techPinSeeded: boolean;
+  profilesUpdated: number;
+}
+
+function hashSeedPinScrypt(pin: string, saltSeed: string): string {
+  const salt = createHash('sha256').update(saltSeed).digest('hex').slice(0, 32);
+  const derived = scryptSync(pin, salt, 64).toString('hex');
+  return `$scrypt$${salt}$${derived}`;
+}
+
+/**
+ * Idempotently enriches Shop A demo staff for V1.27 Team, Staff Login & Granular Permissions:
+ * 1. Sets a demo 4-digit Bay PIN ('2468' hashed with $scrypt$) on tech@shopa.local if unset.
+ * 2. Populates realistic phone & job_title metadata on Shop A staff without changing
+ *    existing passwords, emails, roles, must_change_password, or RO/invoice/payroll counts.
+ * 3. Adds 1 Shop A MANAGER (manager@shopa.local, Dana Mercer, demo PIN '1357').
+ * Leaves seedTwoShops() completely untouched.
+ */
+export async function seedV127TeamDemo(
+  poolOrClient: Pool | PoolClient,
+  seed?: Partial<SeedResult>,
+): Promise<SeedV127TeamDemoResult> {
+  const isPool = !(
+    'release' in poolOrClient && typeof (poolOrClient as PoolClient).release === 'function'
+  );
+  const client: PoolClient = isPool
+    ? await (poolOrClient as Pool).connect()
+    : (poolOrClient as PoolClient);
+
+  try {
+    if (isPool) {
+      await client.query('BEGIN');
+    }
+
+    const shopRow = (
+      seed?.shopAId
+        ? await client.query<{ id: string; organization_id: string }>(
+            `SELECT id, organization_id FROM public.shops WHERE id = $1 LIMIT 1`,
+            [seed.shopAId],
+          )
+        : await client.query<{ id: string; organization_id: string }>(
+            `SELECT id, organization_id FROM public.shops ORDER BY created_at ASC LIMIT 1`,
+          )
+    ).rows[0]!;
+
+    const shopAId = shopRow.id;
+    const orgAId = shopRow.organization_id;
+
+    const techPinHash = hashSeedPinScrypt('2468', `v127-tech-pin:${shopAId}`);
+    const managerPinHash = hashSeedPinScrypt('1357', `v127-manager-pin:${shopAId}`);
+
+    // 1. Seed tech@shopa.local Bay PIN ('2468') if not yet set & enrich profile metadata
+    const techUpdate = await client.query(
+      `UPDATE public.users
+       SET pin_hash = COALESCE(pin_hash, $1),
+           phone = COALESCE(NULLIF(btrim(phone), ''), '+14155550112'),
+           job_title = COALESCE(NULLIF(btrim(job_title), ''), 'Master Technician')
+       WHERE lower(btrim(email)) = 'tech@shopa.local'
+         AND (pin_hash IS NULL OR phone IS NULL OR btrim(phone) = '' OR job_title IS NULL OR btrim(job_title) = '')`,
+      [techPinHash],
+    );
+
+    const profileSpecs = [
+      {
+        email: 'owner@multishop.local',
+        phone: '+14155550110',
+        jobTitle: 'Shop Owner',
+      },
+      {
+        email: 'advisor@shopa.local',
+        phone: '+14155550111',
+        jobTitle: 'Lead Service Advisor',
+      },
+      {
+        email: 'parts@shopa.local',
+        phone: '+14155550113',
+        jobTitle: 'Parts Manager',
+      },
+      {
+        email: 'bookkeeper@shopa.local',
+        phone: '+14155550114',
+        jobTitle: 'Bookkeeper & Office Manager',
+      },
+    ];
+
+    let profilesUpdated = techUpdate.rowCount ?? 0;
+    for (const prof of profileSpecs) {
+      const res = await client.query(
+        `UPDATE public.users
+         SET phone = COALESCE(NULLIF(btrim(phone), ''), $2),
+             job_title = COALESCE(NULLIF(btrim(job_title), ''), $3)
+         WHERE lower(btrim(email)) = $1
+           AND (phone IS NULL OR btrim(phone) = '' OR job_title IS NULL OR btrim(job_title) = '')`,
+        [prof.email, prof.phone, prof.jobTitle],
+      );
+      profilesUpdated += res.rowCount ?? 0;
+    }
+
+    // 2. Add 1 Shop A MANAGER account (manager@shopa.local, Dana Mercer, PIN '1357')
+    await client.query(
+      `INSERT INTO public.users (
+         organization_id, shop_id, email, password_hash, full_name,
+         hourly_base_rate_cents, flat_rate_cents, pin_hash,
+         phone, job_title, must_change_password, is_active
+       ) VALUES (
+         $1, $2, 'manager@shopa.local',
+         '$argon2id$v=19$m=65536,t=3,p=4$dummyhashManagerA',
+         'Dana Mercer', 4200, 0, $3,
+         '+14155550115', 'Shop Manager', false, true
+       )
+       ON CONFLICT (email) DO NOTHING`,
+      [orgAId, shopAId, managerPinHash],
+    );
+
+    const managerUserId = (
+      await client.query<{ id: string }>(
+        `SELECT id FROM public.users WHERE lower(btrim(email)) = 'manager@shopa.local' LIMIT 1`,
+      )
+    ).rows[0]!.id;
+
+    const managerRoleId = (
+      await client.query<{ id: string }>(
+        `SELECT id FROM public.roles
+         WHERE (shop_id IS NULL OR shop_id = $1) AND code = 'MANAGER'
+         ORDER BY shop_id NULLS LAST LIMIT 1`,
+        [shopAId],
+      )
+    ).rows[0]?.id;
+
+    if (managerRoleId) {
+      await client.query(
+        `INSERT INTO public.user_shop_roles (shop_id, user_id, role_id, is_active)
+         VALUES ($1, $2, $3, true)
+         ON CONFLICT (shop_id, user_id, role_id) DO NOTHING`,
+        [shopAId, managerUserId, managerRoleId],
+      );
+    }
+
+    if (isPool) {
+      await client.query('COMMIT');
+    }
+
+    return {
+      shopAId,
+      managerUserId,
+      techPinSeeded: true,
+      profilesUpdated,
     };
   } catch (err) {
     if (isPool) {

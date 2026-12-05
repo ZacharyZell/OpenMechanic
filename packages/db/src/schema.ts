@@ -109,6 +109,15 @@ export const users = pgTable('users', {
   hourlyBaseRateCents: bigint('hourly_base_rate_cents', { mode: 'bigint' }).notNull().default(0n),
   flatRateCents: bigint('flat_rate_cents', { mode: 'bigint' }).notNull().default(0n),
   pinHash: text('pin_hash'),
+  phone: text('phone'),
+  jobTitle: text('job_title'),
+  mustChangePassword: boolean('must_change_password').notNull().default(false),
+  tokenVersion: integer('token_version').notNull().default(1),
+  pinFailedAttempts: integer('pin_failed_attempts').notNull().default(0),
+  pinLockedUntil: timestamp('pin_locked_until', { withTimezone: true }),
+  lastLoginAt: timestamp('last_login_at', { withTimezone: true }),
+  passwordChangedAt: timestamp('password_changed_at', { withTimezone: true }),
+  deactivatedAt: timestamp('deactivated_at', { withTimezone: true }),
   isActive: boolean('is_active').notNull().default(true),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
@@ -124,6 +133,9 @@ export const userShopRoles = pgTable('user_shop_roles', {
   roleId: uuid('role_id')
     .notNull()
     .references(() => roles.id),
+  permissionOverridesJsonb: jsonb('permission_overrides_jsonb').notNull().default({}),
+  isActive: boolean('is_active').notNull().default(true),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
@@ -2765,5 +2777,25 @@ export const ptoLedgerEntries = pgTable('pto_ledger_entries', {
   effectiveDate: date('effective_date').notNull(),
   notes: text('notes'),
   createdByUserId: uuid('created_by_user_id').references(() => users.id, { onDelete: 'restrict' }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+// ============================================================================
+// 34. V1.27 Team, Employee Profiles, Staff Login & Granular Permissions
+// ============================================================================
+
+export const staffInviteTokens = pgTable('staff_invite_tokens', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id, { onDelete: 'cascade' }),
+  userId: uuid('user_id')
+    .notNull()
+    .references(() => users.id, { onDelete: 'cascade' }),
+  createdByUserId: uuid('created_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+  tokenHash: bytea('token_hash').notNull(),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  usedAt: timestamp('used_at', { withTimezone: true }),
+  revokedAt: timestamp('revoked_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });

@@ -28,7 +28,8 @@ import {
   qtyToMicro,
   validateBarCeilingOverrun,
 } from '@openmechanic/finance';
-import { appendAuditLog, ApiError, requireAuth, requireRoles } from '../auth.js';
+import { appendAuditLog, ApiError, requireAuth } from '../auth.js';
+import { requirePermission } from '../lib/permissions.js';
 import { runTenantTx, type AppContext } from '../db.js';
 import {
   computeRoFinancialSummary,
@@ -834,6 +835,7 @@ export function registerRepairOrderRoutes(app: FastifyInstance, ctx: AppContext)
 
   app.patch('/v1/repair-orders/:id', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
+    requirePermission(session, 'ro.estimate_write');
     const { id } = request.params as { id: string };
     const body = UpdateRoBodySchema.parse(request.body);
 
@@ -1003,6 +1005,7 @@ export function registerRepairOrderRoutes(app: FastifyInstance, ctx: AppContext)
 
   app.post('/v1/repair-orders/:id/jobs', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
+    requirePermission(session, 'ro.estimate_write');
     const { id } = request.params as { id: string };
     const body = CreateJobBodySchema.parse(request.body);
 
@@ -1061,6 +1064,7 @@ export function registerRepairOrderRoutes(app: FastifyInstance, ctx: AppContext)
 
   app.patch('/v1/repair-orders/:id/jobs/:jobId', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
+    requirePermission(session, 'ro.estimate_write');
     const { id, jobId } = request.params as { id: string; jobId: string };
     const body = UpdateJobBodySchema.parse(request.body);
 
@@ -1183,8 +1187,12 @@ export function registerRepairOrderRoutes(app: FastifyInstance, ctx: AppContext)
 
   app.post('/v1/repair-orders/:id/line-items', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
+    requirePermission(session, 'ro.estimate_write');
     const { id } = request.params as { id: string };
     const body = CreateLineItemBodySchema.parse(request.body);
+    if (body.line_type === 'DISCOUNT' || body.discount_cents > 0) {
+      requirePermission(session, 'ro.discounts_apply');
+    }
 
     const detail = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
       const roRes = await client.query('SELECT * FROM repair_orders WHERE id = $1 FOR UPDATE', [
@@ -1324,8 +1332,12 @@ export function registerRepairOrderRoutes(app: FastifyInstance, ctx: AppContext)
 
   app.patch('/v1/repair-orders/:id/line-items/:lineItemId', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
+    requirePermission(session, 'ro.estimate_write');
     const { id, lineItemId } = request.params as { id: string; lineItemId: string };
     const body = UpdateLineItemBodySchema.parse(request.body);
+    if (body.line_type === 'DISCOUNT' || (body.discount_cents !== undefined && body.discount_cents > 0)) {
+      requirePermission(session, 'ro.discounts_apply');
+    }
 
     const detail = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
       const roRes = await client.query('SELECT * FROM repair_orders WHERE id = $1 FOR UPDATE', [
@@ -1347,6 +1359,9 @@ export function registerRepairOrderRoutes(app: FastifyInstance, ctx: AppContext)
       );
       const li = liRes.rows[0];
       if (!li) throw new ApiError(404, 'LINE_ITEM_NOT_FOUND', 'Line item not found');
+      if (li.line_type === 'DISCOUNT') {
+        requirePermission(session, 'ro.discounts_apply');
+      }
 
       if (li.version !== body.expected_version) {
         throw new ApiError(409, 'VERSION_CONFLICT', 'Line item was modified by another user', {
@@ -1504,6 +1519,7 @@ export function registerRepairOrderRoutes(app: FastifyInstance, ctx: AppContext)
 
   app.delete('/v1/repair-orders/:id/line-items/:lineItemId', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
+    requirePermission(session, 'ro.estimate_write');
     const { id, lineItemId } = request.params as { id: string; lineItemId: string };
     const query = DeleteLineItemQuerySchema.parse(request.query);
 
@@ -1514,6 +1530,9 @@ export function registerRepairOrderRoutes(app: FastifyInstance, ctx: AppContext)
       );
       const li = liRes.rows[0];
       if (!li) throw new ApiError(404, 'LINE_ITEM_NOT_FOUND', 'Line item not found');
+      if (li.line_type === 'DISCOUNT') {
+        requirePermission(session, 'ro.discounts_apply');
+      }
 
       if (query.expected_version !== undefined && li.version !== query.expected_version) {
         throw new ApiError(409, 'VERSION_CONFLICT', 'Line item version mismatch', {
@@ -1618,6 +1637,7 @@ export function registerRepairOrderRoutes(app: FastifyInstance, ctx: AppContext)
 
   app.post('/v1/repair-orders/:id/apply-canned-job', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
+    requirePermission(session, 'ro.estimate_write');
     const { id } = request.params as { id: string };
     const body = ApplyCannedJobBodySchema.parse(request.body);
 
@@ -1755,6 +1775,7 @@ export function registerRepairOrderRoutes(app: FastifyInstance, ctx: AppContext)
 
   app.post('/v1/repair-orders/:id/revisions', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
+    requirePermission(session, 'ro.estimate_write');
     const { id } = request.params as { id: string };
     const body = CreateRevisionBodySchema.parse(request.body ?? {});
 
@@ -2008,6 +2029,7 @@ export function registerRepairOrderRoutes(app: FastifyInstance, ctx: AppContext)
 
   app.post('/v1/repair-orders/:id/reissue-approval-link', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
+    requirePermission(session, 'ro.estimate_write');
     const { id } = request.params as { id: string };
     const body = z
       .object({
@@ -2104,6 +2126,7 @@ export function registerRepairOrderRoutes(app: FastifyInstance, ctx: AppContext)
 
   app.post('/v1/repair-orders/:id/authorizations', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
+    requirePermission(session, 'ro.estimate_write');
     const { id } = request.params as { id: string };
     const body = RecordManualAuthBodySchema.parse(request.body);
 
@@ -2298,7 +2321,7 @@ export function registerRepairOrderRoutes(app: FastifyInstance, ctx: AppContext)
 
   app.post('/v1/repair-orders/:id/apply-promo', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, ['OWNER', 'MANAGER', 'SERVICE_ADVISOR']);
+    requirePermission(session, 'ro.discounts_apply');
     const { id } = request.params as { id: string };
     const body = ApplyRoPromoBodySchema.parse(request.body ?? {});
     const normalizedCode = body.promo_code.trim().toUpperCase();

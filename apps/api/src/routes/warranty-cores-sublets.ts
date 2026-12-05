@@ -40,7 +40,8 @@ import {
   mulDivHalfUp,
   qtyToMicro,
 } from '@openmechanic/finance';
-import { appendAuditLog, ApiError, requireAuth, requireRoles } from '../auth.js';
+import { appendAuditLog, ApiError, requireAuth } from '../auth.js';
+import { requirePermission } from '../lib/permissions.js';
 import { runTenantTx, type AppContext } from '../db.js';
 import {
   computeRoFinancialSummary,
@@ -617,7 +618,7 @@ export function registerWarrantyCoresSubletsRoutes(app: FastifyInstance, ctx: Ap
 
   app.post('/v1/parts-cores', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, [...CORE_RMA_SUBLET_ROLES]);
+    requirePermission(session, 'parts.cores_rma_sublets');
     const body = CreatePartsCoreReturnBodySchema.parse(request.body ?? {});
     const asOfDate = new Date().toISOString().slice(0, 10);
 
@@ -681,7 +682,7 @@ export function registerWarrantyCoresSubletsRoutes(app: FastifyInstance, ctx: Ap
 
   app.post('/v1/parts-cores/sync-from-ro', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, [...CORE_RMA_SUBLET_ROLES]);
+    requirePermission(session, 'parts.cores_rma_sublets');
     const body = SyncCoresFromRoBodySchema.parse(request.body ?? {});
     const asOfDate = new Date().toISOString().slice(0, 10);
     const defaultDeadline = addUtcDaysIso(asOfDate, body.default_return_window_days);
@@ -803,7 +804,7 @@ export function registerWarrantyCoresSubletsRoutes(app: FastifyInstance, ctx: Ap
 
   app.patch('/v1/parts-cores/:id', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, [...CORE_RMA_SUBLET_ROLES]);
+    requirePermission(session, 'parts.cores_rma_sublets');
     const { id } = z.object({ id: UuidSchema }).parse(request.params);
     const body = PatchPartsCoreReturnBodySchema.parse(request.body ?? {});
     const asOfDate = new Date().toISOString().slice(0, 10);
@@ -1060,7 +1061,7 @@ export function registerWarrantyCoresSubletsRoutes(app: FastifyInstance, ctx: Ap
 
   app.post('/v1/parts-rmas', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, [...CORE_RMA_SUBLET_ROLES]);
+    requirePermission(session, 'parts.cores_rma_sublets');
     const body = CreatePartsRmaClaimBodySchema.parse(request.body ?? {});
 
     const rma = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
@@ -1152,7 +1153,7 @@ export function registerWarrantyCoresSubletsRoutes(app: FastifyInstance, ctx: Ap
 
   app.patch('/v1/parts-rmas/:id', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, [...CORE_RMA_SUBLET_ROLES]);
+    requirePermission(session, 'parts.cores_rma_sublets');
     const { id } = z.object({ id: UuidSchema }).parse(request.params);
     const body = PatchPartsRmaClaimBodySchema.parse(request.body ?? {});
 
@@ -1304,7 +1305,7 @@ export function registerWarrantyCoresSubletsRoutes(app: FastifyInstance, ctx: Ap
 
   app.post('/v1/warranty-claims', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, [...WARRANTY_CLAIM_WRITE_ROLES]);
+    requirePermission(session, 'billing.invoice_collect');
     const body = CreateWarrantyClaimBodySchema.parse(request.body ?? {});
 
     const claim = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
@@ -1411,7 +1412,7 @@ export function registerWarrantyCoresSubletsRoutes(app: FastifyInstance, ctx: Ap
 
   app.patch('/v1/warranty-claims/:id', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, [...WARRANTY_CLAIM_WRITE_ROLES]);
+    requirePermission(session, 'billing.invoice_collect');
     const { id } = z.object({ id: UuidSchema }).parse(request.params);
     const body = PatchWarrantyClaimBodySchema.parse(request.body ?? {});
 
@@ -1555,7 +1556,7 @@ export function registerWarrantyCoresSubletsRoutes(app: FastifyInstance, ctx: Ap
 
   app.post('/v1/warranty-claims/:id/split-pay', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, [...WARRANTY_CLAIM_WRITE_ROLES]);
+    requirePermission(session, 'billing.invoice_collect');
     const { id } = z.object({ id: UuidSchema }).parse(request.params);
     const body = WarrantySplitPayBodySchema.parse(request.body ?? {});
 
@@ -1965,7 +1966,7 @@ export function registerWarrantyCoresSubletsRoutes(app: FastifyInstance, ctx: Ap
 
   app.post('/v1/sublets', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, [...CORE_RMA_SUBLET_ROLES]);
+    requirePermission(session, 'parts.cores_rma_sublets');
     const body = CreateSubletWorkOrderBodySchema.parse(request.body ?? {});
 
     const sublet = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
@@ -2052,7 +2053,7 @@ export function registerWarrantyCoresSubletsRoutes(app: FastifyInstance, ctx: Ap
 
   app.patch('/v1/sublets/:id', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, [...CORE_RMA_SUBLET_ROLES]);
+    requirePermission(session, 'parts.cores_rma_sublets');
     const { id } = z.object({ id: UuidSchema }).parse(request.params);
     const body = PatchSubletWorkOrderBodySchema.parse(request.body ?? {});
 
@@ -2177,7 +2178,7 @@ export function registerWarrantyCoresSubletsRoutes(app: FastifyInstance, ctx: Ap
 
   app.post('/v1/sublets/:id/sync-to-ro', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, [...CORE_RMA_SUBLET_ROLES]);
+    requirePermission(session, 'parts.cores_rma_sublets');
     const { id } = z.object({ id: UuidSchema }).parse(request.params);
     const body = SyncSubletToRoBodySchema.parse(request.body ?? {});
 

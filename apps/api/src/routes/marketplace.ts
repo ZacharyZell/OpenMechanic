@@ -16,7 +16,8 @@ import {
   qtyToMicro,
   type PartsMatrixSpec,
 } from '@openmechanic/finance';
-import { appendAuditLog, ApiError, requireAuth, requireRoles } from '../auth.js';
+import { appendAuditLog, ApiError, requireAuth } from '../auth.js';
+import { requirePermission } from '../lib/permissions.js';
 import { runTenantTx, type AppContext } from '../db.js';
 import { loadShopPricingContext, sha256Json, toBigInt, toSafeNumber } from '../financial-service.js';
 
@@ -655,7 +656,7 @@ export function registerMarketplaceRoutes(app: FastifyInstance, ctx: AppContext)
 
   app.post('/v1/marketplace/branches', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, ['OWNER', 'MANAGER', 'PARTS_MANAGER', 'SERVICE_ADVISOR']);
+    requirePermission(session, 'parts.inventory_manage');
     const body = CreateSupplierBranchBodySchema.parse(request.body ?? {});
 
     const branch = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
@@ -742,7 +743,7 @@ export function registerMarketplaceRoutes(app: FastifyInstance, ctx: AppContext)
 
   app.post('/v1/marketplace/interchange', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    requireRoles(session, ['OWNER', 'MANAGER', 'PARTS_MANAGER', 'SERVICE_ADVISOR']);
+    requirePermission(session, 'parts.inventory_manage');
     const body = CreatePartInterchangeBodySchema.parse(request.body ?? {});
 
     const interchange = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
@@ -812,6 +813,7 @@ export function registerMarketplaceRoutes(app: FastifyInstance, ctx: AppContext)
 
   app.post('/v1/marketplace/orders', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
+    requirePermission(session, 'parts.po_order_receive');
     const body = CreateMarketplaceOrderBodySchema.parse(request.body ?? {});
 
     const headerKey = request.headers['idempotency-key'];

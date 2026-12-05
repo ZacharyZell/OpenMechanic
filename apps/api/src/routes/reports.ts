@@ -1,18 +1,32 @@
 import type { FastifyInstance } from 'fastify';
-import type { RoleCode } from '@openmechanic/contracts';
+import {
+  Cdtfa401ASummaryDtoSchema,
+  LineTypeSchema,
+  SalesTaxCategoryTotalsSchema,
+  SalesTaxResellerSummaryDtoSchema,
+  SalesTaxRoFlatRowDtoSchema,
+  type DiscountTaxScope,
+  type RoleCode,
+} from '@openmechanic/contracts';
 import {
   BPS_SCALE,
+  buildCdtfa401ASummary,
   calculateEfficiencyBps,
   calculatePartsGpBps,
+  classifyCaCdtfaInvoiceLines,
   evaluateTechEfficiencyStatus,
+  formatCentsAsDollars,
   hoursToHundredths,
+  maxBigInt,
   mulDivHalfUp,
   qtyToMicro,
+  type CaCdtfaInvoiceLineInput,
 } from '@openmechanic/finance';
-import { requireAuth, requireRoles } from '../auth.js';
+import { ApiError, requireAuth, requireRoles } from '../auth.js';
 import { runTenantTx, type AppContext } from '../db.js';
 import { toBigInt, toSafeNumber } from '../financial-service.js';
-import { escapeCsvCellRfc4180 } from '../lib/csv.js';
+import { escapeCsvCellRfc4180, serializeCsvRfc4180 } from '../lib/csv.js';
+import { loadCloseoutSettings, loadShopTimezoneAndToday } from './closeout.js';
 
 const PAYROLL_DISCLAIMER =
   'OpenMechanic tracks technician productivity (flagged_hours) and job/break clock punches (clocked_minutes, non_productive_minutes) separately from customer billed_hours. It does NOT calculate statutory piece-rate wages, overtime regular-rate adjustments, or CA Labor Code § 226.2 rest-break pay; export this CSV to your payroll provider (Gusto/ADP).';
@@ -1039,10 +1053,64 @@ export function registerReportsRoutes(app: FastifyInstance, ctx: AppContext): vo
 
   app.get('/v1/reports/sales-tax', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
-    const query = request.query as { from?: string; to?: string; format?: string };
+    requireRoles(session, ['OWNER', 'MANAGER', 'BOOKKEEPER', 'SERVICE_ADVISOR']);
+    const query = request.query as {
+      month?: string;
+      from?: string;
+      to?: string;
+      format?: string;
+    };
+
+    const monthParam = query.month?.trim() || null;
+    if (monthParam) {
+      if (!/^\d{4}-\d{2}$/.test(monthParam)) {
+        throw new ApiError(400, 'INVALID_MONTH', 'month must be in YYYY-MM format');
+      }
+      const mNum = Number(monthParam.slice(5, 7));
+      if (!Number.isInteger(mNum) || mNum < 1 || mNum > 12) {
+        throw new ApiError(400, 'INVALID_MONTH', 'Invalid month number in YYYY-MM');
+      }
+    }
+
     const { fromIso, toIso } = parseDateRange(query);
 
     const report = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const shopInfo = await loadShopTimezoneAndToday(client, session.shopId);
+      const closeoutExt = await loadCloseoutSettings(client, session.shopId);
+
+      let fromDateStr: string;
+      let toDateStr: string;
+      let windowStartIso: string;
+      let windowEndIso: string;
+
+      if (monthParam) {
+        const y = Number(monthParam.slice(0, 4));
+        const m = Number(monthParam.slice(5, 7));
+        const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
+        fromDateStr = `${monthParam}-01`;
+        toDateStr = `${monthParam}-${String(lastDay).padStart(2, '0')}`;
+        const nextY = m === 12 ? y + 1 : y;
+        const nextM = m === 12 ? 1 : m + 1;
+        const nextMonthFirst = `${nextY}-${String(nextM).padStart(2, '0')}-01`;
+        const bRes = await client.query<{ start_at: Date | string; end_at: Date | string }>(
+          `SELECT (($1::date::timestamp) AT TIME ZONE $3) AS start_at,
+                  (($2::date::timestamp) AT TIME ZONE $3) AS end_at`,
+          [fromDateStr, nextMonthFirst, shopInfo.timezone],
+        );
+        windowStartIso = new Date(String(bRes.rows[0]!.start_at)).toISOString();
+        windowEndIso = new Date(String(bRes.rows[0]!.end_at)).toISOString();
+      } else {
+        windowStartIso = fromIso;
+        windowEndIso = toIso;
+        const dRes = await client.query<{ from_d: string; to_d: string }>(
+          `SELECT to_char(($1::timestamptz AT TIME ZONE $3)::date, 'YYYY-MM-DD') AS from_d,
+                  to_char(($2::timestamptz AT TIME ZONE $3)::date, 'YYYY-MM-DD') AS to_d`,
+          [windowStartIso, windowEndIso, shopInfo.timezone],
+        );
+        fromDateStr = dRes.rows[0]?.from_d ?? windowStartIso.slice(0, 10);
+        toDateStr = dRes.rows[0]?.to_d ?? windowEndIso.slice(0, 10);
+      }
+
       const taxProfileRes = await client.query<{
         name: string;
         parts_taxable: boolean;
@@ -1050,59 +1118,132 @@ export function registerReportsRoutes(app: FastifyInstance, ctx: AppContext): vo
         diag_labor_taxable: boolean;
         sublet_taxable: boolean;
         shop_supply_taxable: boolean;
+        hazmat_taxable: boolean;
         core_taxable: boolean;
+        refund_tax_on_core_return: boolean;
+        tax_calculation_mode: string;
         combined_rate_ppm: number;
       }>(
         `SELECT name, parts_taxable, repair_labor_taxable, diag_labor_taxable,
-                sublet_taxable, shop_supply_taxable, core_taxable, combined_rate_ppm
+                sublet_taxable, shop_supply_taxable, hazmat_taxable, core_taxable,
+                refund_tax_on_core_return, tax_calculation_mode, combined_rate_ppm
          FROM tax_jurisdiction_profiles
          WHERE shop_id = $1
          ORDER BY is_default DESC, created_at ASC
          LIMIT 1`,
         [session.shopId],
       );
-      const profile = taxProfileRes.rows[0];
+      const dbProf = taxProfileRes.rows[0];
+      const profileSpec = {
+        partsTaxable: dbProf?.parts_taxable ?? true,
+        repairLaborTaxable: dbProf?.repair_labor_taxable ?? false,
+        diagLaborTaxable: dbProf?.diag_labor_taxable ?? false,
+        subletTaxable: dbProf?.sublet_taxable ?? false,
+        shopSupplyTaxable: dbProf?.shop_supply_taxable ?? false,
+        hazmatTaxable: dbProf?.hazmat_taxable ?? false,
+        coreTaxable: dbProf?.core_taxable ?? false,
+        refundTaxOnCoreReturn: dbProf?.refund_tax_on_core_return ?? true,
+        taxCalculationMode:
+          dbProf?.tax_calculation_mode === 'LINE_HALF_UP' ? ('LINE_HALF_UP' as const) : ('BUCKET_HALF_UP' as const),
+        combinedRatePpm: BigInt(dbProf?.combined_rate_ppm ?? 92_500),
+      };
 
       const invRes = await client.query<{
         id: string;
+        ro_id: string;
+        ro_number: number;
         invoice_number: number;
-        finalized_at: string;
-        parts_subtotal_cents: string;
-        labor_subtotal_cents: string;
-        sublet_subtotal_cents: string;
-        fees_subtotal_cents: string;
-        cores_subtotal_cents: string;
-        discount_cents: string;
+        finalized_at: Date | string;
+        local_date: string;
+        local_month: string;
         tax_cents: string;
         grand_total_cents: string;
+        customer_id: string;
         tax_exempt: boolean;
         tax_exempt_cert_no: string | null;
         company_name: string | null;
         first_name: string;
         last_name: string;
       }>(
-        `SELECT i.id, i.invoice_number, i.finalized_at,
-                i.parts_subtotal_cents, i.labor_subtotal_cents, i.sublet_subtotal_cents,
-                i.fees_subtotal_cents, i.cores_subtotal_cents, i.discount_cents,
-                i.tax_cents, i.grand_total_cents,
-                c.tax_exempt, c.tax_exempt_cert_no, c.company_name, c.first_name, c.last_name
+        `SELECT i.id, i.ro_id, ro.ro_number, i.invoice_number, i.finalized_at,
+                to_char((i.finalized_at AT TIME ZONE $3)::date, 'YYYY-MM-DD') AS local_date,
+                to_char((i.finalized_at AT TIME ZONE $3)::date, 'YYYY-MM') AS local_month,
+                i.tax_cents::text, i.grand_total_cents::text,
+                c.id AS customer_id, c.tax_exempt, c.tax_exempt_cert_no,
+                c.company_name, c.first_name, c.last_name
          FROM invoices i
          JOIN repair_orders ro ON ro.id = i.ro_id
          JOIN customers c ON c.id = ro.customer_id
-         WHERE i.status <> 'VOIDED'
-           AND i.finalized_at >= $1::timestamptz
-           AND i.finalized_at <= $2::timestamptz
+         WHERE i.shop_id = $1
+           AND i.status <> 'VOIDED'
+           AND ro.lane_status <> 'VOIDED'
+           AND i.finalized_at >= $2::timestamptz
+           AND ${monthParam ? 'i.finalized_at < $4::timestamptz' : 'i.finalized_at <= $4::timestamptz'}
          ORDER BY i.finalized_at ASC`,
-        [fromIso, toIso],
+        [session.shopId, windowStartIso, shopInfo.timezone, windowEndIso],
       );
 
-      let grossSalesCents = 0n;
-      let taxableSalesCents = 0n;
-      let exemptSalesCents = 0n;
-      let nonTaxableSalesCents = 0n;
-      let taxCollectedCents = 0n;
-      let exemptInvoiceCount = 0;
+      const roIds = invRes.rows.map((r) => r.ro_id);
+      const linesByRo = new Map<string, CaCdtfaInvoiceLineInput[]>();
+      if (roIds.length > 0) {
+        // Gate 1 Catch #1: query li.is_taxable (schema.ts:617), never is_taxable_override
+        const liRes = await client.query<{
+          id: string;
+          ro_id: string;
+          line_type: string;
+          line_subtotal_cents: string;
+          is_taxable: boolean;
+          discount_cents: string;
+          discount_tax_scope: DiscountTaxScope | null;
+        }>(
+          `SELECT li.id, li.ro_id, li.line_type, li.line_subtotal_cents::text,
+                  li.is_taxable, li.discount_cents::text, li.discount_tax_scope
+           FROM line_items li
+           JOIN jobs j ON j.id = li.job_id
+           WHERE li.shop_id = $1
+             AND li.ro_id = ANY($2::uuid[])
+             AND j.approval_status <> 'DECLINED'
+           ORDER BY li.sort_order ASC`,
+          [session.shopId, roIds],
+        );
 
+        for (const li of liRes.rows) {
+          const parsedLineType = LineTypeSchema.safeParse(li.line_type);
+          if (!parsedLineType.success) continue;
+          const arr = linesByRo.get(li.ro_id) ?? [];
+          if (parsedLineType.data === 'DISCOUNT') {
+            const rawDisc = toBigInt(li.discount_cents || li.line_subtotal_cents);
+            arr.push({
+              id: li.id,
+              lineType: 'DISCOUNT',
+              lineSubtotalCents: 0n,
+              discountAmountCents: rawDisc < 0n ? -rawDisc : rawDisc,
+              discountTaxScope: li.discount_tax_scope ?? 'PRO_RATA_BY_SUBTOTAL',
+            });
+          } else {
+            arr.push({
+              id: li.id,
+              lineType: parsedLineType.data,
+              lineSubtotalCents: maxBigInt(0n, toBigInt(li.line_subtotal_cents)),
+              isTaxableOverride: Boolean(li.is_taxable),
+            });
+          }
+          linesByRo.set(li.ro_id, arr);
+        }
+      }
+
+      const classifications = [];
+      const flatRows = [];
+      const resellerMap = new Map<
+        string,
+        {
+          customer_id: string;
+          customer_name: string;
+          resale_cert_no: string;
+          invoice_count: number;
+          reseller_sales_cents: bigint;
+        }
+      >();
       const periodMap = new Map<
         string,
         {
@@ -1116,64 +1257,60 @@ export function registerReportsRoutes(app: FastifyInstance, ctx: AppContext): vo
         }
       >();
 
-      const invoiceRows: Array<{
-        invoice_id: string;
-        invoice_number: number;
-        finalized_at: string;
-        customer_name: string;
-        tax_exempt: boolean;
-        tax_exempt_cert_no: string | null;
-        gross_sales_cents: number;
-        taxable_sales_cents: number;
-        exempt_sales_cents: number;
-        non_taxable_sales_cents: number;
-        tax_collected_cents: number;
-      }> = [];
+      let grossSalesCents = 0n;
+      let exemptSalesCents = 0n;
+      let nonTaxableDeductionsCents = 0n;
+      let exemptInvoiceCount = 0;
 
       for (const inv of invRes.rows) {
-        const grandCents = toBigInt(inv.grand_total_cents);
-        const taxCents = toBigInt(inv.tax_cents);
-        const preTax = grandCents > taxCents ? grandCents - taxCents : 0n;
-        const partsCents = toBigInt(inv.parts_subtotal_cents);
-        const laborCents = toBigInt(inv.labor_subtotal_cents);
-        const subletCents = toBigInt(inv.sublet_subtotal_cents);
-        const feesCents = toBigInt(inv.fees_subtotal_cents);
-        const coresCents = toBigInt(inv.cores_subtotal_cents);
-        const discountCents = toBigInt(inv.discount_cents);
+        const roLines = linesByRo.get(inv.ro_id) ?? [];
+        const taxCents = maxBigInt(0n, toBigInt(inv.tax_cents));
+        const cdtfaClass = classifyCaCdtfaInvoiceLines({
+          customerTaxExempt: Boolean(inv.tax_exempt),
+          taxExemptCertNo: inv.tax_exempt_cert_no,
+          profile: profileSpec,
+          lines: roLines,
+          collectedTaxCents: taxCents,
+        });
+        classifications.push(cdtfaClass);
 
-        let invTaxable = 0n;
-        let invExempt = 0n;
-        let invNonTaxable = 0n;
+        const customerName =
+          inv.company_name?.trim() ||
+          `${inv.first_name} ${inv.last_name}`.trim() ||
+          'Customer';
 
-        if (inv.tax_exempt) {
-          invExempt = preTax;
+        const invGross = cdtfaClass.invoiceGrossTotalCents;
+        const invResale = cdtfaClass.salesToResellersCents;
+        const invOtherNonTax =
+          cdtfaClass.grossSalesCents - cdtfaClass.netTaxableSalesCents - invResale;
+
+        grossSalesCents += invGross;
+        exemptSalesCents += invResale;
+        nonTaxableDeductionsCents += maxBigInt(0n, invOtherNonTax);
+        if (cdtfaClass.isReseller || inv.tax_exempt) {
           exemptInvoiceCount += 1;
-        } else if (taxCents === 0n) {
-          invNonTaxable = preTax;
-        } else {
-          let estTaxable = 0n;
-          if (!profile || profile.parts_taxable) estTaxable += partsCents;
-          if (profile?.repair_labor_taxable) estTaxable += laborCents;
-          if (profile?.sublet_taxable) estTaxable += subletCents;
-          if (profile?.shop_supply_taxable) estTaxable += feesCents;
-          if (profile?.core_taxable) estTaxable += coresCents;
-          estTaxable = estTaxable > discountCents ? estTaxable - discountCents : 0n;
-          if (estTaxable === 0n && preTax > 0n) estTaxable = preTax;
-          invTaxable = estTaxable > preTax ? preTax : estTaxable;
-          invNonTaxable = preTax - invTaxable;
         }
 
-        grossSalesCents += grandCents;
-        taxableSalesCents += invTaxable;
-        exemptSalesCents += invExempt;
-        nonTaxableSalesCents += invNonTaxable;
-        taxCollectedCents += taxCents;
+        if (cdtfaClass.isReseller && cdtfaClass.resaleCertNo) {
+          const existingReseller = resellerMap.get(inv.customer_id);
+          if (existingReseller) {
+            existingReseller.invoice_count += 1;
+            existingReseller.reseller_sales_cents += cdtfaClass.salesToResellersCents;
+          } else {
+            resellerMap.set(inv.customer_id, {
+              customer_id: inv.customer_id,
+              customer_name: customerName,
+              resale_cert_no: cdtfaClass.resaleCertNo,
+              invoice_count: 1,
+              reseller_sales_cents: cdtfaClass.salesToResellersCents,
+            });
+          }
+        }
 
-        const periodKey = new Date(inv.finalized_at).toISOString().slice(0, 7);
-        let p = periodMap.get(periodKey);
+        let p = periodMap.get(inv.local_month);
         if (!p) {
           p = {
-            period: periodKey,
+            period: inv.local_month,
             invoice_count: 0,
             gross_sales_cents: 0n,
             taxable_sales_cents: 0n,
@@ -1181,77 +1318,145 @@ export function registerReportsRoutes(app: FastifyInstance, ctx: AppContext): vo
             non_taxable_sales_cents: 0n,
             tax_collected_cents: 0n,
           };
-          periodMap.set(periodKey, p);
+          periodMap.set(inv.local_month, p);
         }
         p.invoice_count += 1;
-        p.gross_sales_cents += grandCents;
-        p.taxable_sales_cents += invTaxable;
-        p.exempt_sales_cents += invExempt;
-        p.non_taxable_sales_cents += invNonTaxable;
-        p.tax_collected_cents += taxCents;
+        p.gross_sales_cents += invGross;
+        p.taxable_sales_cents += cdtfaClass.netTaxableSalesCents;
+        p.exempt_sales_cents += invResale;
+        p.non_taxable_sales_cents += maxBigInt(0n, invOtherNonTax);
+        p.tax_collected_cents += cdtfaClass.collectedTaxCents;
 
-        const customerName =
-          inv.company_name || `${inv.first_name} ${inv.last_name}`.trim() || 'Customer';
-        invoiceRows.push({
-          invoice_id: inv.id,
-          invoice_number: inv.invoice_number,
-          finalized_at: inv.finalized_at,
-          customer_name: customerName,
-          tax_exempt: inv.tax_exempt,
-          tax_exempt_cert_no: inv.tax_exempt_cert_no,
-          gross_sales_cents: Number(grandCents),
-          taxable_sales_cents: Number(invTaxable),
-          exempt_sales_cents: Number(invExempt),
-          non_taxable_sales_cents: Number(invNonTaxable),
-          tax_collected_cents: Number(taxCents),
-        });
+        flatRows.push(
+          SalesTaxRoFlatRowDtoSchema.parse({
+            ro_id: inv.ro_id,
+            ro_number: inv.ro_number,
+            invoice_id: inv.id,
+            invoice_number: inv.invoice_number,
+            finalized_date: inv.local_date,
+            customer_name: customerName,
+            resale_cert_no: cdtfaClass.resaleCertNo,
+            parts_taxable_cents: Number(cdtfaClass.partsTaxableCents),
+            labor_non_taxable_cents: Number(cdtfaClass.laborNonTaxableCents),
+            shop_supplies_cents: Number(
+              cdtfaClass.shopSuppliesTaxableCents + cdtfaClass.shopSuppliesNonTaxableCents,
+            ),
+            hazmat_env_fees_cents: Number(
+              cdtfaClass.hazmatTaxableCents + cdtfaClass.hazmatNonTaxableCents,
+            ),
+            sublet_taxable_cents: Number(cdtfaClass.subletTaxableCents),
+            sublet_non_taxable_cents: Number(cdtfaClass.subletNonTaxableCents),
+            sales_to_resellers_cents: Number(cdtfaClass.salesToResellersCents),
+            discounts_cents: Number(cdtfaClass.discountsCents),
+            net_taxable_sales_cents: Number(cdtfaClass.netTaxableSalesCents),
+            tax_collected_cents: Number(cdtfaClass.collectedTaxCents),
+            invoice_gross_total_cents: Number(cdtfaClass.invoiceGrossTotalCents),
+          }),
+        );
       }
 
+      const cdtfa = buildCdtfa401ASummary({
+        rows: classifications,
+        combinedRatePpm: profileSpec.combinedRatePpm,
+      });
+
+      const periodLabel = monthParam ?? `${fromDateStr} to ${toDateStr}`;
+      const sellersPermitNo = closeoutExt.settings.cdtfa_sellers_permit_no ?? null;
+
+      const cdtfaDto = Cdtfa401ASummaryDtoSchema.parse({
+        sellers_permit_no: sellersPermitNo,
+        period_label: periodLabel,
+        line_1_total_gross_sales_cents: Number(cdtfa.line1TotalGrossSalesCents),
+        line_4_sales_for_resale_cents: Number(cdtfa.line4SalesForResaleCents),
+        line_6_non_taxable_labor_cents: Number(cdtfa.line6NonTaxableLaborCents),
+        line_10_other_deductions_cents: Number(cdtfa.line10OtherDeductionsCents),
+        line_11_total_deductions_cents: Number(cdtfa.line11TotalDeductionsCents),
+        line_12_net_taxable_sales_cents: Number(cdtfa.line12NetTaxableSalesCents),
+        line_13_state_tax_cents: Number(cdtfa.line13StateTaxCents),
+        line_14_county_tax_cents: Number(cdtfa.line14CountyTaxCents),
+        line_15_local_tax_cents: Number(cdtfa.line15LocalTaxCents),
+        line_16_district_tax_cents: Number(cdtfa.line16DistrictTaxCents),
+        line_17_total_calculated_tax_cents: Number(cdtfa.line17TotalCalculatedTaxCents),
+        line_18_excess_tax_collected_cents: Number(cdtfa.line18ExcessTaxCollectedCents),
+        line_19_total_tax_due_cents: Number(cdtfa.line19TotalTaxDueCents),
+        collected_tax_cents: Number(cdtfa.collectedTaxCents),
+        combined_rate_ppm: Number(profileSpec.combinedRatePpm),
+      });
+
+      const categoryTotals = SalesTaxCategoryTotalsSchema.parse({
+        parts_taxable_cents: Number(cdtfa.partsTaxableCents),
+        labor_non_taxable_cents: Number(cdtfa.laborNonTaxableCents),
+        shop_supplies_cents: Number(cdtfa.shopSuppliesCents),
+        hazmat_env_fees_cents: Number(cdtfa.hazmatEnvFeesCents),
+        sublet_taxable_cents: Number(cdtfa.subletTaxableCents),
+        sublet_non_taxable_cents: Number(cdtfa.subletNonTaxableCents),
+        sales_to_resellers_cents: Number(cdtfa.salesToResellersCents),
+        discounts_cents: Number(cdtfa.discountsCents),
+      });
+
+      const resellers = Array.from(resellerMap.values()).map((r) =>
+        SalesTaxResellerSummaryDtoSchema.parse({
+          customer_id: r.customer_id,
+          customer_name: r.customer_name,
+          resale_cert_no: r.resale_cert_no,
+          invoice_count: r.invoice_count,
+          reseller_sales_cents: Number(r.reseller_sales_cents),
+        }),
+      );
+
       const effectiveRateBps =
-        taxableSalesCents > 0n
-          ? Number(mulDivHalfUp(taxCollectedCents, BPS_SCALE, taxableSalesCents))
+        cdtfa.line12NetTaxableSalesCents > 0n
+          ? Number(mulDivHalfUp(cdtfa.collectedTaxCents, BPS_SCALE, cdtfa.line12NetTaxableSalesCents))
           : 0;
 
       return {
-        from: fromIso,
-        to: toIso,
-        jurisdiction_name: profile?.name ?? 'Default Shop Tax',
-        configured_rate_ppm: profile?.combined_rate_ppm ?? 0,
-        invoice_count: invRes.rows.length,
-        taxable_sales_cents: Number(taxableSalesCents),
+        shop_name: shopInfo.shopName,
+        month: monthParam,
+        from_date: fromDateStr,
+        to_date: toDateStr,
+        sellers_permit_no: sellersPermitNo,
+        from: windowStartIso,
+        to: windowEndIso,
+        jurisdiction_name: dbProf?.name ?? 'California CDTFA Tax',
+        configured_rate_ppm: Number(profileSpec.combinedRatePpm),
+        invoice_count: flatRows.length,
+        taxable_sales_cents: Number(cdtfa.line12NetTaxableSalesCents),
         exempt_sales_cents: Number(exemptSalesCents),
-        non_taxable_labor_cents: Number(nonTaxableSalesCents),
-        collected_tax_cents: Number(taxCollectedCents),
+        non_taxable_labor_cents: Number(cdtfa.laborNonTaxableCents),
+        collected_tax_cents: Number(cdtfa.collectedTaxCents),
         effective_tax_rate_bps: effectiveRateBps,
+        cdtfa_401a: cdtfaDto,
+        category_totals: categoryTotals,
+        resellers,
         breakdown: [
           {
-            category: 'Taxable Sales',
-            taxable_cents: Number(taxableSalesCents),
+            category: 'Parts (Taxable)',
+            taxable_cents: categoryTotals.parts_taxable_cents,
             exempt_cents: 0,
-            tax_cents: Number(taxCollectedCents),
+            tax_cents: Number(cdtfa.collectedTaxCents),
           },
           {
-            category: 'Tax-Exempt Customers',
+            category: 'Labor (Repair + Diagnostic Combined, Non-Taxable)',
             taxable_cents: 0,
-            exempt_cents: Number(exemptSalesCents),
+            exempt_cents: categoryTotals.labor_non_taxable_cents,
             tax_cents: 0,
           },
           {
-            category: 'Non-Taxable Labor & Services',
+            category: 'Sales to Resellers (Exemption Cert)',
             taxable_cents: 0,
-            exempt_cents: Number(nonTaxableSalesCents),
+            exempt_cents: categoryTotals.sales_to_resellers_cents,
             tax_cents: 0,
           },
         ],
         summary: {
-          invoice_count: invRes.rows.length,
+          invoice_count: flatRows.length,
           exempt_invoice_count: exemptInvoiceCount,
           gross_sales_cents: Number(grossSalesCents),
-          taxable_sales_cents: Number(taxableSalesCents),
+          taxable_sales_cents: Number(cdtfa.line12NetTaxableSalesCents),
           exempt_sales_cents: Number(exemptSalesCents),
-          non_taxable_sales_cents: Number(nonTaxableSalesCents),
-          tax_collected_cents: Number(taxCollectedCents),
-          collected_tax_cents: Number(taxCollectedCents),
+          non_taxable_sales_cents: Number(nonTaxableDeductionsCents),
+          tax_collected_cents: Number(cdtfa.collectedTaxCents),
+          collected_tax_cents: Number(cdtfa.collectedTaxCents),
           effective_tax_rate_bps: effectiveRateBps,
         },
         periods: Array.from(periodMap.values())
@@ -1265,49 +1470,56 @@ export function registerReportsRoutes(app: FastifyInstance, ctx: AppContext): vo
             non_taxable_sales_cents: Number(p.non_taxable_sales_cents),
             tax_collected_cents: Number(p.tax_collected_cents),
           })),
-        invoices: invoiceRows,
+        invoices: flatRows,
       };
     });
 
     if (query.format === 'csv') {
-      const lines: string[] = [
-        [
-          'period',
-          'invoice_number',
-          'finalized_at',
-          'customer_name',
-          'tax_exempt',
-          'tax_exempt_cert_no',
-          'gross_sales_dollars',
-          'taxable_sales_dollars',
-          'exempt_sales_dollars',
-          'non_taxable_sales_dollars',
-          'tax_collected_dollars',
-        ].join(','),
+      const headers = [
+        'Period',
+        'RO #',
+        'Invoice #',
+        'Finalized Date',
+        'Customer Name',
+        'Resale Cert #',
+        'Parts (Taxable)',
+        'Labor (Repair+Diag Non-Taxable)',
+        'Shop Supplies',
+        'Hazmat / Env Fees',
+        'Sublet (Taxable)',
+        'Sublet (Non-Taxable)',
+        'Sales to Resellers',
+        'Discounts',
+        'Net Taxable Sales',
+        'Tax Collected',
+        'Invoice Gross Total',
       ];
-      for (const row of report.invoices) {
-        lines.push(
-          [
-            new Date(row.finalized_at).toISOString().slice(0, 7),
-            row.invoice_number,
-            row.finalized_at,
-            row.customer_name,
-            row.tax_exempt ? 'YES' : 'NO',
-            row.tax_exempt_cert_no ?? '',
-            (row.gross_sales_cents / 100).toFixed(2),
-            (row.taxable_sales_cents / 100).toFixed(2),
-            (row.exempt_sales_cents / 100).toFixed(2),
-            (row.non_taxable_sales_cents / 100).toFixed(2),
-            (row.tax_collected_cents / 100).toFixed(2),
-          ]
-            .map(escapeCsvCell)
-            .join(','),
-        );
-      }
+      const rows = report.invoices.map((row) => [
+        row.finalized_date.slice(0, 7),
+        `RO-${row.ro_number}`,
+        `INV-${row.invoice_number}`,
+        row.finalized_date,
+        row.customer_name,
+        row.resale_cert_no ?? '',
+        formatCentsAsDollars(BigInt(row.parts_taxable_cents)),
+        formatCentsAsDollars(BigInt(row.labor_non_taxable_cents)),
+        formatCentsAsDollars(BigInt(row.shop_supplies_cents)),
+        formatCentsAsDollars(BigInt(row.hazmat_env_fees_cents)),
+        formatCentsAsDollars(BigInt(row.sublet_taxable_cents)),
+        formatCentsAsDollars(BigInt(row.sublet_non_taxable_cents)),
+        formatCentsAsDollars(BigInt(row.sales_to_resellers_cents)),
+        formatCentsAsDollars(BigInt(row.discounts_cents)),
+        formatCentsAsDollars(BigInt(row.net_taxable_sales_cents)),
+        formatCentsAsDollars(BigInt(row.tax_collected_cents)),
+        formatCentsAsDollars(BigInt(row.invoice_gross_total_cents)),
+      ]);
+      const filename = report.month
+        ? `openmechanic-cdtfa-sales-tax-${report.month}.csv`
+        : 'openmechanic-sales-tax.csv';
       return reply
         .header('Content-Type', 'text/csv; charset=utf-8')
-        .header('Content-Disposition', 'attachment; filename="openmechanic-sales-tax.csv"')
-        .send(lines.join('\n'));
+        .header('Content-Disposition', `attachment; filename="${filename}"`)
+        .send(serializeCsvRfc4180(headers, rows));
     }
 
     return reply.send(report);

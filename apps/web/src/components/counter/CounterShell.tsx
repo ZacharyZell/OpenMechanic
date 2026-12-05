@@ -27,6 +27,7 @@ import {
   Database,
   FileDown,
   FilePlus2,
+  Landmark,
   LayoutGrid,
   ListChecks,
   LogIn,
@@ -403,8 +404,10 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
               : pathname.startsWith('/counter/warranties')
                 ? 'Warranty, Cores & Sublets'
                 : pathname.startsWith('/counter/payroll')
-                ? 'Weekly Payroll & Pay Plans'
-                : pathname.startsWith('/counter/reports')
+                  ? 'Weekly Payroll & Pay Plans'
+                  : pathname.startsWith('/counter/closeout')
+                    ? 'Daily Closeout & Bank Deposits'
+                    : pathname.startsWith('/counter/reports')
                 ? 'Money & Reports'
                 : pathname.startsWith('/counter/enterprise')
                   ? 'Multi-Location Rollup & Transfers'
@@ -428,6 +431,10 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
 
   const canSeeGoLiveNav = Boolean(
     session?.activeShop.role_code && session.activeShop.role_code !== 'TECH',
+  );
+
+  const canSeeCloseoutNav = Boolean(
+    !session || session.activeShop.role_code !== 'TECH',
   );
 
   const isTechUser = Boolean(
@@ -498,6 +505,18 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
       Icon: Banknote,
       testId: 'nav-payroll',
     },
+    ...(canSeeCloseoutNav
+      ? [
+          {
+            href: '/counter/closeout',
+            label: 'Daily Closeout',
+            shortcut: null,
+            active: pathname.startsWith('/counter/closeout'),
+            Icon: Landmark,
+            testId: 'nav-closeout',
+          },
+        ]
+      : []),
     {
       href: '/counter/reports',
       label: 'Money & Reports',
@@ -700,7 +719,7 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
         {/* Grouped Navigation */}
         <nav
           aria-label="Service Counter navigation"
-          className="flex-1 overflow-y-auto px-2 py-2 flex flex-col gap-2.5"
+          className="flex-1 overflow-y-auto px-2 py-1.5 flex flex-col gap-2"
         >
           <div className="flex flex-col gap-0.5">
             {primaryLinks.map(({ href, label, shortcut, active, Icon, testId, badgeCount }) => (
@@ -711,7 +730,7 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
                 aria-current={active ? 'page' : undefined}
                 title={isCollapsed ? label : undefined}
                 className={[
-                  'min-h-[38px] rounded-md px-2.5 py-1.5 text-[13px] font-semibold flex items-center gap-2 transition-colors',
+                  'min-h-[34px] rounded-md px-2.5 py-1 text-[13px] font-semibold flex items-center gap-2 transition-colors',
                   isCollapsed ? 'justify-center px-1' : 'justify-between',
                   active
                     ? 'bg-[var(--accent-solid)] text-[var(--accent-solid-fg)]'

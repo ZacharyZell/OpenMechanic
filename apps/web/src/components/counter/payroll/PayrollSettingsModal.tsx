@@ -7,8 +7,9 @@ import type {
   FlagAttributionMode,
   PayrollCadence,
   PayrollExportProvider,
-  ShopPayrollSettings,
-  UpdateShopPayrollSettingsBody,
+  ShopPayrollSettingsResponse,
+  ShopPayrollV126Settings,
+  UpdateShopPayrollV126SettingsBody,
 } from '@/lib/api-client';
 import {
   FLAG_ATTRIBUTION_OPTIONS,
@@ -22,10 +23,10 @@ import {
 export interface PayrollSettingsModalProps {
   open: boolean;
   onClose: () => void;
-  settings: ShopPayrollSettings | null;
+  settings: (ShopPayrollSettingsResponse | ShopPayrollV126Settings) | null;
   shopTimezone?: string;
   canEdit: boolean;
-  onSave: (body: UpdateShopPayrollSettingsBody) => Promise<void>;
+  onSave: (body: UpdateShopPayrollV126SettingsBody) => Promise<void>;
 }
 
 export function PayrollSettingsModal({
@@ -47,13 +48,18 @@ export function PayrollSettingsModal({
   const [defaultProvider, setDefaultProvider] = useState<PayrollExportProvider>('GUSTO');
   const [adpCompanyCode, setAdpCompanyCode] = useState('');
   const [adpBatchId, setAdpBatchId] = useState('');
+  const [paydayOffsetDays, setPaydayOffsetDays] = useState('7');
+  const [sickFrontloadHours, setSickFrontloadHours] = useState('40');
+  const [sickAllowRollover, setSickAllowRollover] = useState(false);
+  const [adpSickCode, setAdpSickCode] = useState('SICK');
+  const [adpVacationCode, setAdpVacationCode] = useState('VAC');
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
     setErrorMsg(null);
-    const s = settings;
+    const s = settings as ShopPayrollSettingsResponse | null;
     setCadence(s?.cadence ?? 'WEEKLY');
     setWeekStartDay(String(s?.week_start_day ?? 1));
     setBiweeklyAnchorDate(s?.biweekly_anchor_date ?? '');
@@ -67,6 +73,12 @@ export function PayrollSettingsModal({
     setDefaultProvider(s?.default_export_provider ?? 'GUSTO');
     setAdpCompanyCode(s?.adp_company_code ?? '');
     setAdpBatchId(s?.adp_batch_id ?? '');
+    setPaydayOffsetDays(String(s?.payday_offset_days ?? 7));
+    const sickMins = s?.sick_frontload_minutes ?? 2400;
+    setSickFrontloadHours(String(Math.round((sickMins / 60) * 100) / 100));
+    setSickAllowRollover(Boolean(s?.sick_allow_rollover ?? false));
+    setAdpSickCode(s?.adp_sick_code ?? 'SICK');
+    setAdpVacationCode(s?.adp_vacation_code ?? 'VAC');
   }, [open, settings]);
 
   async function handleSubmit(e: React.FormEvent) {
@@ -107,6 +119,11 @@ export function PayrollSettingsModal({
         default_export_provider: defaultProvider,
         adp_company_code: adpCompanyCode.trim() ? adpCompanyCode.trim() : null,
         adp_batch_id: adpBatchId.trim() ? adpBatchId.trim() : null,
+        payday_offset_days: Math.max(0, Math.min(31, Number.parseInt(paydayOffsetDays || '7', 10) || 7)),
+        sick_frontload_minutes: Math.max(0, Math.min(12000, Math.round((Number(sickFrontloadHours) || 40) * 60))),
+        sick_allow_rollover: sickAllowRollover,
+        adp_sick_code: adpSickCode.trim() || 'SICK',
+        adp_vacation_code: adpVacationCode.trim() || 'VAC',
       });
       onClose();
     } catch (err) {
@@ -275,7 +292,61 @@ export function PayrollSettingsModal({
             disabled={!canEdit}
             onChange={(e) => setAdpBatchId(e.target.value)}
           />
+
+          <Input
+            type="number"
+            min="0"
+            max="31"
+            label="Payday Offset (Days After Fri End)"
+            value={paydayOffsetDays}
+            disabled={!canEdit}
+            onChange={(e) => setPaydayOffsetDays(e.target.value)}
+          />
+
+          <Input
+            type="number"
+            min="0"
+            max="200"
+            label="Jan 1 CA Sick Front-Load (Hours)"
+            value={sickFrontloadHours}
+            disabled={!canEdit}
+            onChange={(e) => setSickFrontloadHours(e.target.value)}
+          />
+
+          <Input
+            type="text"
+            label="ADP Sick Hours Code"
+            value={adpSickCode}
+            disabled={!canEdit}
+            onChange={(e) => setAdpSickCode(e.target.value)}
+          />
+
+          <Input
+            type="text"
+            label="ADP Vacation Hours Code"
+            value={adpVacationCode}
+            disabled={!canEdit}
+            onChange={(e) => setAdpVacationCode(e.target.value)}
+          />
         </div>
+
+        <label className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-2.5 flex items-start gap-2.5 text-xs cursor-pointer">
+          <input
+            type="checkbox"
+            checked={sickAllowRollover}
+            disabled={!canEdit}
+            onChange={(e) => setSickAllowRollover(e.target.checked)}
+            className="mt-0.5 h-4 w-4 accent-[var(--accent-primary)]"
+          />
+          <span>
+            <strong className="text-[var(--text-primary)] block">
+              Allow CA Paid Sick Leave Carryover on Jan 1 (Unchecked = Front-Load Resets w/ No Rollover)
+            </strong>
+            <span className="text-[var(--text-secondary)]">
+              When front-loading the full 40 hours every Jan 1 under CA SB 616, leave unchecked so unused sick hours expire before granting the fresh 40h.
+            </span>
+          </span>
+        </label>
 
         <label className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-2.5 flex items-start gap-2.5 text-xs cursor-pointer">
           <input

@@ -1555,10 +1555,84 @@ All Part XLV Gate 1 guardrails and V1.24 Gate 2 migration/RLS, AES-256-GCM backu
 ### 3. Final Release Clearance
 All Part XLVII Gate 1 guardrails and V1.25 Gate 2 usability/safety/financial/RLS/E2E/Android/visual checks are satisfied. **OpenMechanic V1.25 (`v0.25.0`) is cleared for release.**
 
+---
 
+## Part XLIX: V1.26 (`v0.26.0` / `Z71`) Gate 1 Audit (`docs/plan/20-v126-bookkeeper-closeout-tax-pto-plan.md`)
 
+**Target Plan & Research:**
+- [docs/research/23-bookkeeper-closeout-cdtfa-pto.md](file:///Users/zacharyzell/OpenMechanic/docs/research/23-bookkeeper-closeout-cdtfa-pto.md)
+- [docs/plan/20-v126-bookkeeper-closeout-tax-pto-plan.md](file:///Users/zacharyzell/OpenMechanic/docs/plan/20-v126-bookkeeper-closeout-tax-pto-plan.md)
 
+**Verdict:** **`[V1.26 GATE 1: APPROVED]`** *(Cleared for Stage 2 implementation subject to the Non-Negotiable Stage 2 Engineering Guardrails below; critical schema column, seed sequence, concurrency locking, and trigger-ordering catches resolved before implementation.)*
 
+### 1. Cross-Codebase Audit Summary & Discrepancy Resolutions
+1. **Bookkeeper Exact Requirements Verified:**
+   - **Daily Closeout & Bank Deposits:** Matches settled payments into bank-matched deposit batches (`Credit Card Batch` lump sum, `Checks`, `Cash`), excludes `On Account / Fleet A/R`, flags out-of-balance ROs, supports per-RO `Audited` / `Flag for Owner` notes, renders the 5-column QBD `Make Deposits` entry sheet, and emits zero-sum balanced `TRNSTYPE=DEPOSIT` `.iif` (`TRNS + sum(SPL) === 0n`) + flat `.csv`.
+   - **CA CDTFA-401-A Monthly Sales Tax (`/counter/reports`):** Upgrades `GET /v1/reports/sales-tax` to line-level truth mapping `Line 1`, `Section A Lines 4, 6, 10, 11`, `Line 12`, and `Lines 13–19`: keeps `Parts (Taxable)` separate, merges `REPAIR_LABOR + DIAGNOSTIC_LABOR` into ONE combined `Labor (Repair+Diag Non-Taxable)` column/row, keeps `Shop Supplies`, `Hazmat / Env Fees`, `Sublet (Taxable / Non-Taxable)`, and `Sales to Resellers` (with `Resale Cert #`) separate, omits standalone Core, Tire/Battery, and Fleet columns, and exports a 1-row-per-RO RFC-4180 CSV + 1-page printable return summary.
+   - **Weekly Mon–Fri Payroll, PTO & ADP/QBD:** Uses Mon–Fri workweek -> following Friday payday (`payday_offset_days = 7`), CA SB 616 Jan-1 `40h` (`2400` min) Sick reset with `sick_allow_rollover = false`, `hire_date` milestone Vacation tiers (`always carryover`, week-52 `BigInt` drift-free accrual), `/bay` `Time Off` requests flowing into the Mon–Fri Timecard Grid & `payroll_period_lines`, ADP RUN CSV (`Hours 3` `SICK`, `Hours 4` `VAC`), and balanced QBD Payroll Journal + `.iif`.
+2. **Codebase Column & Concurrency Catches Caught Before Build:**
+   - **Line Taxability Column (`schema.ts:617` & `financial-service.ts:554`):** Research `23` and Plan §3.4 mention `is_taxable_override`, whereas Postgres table `public.line_items` only has **`is_taxable`** (mapped to `isTaxableOverride` inside `financial-service.ts:554`). Stage 2B SQL in `apps/api/src/routes/reports.ts` MUST query `li.is_taxable` (never `li.is_taxable_override`).
+   - **Seed RO / Invoice Sequence Collision Prevention (`packages/db/src/seed.ts`):** After `seedV126BookkeeperDemo` inserts Shop A `RO #1120`–`#1123` and their invoices, it MUST bump `shops` `next_ro_number = GREATEST(next_ro_number, 1124)` and `next_invoice_number = GREATEST(next_invoice_number, 1124)` inside `seedV126BookkeeperDemo` (leaving `seedTwoShops()` at `0` diff lines) so E2E tests creating new ROs/invoices never collide on `uq_repair_orders_shop_number` / `uq_invoices_shop_number`.
+   - **Void Trigger Ordering (`0018_payroll_engine.sql` & `payroll.ts:2090-2100`):** Verified `POST /v1/payroll/periods/:id/void` sets `payroll_periods.status = 'VOIDED'` in Step 1, permitting Step 2/3 cascading unlocks cleanly; `trg_pto_requests_lifecycle`'s `APPLIED -> APPROVED` revert MUST execute after Step 1 sets `payroll_periods.status = 'VOIDED'`.
+   - **`BOOKKEEPER` Email & E2E Compatibility (`stage20-v118` & `stage27-v125`):** Verified `stage20-v118.spec.ts:167` uses `'books-v118@shopa.local'`, so `'bookkeeper@shopa.local'` in `seedV126BookkeeperDemo` has zero collision; `stage20-v118`'s `BOOKKEEPER` period-run restrictions (`403` on `POST /periods`, `/approve`, `/lock`, `/void`, `PUT /pay-plans`, `PUT /payroll/settings`) stay preserved; `Daily Closeout` as the 10th `Simple` sidebar link preserves `stage27-v125.spec.ts` `topLinkCount <= 10` (`548px <= 687px`, `0` scroll at `1280×800`).
 
+### 2. Non-Negotiable Stage 2 Engineering Guardrails
+1. **`0026_bookkeeper_closeout_tax_and_pto.sql` RLS, Immutability & Concurrency:**
+   - Enforce `ENABLE + FORCE ROW LEVEL SECURITY` with the `22P02`-safe UUID-regex `CASE` guard (`~* '^[0-9a-f]{8}-...'`) on all 6 new tables (`shop_closeout_settings`, `daily_closeout_batches`, `ro_bookkeeper_audits`, `employee_pto_profiles`, `pto_requests`, `pto_ledger_entries`), `REVOKE ALL FROM PUBLIC, om_portal;`, `om_app`-only grants (`pto_ledger_entries` `SELECT, INSERT` only + append-only `BEFORE UPDATE OR DELETE` trigger), `UNIQUE (shop_id, batch_date)` on `daily_closeout_batches`, and `UNIQUE (shop_id, repair_order_id)` on `ro_bookkeeper_audits`.
+   - In `POST /v1/payroll/pto/requests/:id/decision`, lock both the `pto_requests` row and `employee_pto_profiles` row with `FOR UPDATE` before checking balances and debiting `sick_balance_minutes` / `vacation_balance_minutes` so concurrent approvals cannot overdraw balances below `0`.
+   - In `POST /v1/payroll/periods/:id/void`, revert `APPLIED -> APPROVED` (`applied_payroll_period_id = NULL`) strictly **after** Step 1 sets `payroll_periods.status = 'VOIDED'`.
+2. **Exact Accounting, `BigInt` & IIF/CSV Discipline:**
+   - Select `li.is_taxable` (NOT `li.is_taxable_override`) in `reports.ts` `GET /v1/reports/sales-tax` and `closeout.ts`; ensure CDTFA `Line 1`, `Section A` (`Lines 4, 6, 10, 11`), `Line 12`, and `Lines 13–19` tie out to exact `BigInt` cents without Core, Tire/Battery, or Fleet columns.
+   - Enforce `TRNS + sum(SPL) === 0n` in `buildQbdDepositIif`, format `DATE` as `MM/DD/YYYY` in `shops.timezone`, sanitize `\t`/`\r`/`\n` out of `NAME`/`MEMO`/`DOCNUM`, exclude `On Account / Fleet` A/R invoices from cash bank deposit blocks, and emit CRLF `\r\n` on all `.iif` and RFC-4180 `.csv` exports (row 1 headers on ADP CSV).
+3. **Seed, Enum, Client Bundler & Ownership Invariants:**
+   - Keep **`0` diff lines** inside `seedTwoShops()` (`packages/db/src/seed.ts`) and bump `shops.next_ro_number` / `next_invoice_number` (`GREATEST(..., 1124)`) inside `seedV126BookkeeperDemo`.
+   - Keep **`0` diff lines** in `packages/contracts/src/enums.ts`.
+   - Keep `'use client'` imports from `@openmechanic/contracts` restricted strictly to **`import type`**; export runtime UI label helpers from `apps/web/src/lib/display-labels.ts`.
+   - Respect disjoint Stage 2B scopes (`api-builder`: `apps/api/**`; `counter-ui-builder`: `counter/**`, `payroll/**`, `ui/**`, `lib/**`, `app/(counter)/**`; `bay-portal-ui-builder`: `bay/**`, `app/(bay)/**` calling `apiFetch` directly), keep `DEBRAND_CLEAN` (`0` `/genuine/i` hits in `apps/web/src`, `apps/api/src`, `README.md`, `docs/`), and `NO_SECRET_LITERALS`.
+4. **Stage 3 Verification Gates (`tests/rls/`, `tests/e2e/stage28-v126.spec.ts`):**
+   - Verify all 6 new `0026` tables under `tests/rls/` (`FORCE RLS`, `om_portal` `42501`, `22P02`-safe `om_app`, `< 15 ms` / `0` `Seq Scan` `EXPLAIN ANALYZE`).
+   - Pass full `pnpm typecheck`, `pnpm build`, `pnpm test`, `stage20-v118.spec.ts`, `stage27-v125.spec.ts`, and `stage28-v126.spec.ts` (`0` Axe violations Light & Dark, `0px` horizontal overflow across `1440/720/390/344px`, `>= 44×44px` bay targets, `>= 16px` mobile inputs, `>= 12px` text floor, and all `8` `Z71-*.png` screenshots inspected 1:1).
 
+### 3. Gate 1 Decision
+**`[V1.26 GATE 1: APPROVED]`** — Stage 2 builders (`db-v12-builder`, `api-builder`, `counter-ui-builder`, `bay-portal-ui-builder`) are cleared to implement V1.26 under Plan `20-v126-bookkeeper-closeout-tax-pto-plan.md` and these Stage 2 Guardrails.
+
+---
+
+## Part L — V1.26 Gate 2 Pre-Ship Audit (`v0.26.0` / `Z71`: Bookkeeper Daily Closeout, CA CDTFA Sales Tax & Weekly Mon–Fri ADP/PTO Workbench)
+
+**Audit Scope:** Post-build verification of V1.26 (`0026_bookkeeper_closeout_tax_and_pto.sql`, `@openmechanic/finance` `v126.ts`, `@openmechanic/api` `/v1/closeout/*`, `/v1/reports/sales-tax*`, `/v1/payroll/timecards/*`, `/v1/payroll/pto/*`, `/v1/bay/time-off*`, `@openmechanic/db` `seedV126BookkeeperDemo`, `CounterShell.tsx`, `/counter/closeout`, `/counter/reports`, `/counter/payroll`, `/bay`, all `8` `docs/screenshots/Z71-*.png` screenshots, `README.md`, `docs/CROSS-PLATFORM.md`, and Android `12600` / `"1.26.0"`).
+
+### 1. Gate 2 Checklist & Directly Verified Evidence
+
+1. **Migration, Schema Isolation & Trigger Ordering (`packages/db/migrations/0026_bookkeeper_closeout_tax_and_pto.sql`):**
+   - Verified `0026` lines `1–434`: all 6 new tables (`shop_closeout_settings`, `daily_closeout_batches`, `ro_bookkeeper_audits`, `employee_pto_profiles`, `pto_requests`, `pto_ledger_entries`) enforce `ENABLE` + `FORCE ROW LEVEL SECURITY` with UUID-regex `CASE` guards, `REVOKE ALL FROM PUBLIC, om_portal;`, and `om_app`-scoped grants (`pto_ledger_entries` restricted to `SELECT, INSERT` plus `trg_pto_ledger_append_only`).
+   - Verified `trg_pto_requests_lifecycle` validates `pp.status = 'VOIDED'` when reverting `APPLIED -> APPROVED`, and `voidPeriod` in `apps/api/src/routes/payroll.ts` (`L2331–L2374`) executes Step 1 (`payroll_periods.status = 'VOIDED'`) strictly before Step 4 (`pto_requests` `APPLIED -> APPROVED`).
+   - Verified performance indexes `idx_invoices_shop_finalized_at` and `idx_payments_shop_settled_at` (`L425–L431`).
+   - **Invariant regressions:** `packages/contracts/src/enums.ts` has `0` diff lines; `seedTwoShops()` in `packages/db/src/seed.ts` has `0` diff lines (changes isolated to `seedV126BookkeeperDemo`, lines `6239+`, seeding ROs `#1120–#1123` and advancing `next_ro_number` / `next_invoice_number` to `>= 1124`).
+
+2. **Gate 1 Engineering Catches & Financial Precision (`packages/finance/src/v126.ts`, `apps/api/src/routes/*.ts`):**
+   - **Catch #1 (`li.is_taxable`):** `apps/api/src/routes/reports.ts` (`L1189–L1228`) queries `li.is_taxable` directly (never nonexistent `li.is_taxable_override`).
+   - **Catch #2 (`FOR UPDATE` concurrency & atomic PTO deduction):** `POST /v1/payroll/pto/requests/:id/decision` (`apps/api/src/routes/payroll.ts` `L3475–L3601`) locks both `pto_requests` (`L3489`) and `employee_pto_profiles` (`L3516`) with `FOR UPDATE`, rejects non-`PENDING` rows (`409 PTO_REQUEST_NOT_PENDING`), enforces waiting-period (`422 PTO_SICK_WAITING_PERIOD`) and insufficient balance (`422 INSUFFICIENT_PTO_BALANCE`), and atomically updates `employee_pto_profiles`, appends `pto_ledger_entries`, and marks `pto_requests` `APPROVED`.
+   - **Zero-sum `BigInt` math & CDTFA/IIF integrity (`packages/finance/src/v126.ts`):** `buildQuickBooksDesktopDepositIif` (`L538–L728`) verifies `batch.totalCents + splitSum !== 0n` in `BigInt` (`TRNS + sum(SPL) === 0n`) before emitting any `.iif` deposit block; vacation/sick accrual uses integer `BigInt` week-52 cumulative math (`L861–L915`).
+   - **RBAC parity (`BOOKKEEPER` / `TECH`):** `BOOKKEEPER` is included alongside `OWNER | MANAGER` on `/v1/closeout/*`, `/v1/reports/*`, and `/v1/payroll/*` (`closeout.ts` `L774–L1129`, `reports.ts` `L371–L1056`, `payroll.ts` `L1534–L3681`), while `CounterShell.tsx` (`L436–L546`) exposes `Simple` mode with exactly `10` primary links (showing `Daily Closeout` to `BOOKKEEPER` and hiding it from `TECH`).
+
+3. **Visual & UX Inspection (All 8 `docs/screenshots/Z71-*.png` Inspected 1:1):**
+   - `Z71-closeout-workbench-1440.png`: Clean Daylight UI, `Simple` 10-link sidebar + `More Shop Tools` + `Switch To` intact without clipping, `America/Los_Angeles` TZ, Open Catch-Up Days, red balance mismatch banner, 4 KPI cards (`CREDIT CARD BATCH $1,459.75`, `CHECKS $252.25`, `CASH $404.25`, `ON ACCOUNT / FLEET A/R [EXCLUDED] $1,192.00`), `Total Bank Deposit: $2,116.25`, `Parts COGS Reference: $1,095.00`, `#1120` `Audited OK`, `#1121` reseller cert `SR-EA-248105-91`.
+   - `Z71-closeout-flag-print-sheet.png`: `#1124 (Marcus Shortpay)` (`Cash`, `$104.25` vs `$109.25`, `Mismatch -$5.00`, `Flagged for Owner`), plus 5-column `QUICKBOOKS DESKTOP • BANKING -> MAKE DEPOSITS WORKSHEET` (`Received From / RO #`, `From Account`, `Memo`, `Chk No. / Method`, `Amount`) split cleanly across `DEPOSIT 1: CREDIT CARD BATCH ($1,459.75)` and `DEPOSIT 2: CHECKS & CASH ($656.50)` totaling `$2,116.25`.
+   - `Z71-reports-cdtfa-sales-tax-1440.png`: `CA CDTFA-401-A Monthly Sales Tax Workbench` (`Permit #SR-EA-102-994812`, `2026-12`), `NET TAXABLE SALES (LINE 12) $1,951.00`, `NON-TAXABLE / EXEMPT $3,075.50`, `SALES TAX COLLECTED $195.29`, `CDTFA LINE 19 TAX DUE $195.29`; combined Repair + Diagnostic labor (`$2,175.00`) and Shop Supplies / Hazmat / Sublet / Resellers (`$620.00`) with zero Core/Tire/Fleet column clutter; full CDTFA Line 1–19 worksheet + Reseller Audit Schedule.
+   - `Z71-payroll-mon-fri-timecard-grid.png`, `Z71-payroll-pto-inbox-milestones.png`, `Z71-payroll-qbd-journal-adp.png`: Verified `Sandra Morales (BOOKKEEPER)` Mon–Fri grid (`Payday: Following Fri`, `Prep Cutoff: Mon`), inline punch edit (`Casey Chen` `17.17h clk`, `Flag 9.00h`), Jan 1 40h Sick reset + Earned Vacation carryover/milestones, PTO request approval inbox, `ADP RUN CSV (w/ Sick & Vac)` primary CTA, and balanced QBD Payroll Journal Entry (`$611.00 / $611.00`, `Balanced (Debits = Credits)`).
+   - `Z71-bay-time-off-modal-390.png` & `Z71-closeout-mobile-390.png`: Verified clean `390px` mobile layouts with `>= 44px` bay PTO controls (`Sick Leave` / `Vacation`, `4h` / `8h`), confirmation state (`Submitted Vacation request for 4h on Dec 1, 2026.`), wrapping closeout actions, and `0px` horizontal overflow.
+
+4. **Packaging, Hygiene & Build/Test Verification:**
+   - **Hygiene & Docs:** `DEBRAND_CLEAN` (`0` `/genuine/i` hits in `apps/web/src`, `apps/api/src`, `README.md`, `docs/CROSS-PLATFORM.md`, `apps/android/app/build.gradle.kts`), `NO_SECRET_LITERALS` (`0` matches), Android `versionCode = 12600` / `versionName = "1.26.0"`, `docs/CROSS-PLATFORM.md` Section 26 (`L392`), and `README.md` (`112` unique PNG paths, `0` missing).
+   - **Directly Verified Suite Runs (`critic-gate`):**
+     - `pnpm typecheck`: `9/9` packages passed.
+     - `pnpm build`: `9/9` packages passed (`35/35` Next.js static pages).
+     - `pnpm test`: `11/11` Turbo tasks, `56/56` files / `305/305` tests passed (`adapters` `2/2` `20/20`, `contracts` `9/9` `63/63`, `finance` `13/13` `56/56`, `db` `1/1` `7/7`, `rls-tests` `4/4` `48/48`, `worker` `1/1` `14/14`, `api` `26/26` `97/97`).
+     - Fresh uncached `@openmechanic/rls-tests`: `4/4` files / `48/48` tests passed; `@openmechanic/api` `tests/v126.test.ts`: `1/1` file / `4/4` tests passed.
+     - Android `./gradlew :app:testDebugUnitTest`: `BUILD SUCCESSFUL` (`21/21` JUnit passing reported by `release-packager` `#619`).
+     - Playwright E2E `stage28-v126.spec.ts` (temp dir cleaned): `1/1` file / `3/3` tests passed in `36.40s` (full `27/27` specs / `71/71` tests regression reported passing by `v126-qa-verifier` `#617`).
+
+### 2. Gate 2 Pre-Ship Decision
+**`[V1.26 SHIP: APPROVED]`** — Zero P0/P1 blockers remain; V1.26 (`v0.26.0` / `Z71`) passes every financial, RLS, RBAC, visual, documentation, Android, and test gate and is cleared to ship.
 

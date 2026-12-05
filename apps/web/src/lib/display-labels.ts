@@ -106,6 +106,38 @@ export const JOB_TIER_LABELS = {
   BEST: 'Best',
 } as const satisfies Readonly<Record<string, string>>;
 
+export const AUDIT_STATUS_LABELS = {
+  PENDING: 'Needs Review',
+  AUDITED: 'Audited OK',
+  FLAGGED_FOR_OWNER: 'Flagged for Owner',
+} as const satisfies Readonly<Record<string, string>>;
+
+export const CLOSEOUT_BATCH_STATUS_LABELS = {
+  OPEN: 'Open',
+  AUDITED: 'Ready to Close',
+  CLOSED: 'Closed',
+} as const satisfies Readonly<Record<string, string>>;
+
+export const PTO_TYPE_LABELS = {
+  SICK: 'CA Paid Sick Leave',
+  VACATION: 'Earned Vacation',
+} as const satisfies Readonly<Record<string, string>>;
+
+export const PTO_STATUS_LABELS = {
+  PENDING: 'Pending',
+  APPROVED: 'Approved',
+  DENIED: 'Denied',
+  APPLIED: 'Applied to Payroll',
+} as const satisfies Readonly<Record<string, string>>;
+
+export const TENDER_TYPE_LABELS = {
+  CARD: 'Credit Card',
+  CHECK: 'Check',
+  CASH: 'Cash',
+  FLEET_ON_ACCOUNT: 'On Account / Fleet',
+  EXTERNAL_TERMINAL: 'Credit Card (Terminal)',
+} as const satisfies Readonly<Record<string, string>>;
+
 function humanizeFallbackCode(code: string): string {
   return code
     .trim()

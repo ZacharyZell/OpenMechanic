@@ -7,6 +7,7 @@ import {
   seedV122KioskLoanerDemo,
   seedV123MultiShopDemo,
   seedV124GoLiveDemo,
+  seedV126BookkeeperDemo,
   withTenantTx,
 } from '@openmechanic/db';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -2544,6 +2545,241 @@ describe('Stage 2A Cross-Tenant RLS Penetration & Least-Privilege Role Enforceme
           ),
         ).rejects.toMatchObject({ code: '42501' });
         await client.query('ROLLBACK TO SAVEPOINT v125_bad_insert');
+
+        await client.query('ROLLBACK');
+      } finally {
+        client.release();
+      }
+    }
+  });
+
+  it('enforces V1.26 0026_bookkeeper_closeout_tax_and_pto.sql FORCE RLS, om_portal 42501 denial, Shop A/B isolation, append-only pto_ledger_entries, and 22P02-safe fail-closed RLS on all 6 tables', async () => {
+    const { shopAId, shopBId, advisorAId, advisorBId, multiShopOwnerId, techAId, shopBRoId } = pg.seed;
+    const v126 = await seedV126BookkeeperDemo(pg.adminPool, pg.seed);
+    expect(v126.seededRoNumbers).toEqual([1120, 1121, 1122, 1123]);
+
+    const v126Tables = [
+      'shop_closeout_settings',
+      'daily_closeout_batches',
+      'ro_bookkeeper_audits',
+      'employee_pto_profiles',
+      'pto_requests',
+      'pto_ledger_entries',
+    ] as const;
+
+    // 1. Verify ENABLE + FORCE ROW LEVEL SECURITY and 22P02-safe regex policy on all 6 tables
+    const rlsRes = await pg.adminPool.query<{
+      relname: string;
+      relrowsecurity: boolean;
+      relforcerowsecurity: boolean;
+    }>(
+      `SELECT relname, relrowsecurity, relforcerowsecurity
+       FROM pg_class
+       WHERE relnamespace = 'public'::regnamespace
+         AND relname = ANY($1::text[])
+       ORDER BY relname`,
+      [v126Tables],
+    );
+    expect(rlsRes.rows).toHaveLength(6);
+    for (const row of rlsRes.rows) {
+      expect(row.relrowsecurity, `${row.relname} must enable RLS`).toBe(true);
+      expect(row.relforcerowsecurity, `${row.relname} must FORCE RLS`).toBe(true);
+    }
+
+    const policyRes = await pg.adminPool.query<{
+      tablename: string;
+      policyname: string;
+      qual: string;
+      with_check: string;
+    }>(
+      `SELECT tablename, policyname, qual, with_check
+       FROM pg_policies
+       WHERE schemaname = 'public'
+         AND tablename = ANY($1::text[])
+       ORDER BY tablename`,
+      [v126Tables],
+    );
+    expect(policyRes.rows).toHaveLength(6);
+    for (const pol of policyRes.rows) {
+      expect(pol.policyname).toBe('tenant_isolation');
+      expect(pol.qual).toContain('~*');
+      expect(pol.with_check).toContain('~*');
+    }
+
+    // 2. om_portal gets 42501 across SELECT / INSERT / UPDATE / DELETE on all 6 tables
+    const shopARoId = (
+      await pg.adminPool.query<{ id: string }>(
+        `SELECT id FROM public.repair_orders WHERE shop_id = $1 AND ro_number = 1120 LIMIT 1`,
+        [shopAId],
+      )
+    ).rows[0]!.id;
+
+    const portalStmts = [
+      `SELECT shop_id FROM public.shop_closeout_settings LIMIT 1`,
+      `INSERT INTO public.shop_closeout_settings (shop_id) VALUES ('${shopBId}'::uuid)`,
+      `UPDATE public.shop_closeout_settings SET qbd_deposit_bank_account = 'Tampered' WHERE shop_id = '${shopAId}'::uuid`,
+      `DELETE FROM public.shop_closeout_settings WHERE shop_id = '${shopAId}'::uuid`,
+      `SELECT id FROM public.daily_closeout_batches LIMIT 1`,
+      `INSERT INTO public.daily_closeout_batches (shop_id, business_date) VALUES ('${shopAId}'::uuid, '2026-12-31')`,
+      `UPDATE public.daily_closeout_batches SET status = 'CLOSED' WHERE shop_id = '${shopAId}'::uuid`,
+      `DELETE FROM public.daily_closeout_batches WHERE shop_id = '${shopAId}'::uuid`,
+      `SELECT id FROM public.ro_bookkeeper_audits LIMIT 1`,
+      `INSERT INTO public.ro_bookkeeper_audits (shop_id, ro_id, business_date) VALUES ('${shopAId}'::uuid, '${shopARoId}'::uuid, '2026-12-31')`,
+      `UPDATE public.ro_bookkeeper_audits SET audit_status = 'VERIFIED' WHERE shop_id = '${shopAId}'::uuid`,
+      `DELETE FROM public.ro_bookkeeper_audits WHERE shop_id = '${shopAId}'::uuid`,
+      `SELECT id FROM public.employee_pto_profiles LIMIT 1`,
+      `INSERT INTO public.employee_pto_profiles (shop_id, user_id, hire_date) VALUES ('${shopAId}'::uuid, '${advisorAId}'::uuid, '2025-01-01')`,
+      `UPDATE public.employee_pto_profiles SET sick_balance_minutes = 9999 WHERE shop_id = '${shopAId}'::uuid`,
+      `DELETE FROM public.employee_pto_profiles WHERE shop_id = '${shopAId}'::uuid`,
+      `SELECT id FROM public.pto_requests LIMIT 1`,
+      `INSERT INTO public.pto_requests (shop_id, user_id, pto_type, start_date, end_date, requested_minutes) VALUES ('${shopAId}'::uuid, '${techAId}'::uuid, 'SICK', '2026-12-10', '2026-12-10', 240)`,
+      `UPDATE public.pto_requests SET status = 'APPROVED' WHERE shop_id = '${shopAId}'::uuid`,
+      `DELETE FROM public.pto_requests WHERE shop_id = '${shopAId}'::uuid`,
+      `SELECT id FROM public.pto_ledger_entries LIMIT 1`,
+      `INSERT INTO public.pto_ledger_entries (shop_id, user_id, pto_type, entry_kind, delta_minutes, balance_after_minutes) VALUES ('${shopAId}'::uuid, '${techAId}'::uuid, 'SICK', 'BOOKKEEPER_ADJUSTMENT', 60, 60)`,
+      `UPDATE public.pto_ledger_entries SET delta_minutes = 9999 WHERE shop_id = '${shopAId}'::uuid`,
+      `DELETE FROM public.pto_ledger_entries WHERE shop_id = '${shopAId}'::uuid`,
+    ];
+    for (const sql of portalStmts) {
+      await expect(pg.portalPool.query(sql)).rejects.toMatchObject({ code: '42501' });
+    }
+
+    // 3. Shop A om_app reads all 6 seeded tables; Shop B actors see 0 rows and cannot mutate Shop A rows
+    const shopARead = await withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+      const counts: Record<string, number> = {};
+      for (const tbl of v126Tables) {
+        const res = await client.query(`SELECT shop_id FROM ${tbl}`);
+        counts[tbl] = res.rows.length;
+      }
+      return counts;
+    });
+    for (const tbl of v126Tables) {
+      expect(shopARead[tbl], `Shop A must see seeded rows on ${tbl}`).toBeGreaterThanOrEqual(1);
+    }
+
+    for (const actorId of [advisorBId, multiShopOwnerId]) {
+      await withTenantTx(pg.appPool, shopBId, actorId, async (client) => {
+        for (const tbl of v126Tables) {
+          const readRes = await client.query(`SELECT shop_id FROM ${tbl} WHERE shop_id = $1`, [shopAId]);
+          expect(readRes.rows, `Shop B actor ${actorId} must see 0 Shop A rows on ${tbl}`).toHaveLength(0);
+        }
+
+        expect(
+          (await client.query(`UPDATE shop_closeout_settings SET qbd_deposit_bank_account = 'Hacked' WHERE shop_id = $1`, [shopAId])).rowCount,
+        ).toBe(0);
+        expect(
+          (await client.query(`UPDATE daily_closeout_batches SET status = 'CLOSED' WHERE shop_id = $1`, [shopAId])).rowCount,
+        ).toBe(0);
+        expect(
+          (await client.query(`UPDATE ro_bookkeeper_audits SET audit_status = 'VERIFIED' WHERE shop_id = $1`, [shopAId])).rowCount,
+        ).toBe(0);
+        expect(
+          (await client.query(`UPDATE employee_pto_profiles SET sick_balance_minutes = 0 WHERE shop_id = $1`, [shopAId])).rowCount,
+        ).toBe(0);
+        expect(
+          (await client.query(`UPDATE pto_requests SET status = 'DENIED' WHERE shop_id = $1`, [shopAId])).rowCount,
+        ).toBe(0);
+        expect(
+          (await client.query(`DELETE FROM pto_requests WHERE shop_id = $1`, [shopAId])).rowCount,
+        ).toBe(0);
+      });
+    }
+
+    // 4. Cross-tenant INSERT with Shop A shop_id under Shop B session fails closed with 42501 on all 6 tables
+    const crossInserts: Array<[string, string, unknown[]]> = [
+      [
+        'shop_closeout_settings',
+        `INSERT INTO shop_closeout_settings (shop_id) VALUES ($1)`,
+        [shopAId],
+      ],
+      [
+        'daily_closeout_batches',
+        `INSERT INTO daily_closeout_batches (shop_id, business_date) VALUES ($1, '2026-12-30')`,
+        [shopAId],
+      ],
+      [
+        'ro_bookkeeper_audits',
+        `INSERT INTO ro_bookkeeper_audits (shop_id, ro_id, business_date) VALUES ($1, $2, '2026-12-30')`,
+        [shopAId, shopBRoId],
+      ],
+      [
+        'employee_pto_profiles',
+        `INSERT INTO employee_pto_profiles (shop_id, user_id, hire_date) VALUES ($1, $2, '2025-01-01')`,
+        [shopAId, advisorBId],
+      ],
+      [
+        'pto_requests',
+        `INSERT INTO pto_requests (shop_id, user_id, pto_type, start_date, end_date, requested_minutes) VALUES ($1, $2, 'SICK', '2026-12-10', '2026-12-10', 240)`,
+        [shopAId, techAId],
+      ],
+      [
+        'pto_ledger_entries',
+        `INSERT INTO pto_ledger_entries (shop_id, user_id, pto_type, entry_kind, delta_minutes, balance_after_minutes) VALUES ($1, $2, 'SICK', 'BOOKKEEPER_ADJUSTMENT', 60, 60)`,
+        [shopAId, techAId],
+      ],
+    ];
+    for (const [tbl, sql, params] of crossInserts) {
+      await expect(
+        withTenantTx(pg.appPool, shopBId, advisorBId, async (client) => {
+          await client.query(sql, params);
+        }),
+        `Cross-tenant INSERT on ${tbl} must fail with 42501`,
+      ).rejects.toMatchObject({ code: '42501' });
+    }
+
+    // 5. Append-only enforcement on pto_ledger_entries (om_app 42501 + table owner trigger)
+    const ledgerId = (
+      await withTenantTx(pg.appPool, shopAId, advisorAId, (c) =>
+        c.query<{ id: string }>(`SELECT id FROM pto_ledger_entries WHERE shop_id = $1 LIMIT 1`, [shopAId]),
+      )
+    ).rows[0]!.id;
+
+    await expect(
+      withTenantTx(pg.appPool, shopAId, advisorAId, (c) =>
+        c.query(`UPDATE pto_ledger_entries SET delta_minutes = 0 WHERE id = $1`, [ledgerId]),
+      ),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    await expect(
+      withTenantTx(pg.appPool, shopAId, advisorAId, (c) =>
+        c.query(`DELETE FROM pto_ledger_entries WHERE id = $1`, [ledgerId]),
+      ),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    await expect(
+      pg.adminPool.query(`UPDATE pto_ledger_entries SET delta_minutes = 0 WHERE id = $1`, [ledgerId]),
+    ).rejects.toThrow(/append-only/i);
+
+    await expect(
+      pg.adminPool.query(`DELETE FROM pto_ledger_entries WHERE id = $1`, [ledgerId]),
+    ).rejects.toThrow(/append-only/i);
+
+    // 6. 'portal_guest', 'not-a-uuid', '', and NULL app.current_shop_id never raise 22P02 and fail closed on all 6 tables
+    for (const badShopSetting of ['portal_guest', 'not-a-uuid', '', null] as const) {
+      const client = await pg.appPool.connect();
+      try {
+        await client.query('BEGIN');
+        if (badShopSetting === null) {
+          await client.query(`SELECT set_config('app.current_shop_id', '', true)`);
+          await client.query(`RESET app.current_shop_id`);
+        } else {
+          await client.query(`SELECT set_config('app.current_shop_id', $1, true)`, [badShopSetting]);
+        }
+        await client.query(`SELECT set_config('app.current_user_id', 'portal_guest', true)`);
+
+        for (const tbl of v126Tables) {
+          const res = await client.query(`SELECT shop_id FROM ${tbl}`);
+          expect(res.rows, `setting=${String(badShopSetting)} must return 0 rows on ${tbl}`).toHaveLength(0);
+        }
+
+        for (const [idx, [tbl, sql, params]] of crossInserts.entries()) {
+          await client.query(`SAVEPOINT v126_bad_insert_${idx}`);
+          await expect(
+            client.query(sql, params),
+            `bad setting=${String(badShopSetting)} INSERT on ${tbl} must fail with 42501`,
+          ).rejects.toMatchObject({ code: '42501' });
+          await client.query(`ROLLBACK TO SAVEPOINT v126_bad_insert_${idx}`);
+        }
 
         await client.query('ROLLBACK');
       } finally {

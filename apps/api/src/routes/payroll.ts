@@ -1,9 +1,13 @@
 import type { FastifyInstance } from 'fastify';
 import type { PoolClient } from 'pg';
 import {
+  AccrueVacationBodySchema,
   AdjustPayrollPeriodLineBodySchema,
+  BookkeeperCreateTimeEntryBodySchema,
+  BookkeeperPatchTimeEntryBodySchema,
   CommissionTierSchema,
   CreatePayrollPeriodBodySchema,
+  DecisionPtoRequestBodySchema,
   EfficiencyTierSchema,
   PAYROLL_STATUTORY_DISCLAIMER,
   PayPlanTypeSchema,
@@ -12,15 +16,20 @@ import {
   PayrollPeriodLineJobBreakdownSchema,
   PayrollPeriodLineSchema,
   PayrollPeriodSchema,
+  QbdPayrollJournalResponseSchema,
+  RunJan1SickResetBodySchema,
   SelfServiceMyStubsResponseSchema,
   SelfServicePayStubDetailSchema,
   SelfServicePayStubSummarySchema,
   SelfServicePlanSummarySchema,
   SelfServiceStubJobLineSchema,
   ShopPayrollSettingsSchema,
-  UpdateShopPayrollSettingsBodySchema,
+  ShopPayrollV126SettingsSchema,
+  UpdateShopPayrollV126SettingsBodySchema,
   UpsertEmployeePayPlansBodySchema,
+  UpsertEmployeePtoProfilesBodySchema,
   VoidPayrollPeriodBodySchema,
+  WeeklyTimecardGridResponseSchema,
   type CommissionBasis,
   type CommissionScope,
   type CommissionTier,
@@ -34,11 +43,15 @@ import {
   type PayrollPeriodLine,
   type PayrollPeriodLineJobBreakdown,
   type ShopPayrollSettings,
+  type ShopPayrollV126Settings,
   type UpsertEmployeePayPlanItem,
 } from '@openmechanic/contracts';
 import {
   calculateCommissionMetrics,
   calculateEmployeePayrollLine,
+  computeJan1SickReset,
+  computeMonFriWeekAndPayday,
+  computeWeeklyVacationAccrualMinutes,
   formatCentsAsDollars,
   formatHundredthsAsDecimal,
   formatMinutesAsDecimalHours,
@@ -46,6 +59,8 @@ import {
   maxBigInt,
   mulDivHalfUp,
   qtyToMicro,
+  resolveVacationMilestoneTier,
+  sanitizeIifField,
   type CommissionCreditMemoInput,
   type CommissionSourceLine,
 } from '@openmechanic/finance';
@@ -53,6 +68,14 @@ import { ApiError, appendAuditLog, requireAuth, requireRoles } from '../auth.js'
 import { runTenantTx, type AppContext } from '../db.js';
 import { toBigInt, toSafeNumber } from '../financial-service.js';
 import { serializeCsvRfc4180 } from '../lib/csv.js';
+import {
+  ensureEmployeePtoProfileRow,
+  listShopPtoProfiles,
+  listShopPtoRequests,
+  loadPtoPolicyForShop,
+  serializeVacationMilestonesForDb,
+} from '../lib/pto-service.js';
+import { loadCloseoutSettings } from './closeout.js';
 
 interface ShopClockInfo {
   timezone: string;
@@ -215,36 +238,64 @@ async function loadShopClock(client: PoolClient, shopId: string): Promise<ShopCl
 async function loadShopPayrollSettings(
   client: PoolClient,
   shopId: string,
-): Promise<{ settings: ShopPayrollSettings; timezone: string }> {
-  const clock = await loadShopClock(client, shopId);
+): Promise<{ settings: ShopPayrollV126Settings; timezone: string }> {
+  const { timezone, policy } = await loadPtoPolicyForShop(client, shopId);
   const res = await client.query<Record<string, unknown>>(
     `SELECT * FROM shop_payroll_settings WHERE shop_id = $1 LIMIT 1`,
     [shopId],
   );
   const row = res.rows[0];
-  if (!row) {
-    return {
-      settings: ShopPayrollSettingsSchema.parse({ shop_id: shopId }),
-      timezone: clock.timezone,
-    };
-  }
-  const settings = ShopPayrollSettingsSchema.parse({
-    shop_id: row.shop_id,
-    cadence: row.cadence,
-    week_start_day: Number(row.week_start_day),
-    biweekly_anchor_date: row.biweekly_anchor_date ? toDateStr(row.biweekly_anchor_date as string | Date) : null,
-    overtime_threshold_minutes: Number(row.overtime_threshold_minutes),
-    overtime_multiplier_bps: Number(row.overtime_multiplier_bps),
-    ca_226_2_enabled: Boolean(row.ca_226_2_enabled),
-    minimum_wage_cents: toSafeNumber(row.minimum_wage_cents as string | number),
-    flag_attribution_mode: row.flag_attribution_mode,
-    default_export_provider: row.default_export_provider,
-    adp_company_code: row.adp_company_code ?? null,
-    adp_batch_id: row.adp_batch_id ?? null,
-    created_at: toIso(row.created_at as Date | string),
-    updated_at: toIso(row.updated_at as Date | string),
+  const base = ShopPayrollSettingsSchema.parse(
+    row
+      ? {
+          shop_id: row.shop_id,
+          cadence: row.cadence,
+          week_start_day: Number(row.week_start_day),
+          biweekly_anchor_date: row.biweekly_anchor_date
+            ? toDateStr(row.biweekly_anchor_date as string | Date)
+            : null,
+          overtime_threshold_minutes: Number(row.overtime_threshold_minutes),
+          overtime_multiplier_bps: Number(row.overtime_multiplier_bps),
+          ca_226_2_enabled: Boolean(row.ca_226_2_enabled),
+          minimum_wage_cents: toSafeNumber(row.minimum_wage_cents as string | number),
+          flag_attribution_mode: row.flag_attribution_mode,
+          default_export_provider: row.default_export_provider,
+          adp_company_code: row.adp_company_code ?? null,
+          adp_batch_id: row.adp_batch_id ?? null,
+          created_at: toIso(row.created_at as Date | string),
+          updated_at: toIso(row.updated_at as Date | string),
+        }
+      : { shop_id: shopId },
+  );
+
+  const settings = ShopPayrollV126SettingsSchema.parse({
+    shop_id: base.shop_id,
+    cadence: base.cadence,
+    week_start_day: base.week_start_day,
+    biweekly_anchor_date: base.biweekly_anchor_date,
+    overtime_threshold_minutes: base.overtime_threshold_minutes,
+    overtime_multiplier_bps: base.overtime_multiplier_bps,
+    ca_226_2_enabled: base.ca_226_2_enabled,
+    minimum_wage_cents: base.minimum_wage_cents,
+    flag_attribution_mode: base.flag_attribution_mode,
+    default_export_provider: base.default_export_provider,
+    adp_company_code: base.adp_company_code,
+    adp_batch_id: base.adp_batch_id,
+    workweek_days: policy.workweek_days,
+    payday_offset_days: policy.payday_offset_days,
+    prep_cutoff_day: policy.prep_cutoff_day,
+    sick_frontload_minutes: policy.sick_frontload_minutes,
+    sick_reset_month: policy.sick_reset_month,
+    sick_reset_day: policy.sick_reset_day,
+    sick_allow_rollover: policy.sick_allow_rollover,
+    sick_waiting_period_days: policy.sick_waiting_period_days,
+    vacation_milestones: policy.vacation_milestones,
+    vacation_cap_multiplier_bps: policy.vacation_cap_multiplier_bps,
+    adp_sick_code: policy.adp_sick_code,
+    adp_vacation_code: policy.adp_vacation_code,
+    updated_at: base.updated_at ?? new Date().toISOString(),
   });
-  return { settings, timezone: clock.timezone };
+  return { settings, timezone };
 }
 
 function parseEfficiencyTiers(raw: unknown): EfficiencyTier[] {
@@ -384,11 +435,22 @@ function formatPeriodRow(row: Record<string, unknown>): PayrollPeriod {
   });
 }
 
-function formatPeriodLineRow(row: Record<string, unknown>): PayrollPeriodLine {
+type PayrollPeriodLineWithPto = PayrollPeriodLine & {
+  sick_minutes_used: number;
+  vacation_minutes_used: number;
+  sick_pay_cents: number;
+  vacation_pay_cents: number;
+};
+
+type PayrollPeriodDetailWithPto = Omit<PayrollPeriodDetailResponse, 'lines'> & {
+  lines: PayrollPeriodLineWithPto[];
+};
+
+function formatPeriodLineRow(row: Record<string, unknown>): PayrollPeriodLineWithPto {
   const rawBreakdown = Array.isArray(row.job_breakdown_jsonb) ? row.job_breakdown_jsonb : [];
   const jobBreakdown = rawBreakdown.map((item) => PayrollPeriodLineJobBreakdownSchema.parse(item));
 
-  return PayrollPeriodLineSchema.parse({
+  const base = PayrollPeriodLineSchema.parse({
     id: row.id,
     shop_id: row.shop_id,
     payroll_period_id: row.payroll_period_id,
@@ -436,6 +498,14 @@ function formatPeriodLineRow(row: Record<string, unknown>): PayrollPeriodLine {
     created_at: toIso(row.created_at as Date | string),
     updated_at: toIso(row.updated_at as Date | string),
   });
+
+  return {
+    ...base,
+    sick_minutes_used: Math.max(0, Number(row.sick_minutes_used ?? 0)),
+    vacation_minutes_used: Math.max(0, Number(row.vacation_minutes_used ?? 0)),
+    sick_pay_cents: toSafeNumber((row.sick_pay_cents as string | number | undefined) ?? 0),
+    vacation_pay_cents: toSafeNumber((row.vacation_pay_cents as string | number | undefined) ?? 0),
+  };
 }
 
 async function queryOpenTimersInWindow(
@@ -475,7 +545,7 @@ async function loadPeriodDetail(
   client: PoolClient,
   shopId: string,
   periodId: string,
-): Promise<PayrollPeriodDetailResponse> {
+): Promise<PayrollPeriodDetailWithPto> {
   const pRes = await client.query<Record<string, unknown>>(
     `SELECT * FROM payroll_periods WHERE shop_id = $1 AND id = $2 LIMIT 1`,
     [shopId, periodId],
@@ -519,7 +589,7 @@ async function loadPeriodDetail(
     [shopId, period.period_start_at, period.period_end_at],
   );
 
-  return PayrollPeriodDetailResponseSchema.parse({
+  const parsed = PayrollPeriodDetailResponseSchema.parse({
     period,
     lines,
     readiness: {
@@ -530,6 +600,11 @@ async function loadPeriodDetail(
     payroll_disclaimer: period.payroll_disclaimer,
     payrollDisclaimer: period.payroll_disclaimer,
   });
+
+  return {
+    ...parsed,
+    lines,
+  };
 }
 
 function buildEmployeePlanSnapshot(
@@ -567,6 +642,9 @@ function computeLineFromSnapshot(params: {
   nonProductiveMinutes: bigint;
   restBreakMinutes: bigint;
   unpaidMealMinutes: bigint;
+  sickMinutesUsed?: bigint;
+  vacationMinutesUsed?: bigint;
+  ptoHourlyRateCents?: bigint;
   commissionMetrics?: {
     basisCents: bigint;
     realizedGpBps: bigint;
@@ -584,6 +662,12 @@ function computeLineFromSnapshot(params: {
     flatBonusCents: BigInt(t.flat_bonus_cents),
     minClockedMinutes: BigInt(t.min_clocked_minutes),
   }));
+  const hourly = BigInt(Math.max(0, Number(s.hourly_rate_cents ?? 0)));
+  const flat = BigInt(Math.max(0, Number(s.flat_rate_cents ?? 0)));
+  const minWage = BigInt(Math.max(0, Number(s.minimum_wage_cents ?? 1650)));
+  const ptoRate =
+    params.ptoHourlyRateCents ??
+    (hourly > 0n ? hourly : flat > minWage ? flat : minWage);
 
   return calculateEmployeePayrollLine({
     payPlanType: PayPlanTypeSchema.parse(s.pay_plan_type),
@@ -593,8 +677,11 @@ function computeLineFromSnapshot(params: {
     nonProductiveMinutes: params.nonProductiveMinutes,
     restBreakMinutes: params.restBreakMinutes,
     unpaidMealMinutes: params.unpaidMealMinutes,
-    hourlyRateCents: BigInt(Math.max(0, Number(s.hourly_rate_cents ?? 0))),
-    flatRateCents: BigInt(Math.max(0, Number(s.flat_rate_cents ?? 0))),
+    sickMinutesUsed: params.sickMinutesUsed ?? 0n,
+    vacationMinutesUsed: params.vacationMinutesUsed ?? 0n,
+    ptoHourlyRateCents: ptoRate,
+    hourlyRateCents: hourly,
+    flatRateCents: flat,
     nonProductiveRateCents: BigInt(Math.max(0, Number(s.non_productive_rate_cents ?? 0))),
     guaranteeHoursHundredths: BigInt(Math.max(0, Number(s.guarantee_hours_hundredths ?? 0))),
     guaranteeFloorCents: BigInt(Math.max(0, Number(s.guarantee_floor_cents ?? 0))),
@@ -603,7 +690,7 @@ function computeLineFromSnapshot(params: {
     overtimeThresholdMinutes: BigInt(Math.max(0, Number(s.overtime_threshold_minutes ?? 2400))),
     overtimeMultiplierBps: BigInt(Math.max(10000, Number(s.overtime_multiplier_bps ?? 15000))),
     ca2262Enabled: s.ca_226_2_enabled !== false,
-    minimumWageCents: BigInt(Math.max(0, Number(s.minimum_wage_cents ?? 1650))),
+    minimumWageCents: minWage,
     commissionMetrics: params.commissionMetrics,
     periodDrawCents: BigInt(Math.max(0, Number(s.period_draw_cents ?? 0))),
     adjustmentCents: params.adjustmentCents,
@@ -616,9 +703,11 @@ async function computeAndPopulateDraftLines(
   client: PoolClient,
   shopId: string,
   periodId: string,
+  periodStart: string,
+  periodEnd: string,
   periodStartAtIso: string,
   periodEndAtIso: string,
-  settings: ShopPayrollSettings,
+  settings: ShopPayrollV126Settings,
   existingAdjustmentsByUser: ReadonlyMap<
     string,
     {
@@ -631,6 +720,29 @@ async function computeAndPopulateDraftLines(
   >,
 ): Promise<void> {
   const usersWithPlans = await listActiveUsersWithPlans(client, shopId);
+
+  const ptoRes = await client.query<{
+    user_id: string;
+    pto_type: string;
+    requested_minutes: number;
+  }>(
+    `SELECT user_id, pto_type, requested_minutes
+     FROM pto_requests
+     WHERE shop_id = $1
+       AND pto_type IN ('SICK', 'VACATION')
+       AND (status = 'APPROVED' OR (status = 'APPLIED' AND applied_payroll_period_id = $2))
+       AND start_date >= $3::date
+       AND start_date <= $4::date`,
+    [shopId, periodId, periodStart, periodEnd],
+  );
+  const ptoMinutesByUser = new Map<string, { sick: bigint; vacation: bigint }>();
+  for (const r of ptoRes.rows) {
+    const prev = ptoMinutesByUser.get(r.user_id) ?? { sick: 0n, vacation: 0n };
+    const mins = BigInt(Math.max(0, Number(r.requested_minutes ?? 0)));
+    if (r.pto_type === 'SICK') prev.sick += mins;
+    else if (r.pto_type === 'VACATION') prev.vacation += mins;
+    ptoMinutesByUser.set(r.user_id, prev);
+  }
 
   const timeEntriesRes = await client.query<{
     tech_user_id: string;
@@ -790,11 +902,14 @@ async function computeAndPopulateDraftLines(
 
   for (const userRow of usersWithPlans) {
     const userEntries = timeEntriesRes.rows.filter((t) => t.tech_user_id === userRow.user_id);
+    const userPto = ptoMinutesByUser.get(userRow.user_id) ?? { sick: 0n, vacation: 0n };
     const hasActivity =
       userEntries.length > 0 ||
       billedByTech.has(userRow.user_id) ||
       userRow.plan_id !== null ||
       userRow.role_code === 'TECH' ||
+      userPto.sick > 0n ||
+      userPto.vacation > 0n ||
       existingAdjustmentsByUser.has(userRow.user_id);
 
     if (!hasActivity) continue;
@@ -947,6 +1062,8 @@ async function computeAndPopulateDraftLines(
       nonProductiveMinutes,
       restBreakMinutes,
       unpaidMealMinutes,
+      sickMinutesUsed: userPto.sick,
+      vacationMinutesUsed: userPto.vacation,
       commissionMetrics,
       adjustmentCents: adjCents,
       adjustmentHoursHundredths: adjHoursHundredths,
@@ -965,6 +1082,7 @@ async function computeAndPopulateDraftLines(
          guarantee_topup_cents, efficiency_bonus_cents, salary_cents,
          commission_basis_cents, realized_gp_bps, commission_cents, draw_topup_cents,
          non_productive_pay_cents, rest_break_pay_cents,
+         sick_minutes_used, vacation_minutes_used, sick_pay_cents, vacation_pay_cents,
          adjustment_cents, adjustment_hours, adjustment_reason, adjusted_by_user_id, adjusted_at,
          gross_pay_cents, job_breakdown_jsonb
        ) VALUES (
@@ -978,6 +1096,7 @@ async function computeAndPopulateDraftLines(
          $22, $23, $24,
          $25, $26, $27, $28,
          $29, $30,
+         $38, $39, $40, $41,
          $31, $32, $33, $34, $35,
          $36, $37::jsonb
        )
@@ -1009,6 +1128,10 @@ async function computeAndPopulateDraftLines(
          draw_topup_cents = EXCLUDED.draw_topup_cents,
          non_productive_pay_cents = EXCLUDED.non_productive_pay_cents,
          rest_break_pay_cents = EXCLUDED.rest_break_pay_cents,
+         sick_minutes_used = EXCLUDED.sick_minutes_used,
+         vacation_minutes_used = EXCLUDED.vacation_minutes_used,
+         sick_pay_cents = EXCLUDED.sick_pay_cents,
+         vacation_pay_cents = EXCLUDED.vacation_pay_cents,
          adjustment_cents = EXCLUDED.adjustment_cents,
          adjustment_hours = EXCLUDED.adjustment_hours,
          adjustment_reason = EXCLUDED.adjustment_reason,
@@ -1055,6 +1178,10 @@ async function computeAndPopulateDraftLines(
         adj?.adjustedAt ?? null,
         computed.grossPayCents.toString(),
         JSON.stringify(jobBreakdown),
+        Number(computed.sickMinutesUsed),
+        Number(computed.vacationMinutesUsed),
+        computed.sickPayCents.toString(),
+        computed.vacationPayCents.toString(),
       ],
     );
 
@@ -1323,6 +1450,81 @@ function formatPayrollPeriodCsv(
   return serializeCsvRfc4180(headers, rows);
 }
 
+function formatPayrollPeriodAdpV126Csv(
+  period: PayrollPeriod,
+  lines: readonly PayrollPeriodLineWithPto[],
+  settings: ShopPayrollV126Settings,
+): string {
+  const isHourlyPlan = (pt: PayPlanType) =>
+    pt === 'HOURLY' || pt === 'HOURLY_PLUS_EFFICIENCY_BONUS';
+  const headers = [
+    'Co Code',
+    'Batch ID',
+    'File #',
+    'Employee Name',
+    'Reg Hours',
+    'O/T Hours',
+    'Hours 3 Code',
+    'Hours 3 Amount',
+    'Hours 4 Code',
+    'Hours 4 Amount',
+    'Hours 5 Code',
+    'Hours 5 Amount',
+    'Hours 6 Code',
+    'Hours 6 Amount',
+    'Earnings 3 Code',
+    'Earnings 3 Amount',
+    'Earnings 4 Code',
+    'Earnings 4 Amount',
+  ];
+  const coCode = settings.adp_company_code ?? 'OPENMECH';
+  const batchId = settings.adp_batch_id ?? period.period_start;
+
+  const rows = lines.map((line) => {
+    const hourly = isHourlyPlan(line.pay_plan_type);
+    const regHours = hourly
+      ? formatMinutesAsDecimalHours(BigInt(line.regular_minutes))
+      : '0.00';
+    const otHours = hourly
+      ? formatMinutesAsDecimalHours(BigInt(line.overtime_minutes))
+      : '0.00';
+    const pieceCents = BigInt(line.piece_earnings_cents);
+    const commTotalCents = BigInt(line.commission_cents) + BigInt(line.draw_topup_cents);
+    const useComm = commTotalCents > 0n && pieceCents === 0n;
+    const adjCents = BigInt(line.adjustment_cents);
+    const guarCents = BigInt(line.guarantee_topup_cents);
+    const effCents = BigInt(line.efficiency_bonus_cents);
+    const bonusCents =
+      effCents +
+      guarCents +
+      BigInt(line.non_productive_pay_cents) +
+      BigInt(line.rest_break_pay_cents) +
+      (adjCents > 0n ? adjCents : 0n);
+
+    return [
+      coCode,
+      batchId,
+      line.payroll_external_id ?? '',
+      line.employee_name,
+      regHours,
+      otHours,
+      settings.adp_sick_code || 'SICK',
+      formatMinutesAsDecimalHours(BigInt(line.sick_minutes_used ?? 0)),
+      settings.adp_vacation_code || 'VAC',
+      formatMinutesAsDecimalHours(BigInt(line.vacation_minutes_used ?? 0)),
+      'NPROD',
+      formatMinutesAsDecimalHours(BigInt(line.non_productive_minutes)),
+      'REST',
+      formatMinutesAsDecimalHours(BigInt(line.rest_break_minutes)),
+      useComm ? 'COMM' : 'FLAT',
+      formatCentsAsDollars(useComm ? commTotalCents : pieceCents),
+      guarCents > 0n && effCents === 0n ? 'GUAR' : 'BON',
+      formatCentsAsDollars(bonusCents),
+    ];
+  });
+  return serializeCsvRfc4180(headers, rows);
+}
+
 export function registerPayrollRoutes(app: FastifyInstance, ctx: AppContext): void {
   // ============================================================================
   // 1. Shop Payroll Settings (OWNER | MANAGER | BOOKKEEPER read; OWNER | MANAGER write)
@@ -1340,7 +1542,7 @@ export function registerPayrollRoutes(app: FastifyInstance, ctx: AppContext): vo
   app.put('/v1/payroll/settings', async (request, reply) => {
     const session = requireAuth(request, ctx.config);
     requireRoles(session, ['OWNER', 'MANAGER']);
-    const body = UpdateShopPayrollSettingsBodySchema.parse(request.body ?? {});
+    const body = UpdateShopPayrollV126SettingsBodySchema.parse(request.body ?? {});
 
     const out = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
       const before = await loadShopPayrollSettings(client, session.shopId);
@@ -1348,15 +1550,23 @@ export function registerPayrollRoutes(app: FastifyInstance, ctx: AppContext): vo
         ...before.settings,
         ...body,
       };
+      const paydayDow =
+        next.payday_offset_days >= 0 && next.payday_offset_days <= 31
+          ? (5 + next.payday_offset_days) % 7
+          : 5;
+      const tiersJson = serializeVacationMilestonesForDb(next.vacation_milestones);
 
       await client.query(
         `INSERT INTO shop_payroll_settings (
            shop_id, cadence, week_start_day, biweekly_anchor_date,
            overtime_threshold_minutes, overtime_multiplier_bps,
            ca_226_2_enabled, minimum_wage_cents, flag_attribution_mode,
-           default_export_provider, adp_company_code, adp_batch_id, updated_at
+           default_export_provider, adp_company_code, adp_batch_id,
+           payday_day_of_week, pto_sick_annual_minutes, pto_vacation_tiers_jsonb,
+           adp_sick_code, adp_vacation_code, updated_at
          ) VALUES (
-           $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, now()
+           $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
+           $13, $14, $15::jsonb, $16, $17, now()
          )
          ON CONFLICT (shop_id) DO UPDATE SET
            cadence = EXCLUDED.cadence,
@@ -1370,6 +1580,11 @@ export function registerPayrollRoutes(app: FastifyInstance, ctx: AppContext): vo
            default_export_provider = EXCLUDED.default_export_provider,
            adp_company_code = EXCLUDED.adp_company_code,
            adp_batch_id = EXCLUDED.adp_batch_id,
+           payday_day_of_week = EXCLUDED.payday_day_of_week,
+           pto_sick_annual_minutes = EXCLUDED.pto_sick_annual_minutes,
+           pto_vacation_tiers_jsonb = EXCLUDED.pto_vacation_tiers_jsonb,
+           adp_sick_code = EXCLUDED.adp_sick_code,
+           adp_vacation_code = EXCLUDED.adp_vacation_code,
            updated_at = now()`,
         [
           session.shopId,
@@ -1384,6 +1599,11 @@ export function registerPayrollRoutes(app: FastifyInstance, ctx: AppContext): vo
           next.default_export_provider,
           next.adp_company_code ?? null,
           next.adp_batch_id ?? null,
+          paydayDow,
+          next.sick_frontload_minutes,
+          JSON.stringify(tiersJson),
+          next.adp_sick_code,
+          next.adp_vacation_code,
         ],
       );
 
@@ -1688,6 +1908,8 @@ export function registerPayrollRoutes(app: FastifyInstance, ctx: AppContext): vo
           client,
           session.shopId,
           periodId,
+          periodStart,
+          periodEnd,
           periodStartAtIso,
           periodEndAtIso,
           settings,
@@ -1787,6 +2009,8 @@ export function registerPayrollRoutes(app: FastifyInstance, ctx: AppContext): vo
         nonProductiveMinutes: BigInt(Number(lineRow.non_productive_minutes)),
         restBreakMinutes: BigInt(Number(lineRow.rest_break_minutes)),
         unpaidMealMinutes: BigInt(Number(lineRow.unpaid_meal_minutes)),
+        sickMinutesUsed: BigInt(Math.max(0, Number(lineRow.sick_minutes_used ?? 0))),
+        vacationMinutesUsed: BigInt(Math.max(0, Number(lineRow.vacation_minutes_used ?? 0))),
         commissionMetrics: hasCommission
           ? {
               basisCents: toBigInt(lineRow.commission_basis_cents as string | number),
@@ -1855,14 +2079,13 @@ export function registerPayrollRoutes(app: FastifyInstance, ctx: AppContext): vo
         [session.shopId, id],
       );
       const t = totalsRes.rows[0]!;
-      const updPeriod = await client.query<Record<string, unknown>>(
+      await client.query(
         `UPDATE payroll_periods
          SET employee_count = $2,
              total_flagged_hours = $3,
              total_gross_cents = $4,
              updated_at = now()
-         WHERE id = $1
-         RETURNING *`,
+         WHERE id = $1`,
         [id, t.emp_cnt, t.sum_flagged, t.sum_gross],
       );
 
@@ -1887,9 +2110,13 @@ export function registerPayrollRoutes(app: FastifyInstance, ctx: AppContext): vo
         ipAddress: request.ip,
       });
 
+      const updPeriodRes = await client.query<Record<string, unknown>>(
+        `SELECT * FROM payroll_periods WHERE id = $1 LIMIT 1`,
+        [id],
+      );
       return {
         line: formatPeriodLineRow(updLine.rows[0]!),
-        period: formatPeriodRow(updPeriod.rows[0]!),
+        period: formatPeriodRow(updPeriodRes.rows[0]!),
       };
     });
 
@@ -1985,10 +2212,12 @@ export function registerPayrollRoutes(app: FastifyInstance, ctx: AppContext): vo
       const pRes = await client.query<{
         id: string;
         status: string;
+        period_start: Date | string;
+        period_end: Date | string;
         period_start_at: Date | string;
         period_end_at: Date | string;
       }>(
-        `SELECT id, status, period_start_at, period_end_at
+        `SELECT id, status, period_start, period_end, period_start_at, period_end_at
          FROM payroll_periods
          WHERE shop_id = $1 AND id = $2
          LIMIT 1
@@ -2046,6 +2275,18 @@ export function registerPayrollRoutes(app: FastifyInstance, ctx: AppContext): vo
            AND is_locked_for_payroll = false
          RETURNING id`,
         [id, session.shopId, startAtIso, endAtIso],
+      );
+      await client.query(
+        `UPDATE pto_requests
+         SET status = 'APPLIED',
+             applied_payroll_period_id = $1,
+             updated_at = now()
+         WHERE shop_id = $2
+           AND status = 'APPROVED'
+           AND pto_type IN ('SICK', 'VACATION')
+           AND start_date >= $3::date
+           AND start_date <= $4::date`,
+        [id, session.shopId, toDateStr(periodRow.period_start), toDateStr(periodRow.period_end)],
       );
 
       await appendAuditLog(client, {
@@ -2116,6 +2357,19 @@ export function registerPayrollRoutes(app: FastifyInstance, ctx: AppContext): vo
            AND pay_period_id = $2
            AND is_locked_for_payroll = true
          RETURNING id`,
+        [session.shopId, id],
+      );
+
+      // Step 4 (Gate 1 Catch #2): Strictly AFTER Step 1 sets payroll_periods.status = 'VOIDED',
+      // revert APPLIED pto_requests back to APPROVED (satisfied by trg_pto_requests_lifecycle)
+      await client.query(
+        `UPDATE pto_requests
+         SET status = 'APPROVED',
+             applied_payroll_period_id = NULL,
+             updated_at = now()
+         WHERE shop_id = $1
+           AND applied_payroll_period_id = $2
+           AND status = 'APPLIED'`,
         [session.shopId, id],
       );
 
@@ -2366,6 +2620,1204 @@ export function registerPayrollRoutes(app: FastifyInstance, ctx: AppContext): vo
       });
     });
 
-    return reply.send(detail);
+      return reply.send(detail);
+  });
+
+  // ============================================================================
+  // 6. V1.26 Weekly Mon-Fri Timecard Grid & Inline Bookkeeper Punch Fixes
+  // ============================================================================
+  app.get('/v1/payroll/timecard-grid', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+    requireRoles(session, ['OWNER', 'MANAGER', 'BOOKKEEPER']);
+    const query = request.query as { week?: string };
+
+    if (query.week && !/^\d{4}-\d{2}-\d{2}$/.test(query.week)) {
+      throw new ApiError(400, 'INVALID_WEEK_DATE', 'week must be YYYY-MM-DD');
+    }
+
+    const grid = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const clock = await loadShopClock(client, session.shopId);
+      const { settings } = await loadShopPayrollSettings(client, session.shopId);
+      const anchor = query.week || clock.localToday;
+      const win = computeMonFriWeekAndPayday(anchor, settings.payday_offset_days);
+      const nextWeekMon = addCalendarDays(win.periodStartYmd, 7);
+
+      const boundsRes = await client.query<{
+        start_at: Date | string;
+        end_at: Date | string;
+      }>(
+        `SELECT (($1::date::timestamp) AT TIME ZONE $3) AS start_at,
+                (($2::date::timestamp) AT TIME ZONE $3) AS end_at`,
+        [win.periodStartYmd, nextWeekMon, clock.timezone],
+      );
+      const startAtIso = toIso(boundsRes.rows[0]!.start_at);
+      const endAtIso = toIso(boundsRes.rows[0]!.end_at);
+
+      const usersWithPlans = await listActiveUsersWithPlans(client, session.shopId);
+
+      const punchesRes = await client.query<{
+        id: string;
+        tech_user_id: string;
+        entry_kind: string;
+        started_at: Date | string;
+        ended_at: Date | string | null;
+        local_date: string;
+        clocked_minutes: number;
+        flagged_hours: string;
+        override_reason: string | null;
+        is_locked_for_payroll: boolean;
+      }>(
+        `SELECT id, tech_user_id, entry_kind, started_at, ended_at,
+                to_char((started_at AT TIME ZONE $4)::date, 'YYYY-MM-DD') AS local_date,
+                clocked_minutes, flagged_hours::text, override_reason, is_locked_for_payroll
+         FROM tech_time_entries
+         WHERE shop_id = $1
+           AND started_at >= $2::timestamptz
+           AND started_at < $3::timestamptz
+         ORDER BY started_at ASC`,
+        [session.shopId, startAtIso, endAtIso, clock.timezone],
+      );
+
+      const ptoRes = await client.query<{
+        user_id: string;
+        pto_type: string;
+        start_date: Date | string;
+        end_date: Date | string;
+        requested_minutes: number;
+      }>(
+        `SELECT user_id, pto_type, start_date, end_date, requested_minutes
+         FROM pto_requests
+         WHERE shop_id = $1
+           AND status IN ('APPROVED', 'APPLIED')
+           AND pto_type IN ('SICK', 'VACATION')
+           AND end_date >= $2::date
+           AND start_date <= $3::date`,
+        [session.shopId, win.periodStartYmd, win.periodEndYmd],
+      );
+
+      const dayLabels = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'];
+      const daysMeta = dayLabels.map((lbl, idx) => {
+        const d = addCalendarDays(win.periodStartYmd, idx);
+        return { date: d, day_label: `${lbl} ${d.slice(5).replace('-', '/')}` };
+      });
+      const monFriSet = new Set(daysMeta.map((d) => d.date));
+
+      let weekendPunchCount = 0;
+      let openPunchTotal = 0;
+      for (const p of punchesRes.rows) {
+        if (!monFriSet.has(p.local_date)) {
+          weekendPunchCount += 1;
+        }
+        if (
+          p.ended_at === null &&
+          ['SHIFT_CLOCK', 'JOB_WORK', 'NON_PRODUCTIVE_BREAK', 'REST_BREAK', 'MEAL_BREAK'].includes(
+            p.entry_kind,
+          )
+        ) {
+          openPunchTotal += 1;
+        }
+      }
+
+      const employees = usersWithPlans.map((u) => {
+        const mapped = mapUserPlanRow(session.shopId, u);
+        const userPunches = punchesRes.rows.filter((p) => p.tech_user_id === u.user_id);
+        const userPtos = ptoRes.rows.filter((r) => r.user_id === u.user_id);
+
+        let totalClockedMinutes = 0;
+        let totalBreakMinutes = 0;
+        let totalFlaggedHundredths = 0n;
+        let totalSickMinutes = 0;
+        let totalVacationMinutes = 0;
+        let openPunchCount = 0;
+
+        const days = daysMeta.map((dm) => {
+          const dayPunches = userPunches.filter((p) => p.local_date === dm.date);
+          let dayClocked = 0;
+          let dayBreaks = 0;
+          let dayFlaggedH = 0n;
+          let hasOpen = false;
+
+          const formattedPunches = dayPunches.map((p) => {
+            const mins = Math.max(0, Number(p.clocked_minutes ?? 0));
+            const flagH = hoursToHundredths(p.flagged_hours);
+            if (p.entry_kind === 'SHIFT_CLOCK' || p.entry_kind === 'JOB_WORK') {
+              dayClocked += mins;
+            } else if (
+              p.entry_kind === 'REST_BREAK' ||
+              p.entry_kind === 'MEAL_BREAK' ||
+              p.entry_kind === 'NON_PRODUCTIVE_BREAK'
+            ) {
+              dayBreaks += mins;
+            } else if (p.entry_kind === 'FLAT_RATE_FLAG' || p.entry_kind === 'FLAG_ADJUSTMENT') {
+              dayFlaggedH += flagH;
+            }
+            if (
+              p.ended_at === null &&
+              ['SHIFT_CLOCK', 'JOB_WORK', 'NON_PRODUCTIVE_BREAK', 'REST_BREAK', 'MEAL_BREAK'].includes(
+                p.entry_kind,
+              )
+            ) {
+              hasOpen = true;
+              openPunchCount += 1;
+            }
+            return {
+              id: p.id,
+              entry_kind: p.entry_kind,
+              started_at: toIso(p.started_at),
+              ended_at: toIsoOrNull(p.ended_at),
+              clocked_minutes: mins,
+              flagged_hours: Number(p.flagged_hours),
+              override_reason: p.override_reason ?? null,
+              is_locked_for_payroll: Boolean(p.is_locked_for_payroll),
+            };
+          });
+
+          let daySick = 0;
+          let dayVac = 0;
+          for (const pr of userPtos) {
+            const sDate = toDateStr(pr.start_date);
+            const eDate = toDateStr(pr.end_date);
+            if (dm.date >= sDate && dm.date <= eDate) {
+              const overlapDays = daysMeta.filter((x) => x.date >= sDate && x.date <= eDate).length || 1;
+              const share = Math.round(Number(pr.requested_minutes) / overlapDays);
+              if (pr.pto_type === 'SICK') daySick += share;
+              else if (pr.pto_type === 'VACATION') dayVac += share;
+            }
+          }
+
+          totalClockedMinutes += dayClocked;
+          totalBreakMinutes += dayBreaks;
+          totalFlaggedHundredths += dayFlaggedH;
+          totalSickMinutes += daySick;
+          totalVacationMinutes += dayVac;
+
+          return {
+            date: dm.date,
+            day_label: dm.day_label,
+            clocked_minutes: dayClocked,
+            break_minutes: dayBreaks,
+            flagged_hours_hundredths: Number(dayFlaggedH),
+            sick_minutes: daySick,
+            vacation_minutes: dayVac,
+            has_open_punch: hasOpen,
+            punches: formattedPunches,
+          };
+        });
+
+        return {
+          user_id: u.user_id,
+          employee_name: mapped.employee_name,
+          role_code: mapped.role_code,
+          pay_plan_type: u.pay_plan_type,
+          total_clocked_minutes: totalClockedMinutes,
+          total_break_minutes: totalBreakMinutes,
+          total_flagged_hours_hundredths: Number(totalFlaggedHundredths),
+          total_sick_minutes: totalSickMinutes,
+          total_vacation_minutes: totalVacationMinutes,
+          open_punch_count: openPunchCount,
+          days,
+        };
+      });
+
+      return WeeklyTimecardGridResponseSchema.parse({
+        period_start: win.periodStartYmd,
+        period_end: win.periodEndYmd,
+        payday_date: win.paydayYmd,
+        prep_cutoff_date: win.prepCutoffYmd,
+        weekend_punch_count: weekendPunchCount,
+        open_punch_total: openPunchTotal,
+        days: daysMeta,
+        employees,
+      });
+    });
+
+    return reply.send(grid);
+  });
+
+  app.patch('/v1/payroll/time-entries/:entryId', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+    requireRoles(session, ['OWNER', 'MANAGER', 'BOOKKEEPER']);
+    const { entryId } = request.params as { entryId: string };
+    const body = BookkeeperPatchTimeEntryBodySchema.parse(request.body ?? {});
+
+    const updated = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const existingRes = await client.query<{
+        id: string;
+        started_at: Date | string;
+        ended_at: Date | string | null;
+        clocked_minutes: number;
+        is_locked_for_payroll: boolean;
+        pay_period_id: string | null;
+      }>(
+        `SELECT id, started_at, ended_at, clocked_minutes, is_locked_for_payroll, pay_period_id
+         FROM tech_time_entries
+         WHERE shop_id = $1 AND id = $2
+         LIMIT 1
+         FOR UPDATE`,
+        [session.shopId, entryId],
+      );
+      const existing = existingRes.rows[0];
+      if (!existing) {
+        throw new ApiError(404, 'TIME_ENTRY_NOT_FOUND', 'Time entry not found');
+      }
+      if (existing.is_locked_for_payroll) {
+        throw new ApiError(
+          409,
+          'PAYROLL_ENTRY_LOCKED',
+          'Time entry is locked to a finalized payroll period; void the payroll period before editing',
+          { pay_period_id: existing.pay_period_id },
+        );
+      }
+
+      const nextStartedIso = body.started_at ?? toIso(existing.started_at);
+      const nextEndedIso =
+        body.ended_at !== undefined ? body.ended_at : toIsoOrNull(existing.ended_at);
+      if (nextEndedIso && Date.parse(nextEndedIso) < Date.parse(nextStartedIso)) {
+        throw new ApiError(400, 'INVALID_TIME_RANGE', 'ended_at must be on or after started_at');
+      }
+
+      const computedMinutes =
+        body.clocked_minutes !== undefined
+          ? body.clocked_minutes
+          : nextEndedIso
+            ? Math.max(0, Math.round((Date.parse(nextEndedIso) - Date.parse(nextStartedIso)) / 60_000))
+            : existing.clocked_minutes;
+
+      const updRes = await client.query<Record<string, unknown>>(
+        `UPDATE tech_time_entries
+         SET started_at = $2::timestamptz,
+             ended_at = $3::timestamptz,
+             clocked_minutes = $4,
+             override_reason = $5,
+             adjusted_by_user_id = $6
+         WHERE id = $1
+         RETURNING *`,
+        [
+          entryId,
+          nextStartedIso,
+          nextEndedIso,
+          computedMinutes,
+          body.override_reason,
+          session.userId,
+        ],
+      );
+
+      await appendAuditLog(client, {
+        shopId: session.shopId,
+        actorUserId: session.userId,
+        actorRole: session.roleCode,
+        entityType: 'tech_time_entry',
+        entityId: entryId,
+        action: 'BOOKKEEPER_PATCH_TIME_ENTRY',
+        before: {
+          started_at: toIso(existing.started_at),
+          ended_at: toIsoOrNull(existing.ended_at),
+          clocked_minutes: existing.clocked_minutes,
+        },
+        after: {
+          started_at: nextStartedIso,
+          ended_at: nextEndedIso,
+          clocked_minutes: computedMinutes,
+          override_reason: body.override_reason,
+        },
+        ipAddress: request.ip,
+      });
+
+      const row = updRes.rows[0]!;
+      return {
+        ...row,
+        clocked_minutes: toSafeNumber(row.clocked_minutes as string | number),
+        flagged_hours: Number(row.flagged_hours),
+      };
+    });
+
+    ctx.events.publish(session.shopId, 'payroll.updated', { kind: 'time_entry_patched', entryId });
+    return reply.send({ entry: updated });
+  });
+
+  app.post('/v1/payroll/time-entries', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+    requireRoles(session, ['OWNER', 'MANAGER', 'BOOKKEEPER']);
+    const body = BookkeeperCreateTimeEntryBodySchema.parse(request.body ?? {});
+
+    const created = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const empRes = await client.query<{ user_id: string }>(
+        `SELECT usr.user_id
+         FROM user_shop_roles usr
+         JOIN users u ON u.id = usr.user_id
+         WHERE usr.shop_id = $1 AND usr.user_id = $2 AND u.is_active = true
+         LIMIT 1`,
+        [session.shopId, body.user_id],
+      );
+      if (!empRes.rows[0]) {
+        throw new ApiError(404, 'EMPLOYEE_NOT_FOUND', 'Employee is not active in this shop');
+      }
+
+      const lockedRes = await client.query<{ id: string }>(
+        `SELECT id
+         FROM payroll_periods
+         WHERE shop_id = $1
+           AND status = 'LOCKED'
+           AND period_start_at <= $2::timestamptz
+           AND period_end_at > $2::timestamptz
+         LIMIT 1`,
+        [session.shopId, body.started_at],
+      );
+      if (lockedRes.rows[0]) {
+        throw new ApiError(
+          409,
+          'PAYROLL_ENTRY_LOCKED',
+          'This date falls inside a locked payroll period; void the payroll period before adding punches',
+          { pay_period_id: lockedRes.rows[0].id },
+        );
+      }
+
+      const mins = Math.max(
+        0,
+        Math.round((Date.parse(body.ended_at) - Date.parse(body.started_at)) / 60_000),
+      );
+      const insRes = await client.query<Record<string, unknown>>(
+        `INSERT INTO tech_time_entries (
+           shop_id, tech_user_id, entry_kind, started_at, ended_at,
+           clocked_minutes, flagged_hours, override_reason, adjusted_by_user_id
+         ) VALUES (
+           $1, $2, $3, $4::timestamptz, $5::timestamptz,
+           $6, 0.00, $7, $8
+         ) RETURNING *`,
+        [
+          session.shopId,
+          body.user_id,
+          body.entry_kind,
+          body.started_at,
+          body.ended_at,
+          mins,
+          body.override_reason,
+          session.userId,
+        ],
+      );
+
+      const row = insRes.rows[0]!;
+      await appendAuditLog(client, {
+        shopId: session.shopId,
+        actorUserId: session.userId,
+        actorRole: session.roleCode,
+        entityType: 'tech_time_entry',
+        entityId: String(row.id),
+        action: 'BOOKKEEPER_CREATE_TIME_ENTRY',
+        after: {
+          user_id: body.user_id,
+          entry_kind: body.entry_kind,
+          clocked_minutes: mins,
+          override_reason: body.override_reason,
+        },
+        ipAddress: request.ip,
+      });
+
+      return {
+        ...row,
+        clocked_minutes: toSafeNumber(row.clocked_minutes as string | number),
+        flagged_hours: Number(row.flagged_hours),
+      };
+    });
+
+    ctx.events.publish(session.shopId, 'payroll.updated', { kind: 'time_entry_created' });
+    return reply.code(201).send({ entry: created });
+  });
+
+  // ============================================================================
+  // 7. V1.26 PTO Profiles, Jan-1 Sick Reset, Vacation Accruals & Requests
+  // ============================================================================
+  app.get('/v1/payroll/pto/profiles', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+    requireRoles(session, ['OWNER', 'MANAGER', 'BOOKKEEPER']);
+
+    const out = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const data = await listShopPtoProfiles(client, session.shopId);
+      return {
+        profiles: data.profiles,
+        milestones: data.milestones,
+        sick_allow_rollover: data.policy.sick_allow_rollover,
+        sick_frontload_minutes: data.policy.sick_frontload_minutes,
+        local_today: data.localToday,
+      };
+    });
+
+    return reply.send(out);
+  });
+
+  app.put('/v1/payroll/pto/profiles', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+    requireRoles(session, ['OWNER', 'MANAGER', 'BOOKKEEPER']);
+    const body = UpsertEmployeePtoProfilesBodySchema.parse(request.body ?? {});
+
+    const out = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const clock = await loadShopClock(client, session.shopId);
+      const validMembers = await client.query<{ user_id: string }>(
+        `SELECT usr.user_id
+         FROM user_shop_roles usr
+         JOIN users u ON u.id = usr.user_id
+         WHERE usr.shop_id = $1 AND u.is_active = true AND usr.user_id = ANY($2::uuid[])`,
+        [session.shopId, body.profiles.map((p) => p.user_id)],
+      );
+      const validIds = new Set(validMembers.rows.map((r) => r.user_id));
+
+      for (const item of body.profiles) {
+        if (!validIds.has(item.user_id)) {
+          throw new ApiError(404, 'EMPLOYEE_NOT_FOUND', `Employee ${item.user_id} not found`);
+        }
+
+        await ensureEmployeePtoProfileRow(client, session.shopId, item.user_id, item.hire_date);
+        const curRes = await client.query<{
+          id: string;
+          hire_date: Date | string;
+          sick_balance_minutes: number;
+          vacation_balance_minutes: number;
+        }>(
+          `SELECT id, hire_date, sick_balance_minutes, vacation_balance_minutes
+           FROM employee_pto_profiles
+           WHERE shop_id = $1 AND user_id = $2
+           FOR UPDATE`,
+          [session.shopId, item.user_id],
+        );
+        const cur = curRes.rows[0]!;
+        const nextSick =
+          item.sick_balance_minutes !== undefined
+            ? item.sick_balance_minutes
+            : cur.sick_balance_minutes;
+        const nextVac =
+          item.vacation_balance_minutes !== undefined
+            ? item.vacation_balance_minutes
+            : cur.vacation_balance_minutes;
+
+        await client.query(
+          `UPDATE employee_pto_profiles
+           SET hire_date = $2::date,
+               sick_balance_minutes = $3,
+               vacation_balance_minutes = $4,
+               updated_at = now()
+           WHERE id = $1`,
+          [cur.id, item.hire_date, nextSick, nextVac],
+        );
+
+        const sickDelta = nextSick - cur.sick_balance_minutes;
+        if (sickDelta !== 0) {
+          await client.query(
+            `INSERT INTO pto_ledger_entries (
+               shop_id, user_id, pto_type, entry_kind, delta_minutes, balance_after_minutes,
+               effective_date, notes, created_by_user_id
+             ) VALUES (
+               $1, $2, 'SICK', 'BOOKKEEPER_ADJUSTMENT', $3, $4, $5::date, $6, $7
+             )`,
+            [
+              session.shopId,
+              item.user_id,
+              sickDelta,
+              nextSick,
+              clock.localToday,
+              item.adjustment_note?.trim() || 'Bookkeeper sick balance adjustment',
+              session.userId,
+            ],
+          );
+        }
+
+        const vacDelta = nextVac - cur.vacation_balance_minutes;
+        if (vacDelta !== 0) {
+          await client.query(
+            `INSERT INTO pto_ledger_entries (
+               shop_id, user_id, pto_type, entry_kind, delta_minutes, balance_after_minutes,
+               effective_date, notes, created_by_user_id
+             ) VALUES (
+               $1, $2, 'VACATION', 'BOOKKEEPER_ADJUSTMENT', $3, $4, $5::date, $6, $7
+             )`,
+            [
+              session.shopId,
+              item.user_id,
+              vacDelta,
+              nextVac,
+              clock.localToday,
+              item.adjustment_note?.trim() || 'Bookkeeper vacation balance adjustment',
+              session.userId,
+            ],
+          );
+        }
+
+        await appendAuditLog(client, {
+          shopId: session.shopId,
+          actorUserId: session.userId,
+          actorRole: session.roleCode,
+          entityType: 'employee_pto_profile',
+          entityId: cur.id,
+          action: 'UPSERT_PTO_PROFILE',
+          before: {
+            hire_date: toDateStr(cur.hire_date),
+            sick_balance_minutes: cur.sick_balance_minutes,
+            vacation_balance_minutes: cur.vacation_balance_minutes,
+          },
+          after: {
+            hire_date: item.hire_date,
+            sick_balance_minutes: nextSick,
+            vacation_balance_minutes: nextVac,
+          },
+          ipAddress: request.ip,
+        });
+      }
+
+      const refreshed = await listShopPtoProfiles(client, session.shopId);
+      return {
+        profiles: refreshed.profiles,
+        milestones: refreshed.milestones,
+        sick_allow_rollover: refreshed.policy.sick_allow_rollover,
+        sick_frontload_minutes: refreshed.policy.sick_frontload_minutes,
+        local_today: refreshed.localToday,
+      };
+    });
+
+    ctx.events.publish(session.shopId, 'payroll.updated', { kind: 'pto_profiles_updated' });
+    return reply.send(out);
+  });
+
+  app.post('/v1/payroll/pto/run-jan1-sick-reset', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+    requireRoles(session, ['OWNER', 'MANAGER', 'BOOKKEEPER']);
+    const body = RunJan1SickResetBodySchema.parse(request.body ?? {});
+
+    const out = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const { localToday, policy } = await loadPtoPolicyForShop(client, session.shopId);
+      const targetYear = body.year ?? Number(localToday.slice(0, 4));
+      const jan1Date = `${targetYear}-${String(policy.sick_reset_month).padStart(2, '0')}-${String(policy.sick_reset_day).padStart(2, '0')}`;
+
+      const members = await client.query<{ user_id: string }>(
+        `SELECT DISTINCT usr.user_id
+         FROM user_shop_roles usr
+         JOIN users u ON u.id = usr.user_id
+         WHERE usr.shop_id = $1 AND u.is_active = true`,
+        [session.shopId],
+      );
+
+      let grantedCount = 0;
+      let skippedCount = 0;
+      let totalExpiredMinutes = 0;
+      let totalGrantedMinutes = 0;
+
+      for (const m of members.rows) {
+        await ensureEmployeePtoProfileRow(client, session.shopId, m.user_id, localToday);
+        const profRes = await client.query<{
+          id: string;
+          sick_balance_minutes: number;
+          sick_annual_grant_minutes: number | null;
+          last_sick_reset_year: number | null;
+        }>(
+          `SELECT id, sick_balance_minutes, sick_annual_grant_minutes, last_sick_reset_year
+           FROM employee_pto_profiles
+           WHERE shop_id = $1 AND user_id = $2
+           FOR UPDATE`,
+          [session.shopId, m.user_id],
+        );
+        const prof = profRes.rows[0]!;
+        if (prof.last_sick_reset_year !== null && prof.last_sick_reset_year >= targetYear) {
+          skippedCount += 1;
+          continue;
+        }
+
+        const reset = computeJan1SickReset({
+          currentBalanceMinutes: BigInt(Math.max(0, prof.sick_balance_minutes)),
+          frontloadMinutes: BigInt(
+            prof.sick_annual_grant_minutes ?? policy.sick_frontload_minutes,
+          ),
+          allowRollover: policy.sick_allow_rollover,
+        });
+
+        if (reset.expiredMinutes > 0n) {
+          await client.query(
+            `INSERT INTO pto_ledger_entries (
+               shop_id, user_id, pto_type, entry_kind, delta_minutes, balance_after_minutes,
+               effective_date, notes, created_by_user_id
+             ) VALUES (
+               $1, $2, 'SICK', 'ANNUAL_RESET', $3, 0, $4::date, $5, $6
+             )`,
+            [
+              session.shopId,
+              m.user_id,
+              -Number(reset.expiredMinutes),
+              jan1Date,
+              `Jan 1 (${targetYear}) unused sick leave expired (zero carryover)`,
+              session.userId,
+            ],
+          );
+          totalExpiredMinutes += Number(reset.expiredMinutes);
+        }
+
+        await client.query(
+          `INSERT INTO pto_ledger_entries (
+             shop_id, user_id, pto_type, entry_kind, delta_minutes, balance_after_minutes,
+             effective_date, notes, created_by_user_id
+           ) VALUES (
+             $1, $2, 'SICK', 'ANNUAL_RESET', $3, $4, $5::date, $6, $7
+           )`,
+          [
+            session.shopId,
+            m.user_id,
+            Number(reset.grantedMinutes),
+            Number(reset.nextBalanceMinutes),
+            jan1Date,
+            `CA Paid Sick Leave Jan 1 (${targetYear}) front-load grant`,
+            session.userId,
+          ],
+        );
+
+        await client.query(
+          `UPDATE employee_pto_profiles
+           SET sick_balance_minutes = $2,
+               last_sick_reset_year = $3,
+               updated_at = now()
+           WHERE id = $1`,
+          [prof.id, Number(reset.nextBalanceMinutes), targetYear],
+        );
+
+        grantedCount += 1;
+        totalGrantedMinutes += Number(reset.grantedMinutes);
+      }
+
+      await appendAuditLog(client, {
+        shopId: session.shopId,
+        actorUserId: session.userId,
+        actorRole: session.roleCode,
+        entityType: 'pto_ledger_entry',
+        entityId: session.shopId,
+        action: 'RUN_JAN1_SICK_RESET',
+        after: {
+          year: targetYear,
+          granted_count: grantedCount,
+          skipped_count: skippedCount,
+          total_expired_minutes: totalExpiredMinutes,
+          total_granted_minutes: totalGrantedMinutes,
+        },
+        ipAddress: request.ip,
+      });
+
+      const refreshed = await listShopPtoProfiles(client, session.shopId);
+      return {
+        year: targetYear,
+        granted_count: grantedCount,
+        skipped_count: skippedCount,
+        total_expired_minutes: totalExpiredMinutes,
+        total_granted_minutes: totalGrantedMinutes,
+        profiles: refreshed.profiles,
+      };
+    });
+
+    ctx.events.publish(session.shopId, 'payroll.updated', { kind: 'jan1_sick_reset' });
+    return reply.send(out);
+  });
+
+  app.post('/v1/payroll/pto/accrue-vacation', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+    requireRoles(session, ['OWNER', 'MANAGER', 'BOOKKEEPER']);
+    const body = AccrueVacationBodySchema.parse(request.body ?? {});
+
+    const out = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const { localToday, policy } = await loadPtoPolicyForShop(client, session.shopId);
+      const asOf = body.as_of_date ?? localToday;
+      const win = computeMonFriWeekAndPayday(asOf, policy.payday_offset_days);
+      const weekEnd = win.periodEndYmd;
+      const year = Number(weekEnd.slice(0, 4));
+      const dayOfYear = Math.max(
+        1,
+        Math.floor(
+          (Date.parse(`${weekEnd}T00:00:00Z`) - Date.parse(`${year}-01-01T00:00:00Z`)) /
+            86_400_000,
+        ) + 1,
+      );
+      const weeksCompletedInYear = Math.min(52, Math.max(1, Math.ceil(dayOfYear / 7)));
+      const tierInputs = policy.vacation_milestones.map((m) => ({
+        minYears: m.min_years,
+        annualHours: m.annual_hours,
+      }));
+      const capBps =
+        policy.vacation_cap_multiplier_bps !== null
+          ? BigInt(policy.vacation_cap_multiplier_bps)
+          : null;
+
+      const members = await client.query<{ user_id: string }>(
+        `SELECT DISTINCT usr.user_id
+         FROM user_shop_roles usr
+         JOIN users u ON u.id = usr.user_id
+         WHERE usr.shop_id = $1 AND u.is_active = true`,
+        [session.shopId],
+      );
+
+      let accruedCount = 0;
+      let skippedCount = 0;
+      let totalAccruedMinutes = 0;
+
+      for (const m of members.rows) {
+        await ensureEmployeePtoProfileRow(client, session.shopId, m.user_id, localToday);
+        const profRes = await client.query<{
+          id: string;
+          hire_date: Date | string;
+          vacation_balance_minutes: number;
+          vacation_annual_override_minutes: number | null;
+          last_vacation_accrued_week: Date | string | null;
+        }>(
+          `SELECT id, hire_date, vacation_balance_minutes,
+                  vacation_annual_override_minutes, last_vacation_accrued_week
+           FROM employee_pto_profiles
+           WHERE shop_id = $1 AND user_id = $2
+           FOR UPDATE`,
+          [session.shopId, m.user_id],
+        );
+        const prof = profRes.rows[0]!;
+        const lastWeek = prof.last_vacation_accrued_week
+          ? toDateStr(prof.last_vacation_accrued_week)
+          : null;
+        if (lastWeek && lastWeek >= weekEnd) {
+          skippedCount += 1;
+          continue;
+        }
+
+        const hireDate = toDateStr(prof.hire_date);
+        const tier = resolveVacationMilestoneTier(hireDate, weekEnd, tierInputs);
+        const annualMinutes = BigInt(
+          prof.vacation_annual_override_minutes ?? tier.annualHours * 60,
+        );
+
+        const ytdRes = await client.query<{ ytd_minutes: string }>(
+          `SELECT COALESCE(SUM(delta_minutes), 0)::text AS ytd_minutes
+           FROM pto_ledger_entries
+           WHERE shop_id = $1
+             AND user_id = $2
+             AND pto_type = 'VACATION'
+             AND entry_kind = 'WEEKLY_ACCRUAL'
+             AND EXTRACT(YEAR FROM effective_date)::int = $3`,
+          [session.shopId, m.user_id, year],
+        );
+        const alreadyAccruedYtd = BigInt(Math.max(0, Number(ytdRes.rows[0]?.ytd_minutes ?? '0')));
+
+        const acc = computeWeeklyVacationAccrualMinutes({
+          annualMinutes,
+          weeksCompletedInYear,
+          alreadyAccruedYtdMinutes: alreadyAccruedYtd,
+          currentBalanceMinutes: BigInt(Math.max(0, prof.vacation_balance_minutes)),
+          capMultiplierBps: capBps,
+        });
+
+        if (acc.accrualMinutes > 0n) {
+          await client.query(
+            `INSERT INTO pto_ledger_entries (
+               shop_id, user_id, pto_type, entry_kind, delta_minutes, balance_after_minutes,
+               effective_date, notes, created_by_user_id
+             ) VALUES (
+               $1, $2, 'VACATION', 'WEEKLY_ACCRUAL', $3, $4, $5::date, $6, $7
+             )`,
+            [
+              session.shopId,
+              m.user_id,
+              Number(acc.accrualMinutes),
+              Number(acc.nextBalanceMinutes),
+              weekEnd,
+              `Weekly vacation accrual (week ${weeksCompletedInYear}/52, ${tier.completedYears}y tenure -> ${tier.annualHours}h/yr)`,
+              session.userId,
+            ],
+          );
+          totalAccruedMinutes += Number(acc.accrualMinutes);
+          accruedCount += 1;
+        } else {
+          skippedCount += 1;
+        }
+
+        await client.query(
+          `UPDATE employee_pto_profiles
+           SET vacation_balance_minutes = $2,
+               last_vacation_accrued_week = $3::date,
+               updated_at = now()
+           WHERE id = $1`,
+          [prof.id, Number(acc.nextBalanceMinutes), weekEnd],
+        );
+      }
+
+      const refreshed = await listShopPtoProfiles(client, session.shopId);
+      return {
+        as_of_date: asOf,
+        week_end: weekEnd,
+        weeks_completed_in_year: weeksCompletedInYear,
+        accrued_count: accruedCount,
+        skipped_count: skippedCount,
+        total_accrued_minutes: totalAccruedMinutes,
+        profiles: refreshed.profiles,
+      };
+    });
+
+    ctx.events.publish(session.shopId, 'payroll.updated', { kind: 'vacation_accrued' });
+    return reply.send(out);
+  });
+
+  app.get('/v1/payroll/pto/requests', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+    requireRoles(session, ['OWNER', 'MANAGER', 'BOOKKEEPER']);
+    const query = request.query as { status?: string; user_id?: string };
+
+    const requests = await runTenantTx(ctx, session.shopId, session.userId, (client) =>
+      listShopPtoRequests(client, session.shopId, {
+        status: query.status?.trim() || undefined,
+        userId: query.user_id?.trim() || undefined,
+      }),
+    );
+
+    return reply.send({ requests });
+  });
+
+  app.post('/v1/payroll/pto/requests/:id/decision', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+    requireRoles(session, ['OWNER', 'MANAGER', 'BOOKKEEPER']);
+    const { id } = request.params as { id: string };
+    const body = DecisionPtoRequestBodySchema.parse(request.body ?? {});
+
+    const out = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      // Gate 1 Catch #2: lock BOTH pto_requests AND employee_pto_profiles FOR UPDATE
+      const reqRes = await client.query<{
+        id: string;
+        user_id: string;
+        pto_type: string;
+        start_date: Date | string;
+        requested_minutes: number;
+        status: string;
+      }>(
+        `SELECT id, user_id, pto_type, start_date, requested_minutes, status
+         FROM pto_requests
+         WHERE shop_id = $1 AND id = $2
+         LIMIT 1
+         FOR UPDATE`,
+        [session.shopId, id],
+      );
+      const reqRow = reqRes.rows[0];
+      if (!reqRow) {
+        throw new ApiError(404, 'PTO_REQUEST_NOT_FOUND', 'PTO request not found');
+      }
+      if (reqRow.status !== 'PENDING') {
+        throw new ApiError(
+          409,
+          'PTO_REQUEST_NOT_PENDING',
+          `PTO request is already in status ${reqRow.status}`,
+        );
+      }
+
+      const { localToday, policy } = await loadPtoPolicyForShop(client, session.shopId);
+      await ensureEmployeePtoProfileRow(client, session.shopId, reqRow.user_id, localToday);
+      const profRes = await client.query<{
+        id: string;
+        hire_date: Date | string;
+        sick_balance_minutes: number;
+        vacation_balance_minutes: number;
+      }>(
+        `SELECT id, hire_date, sick_balance_minutes, vacation_balance_minutes
+         FROM employee_pto_profiles
+         WHERE shop_id = $1 AND user_id = $2
+         LIMIT 1
+         FOR UPDATE`,
+        [session.shopId, reqRow.user_id],
+      );
+      const prof = profRes.rows[0]!;
+      const requestDate = toDateStr(reqRow.start_date);
+
+      if (body.decision === 'DENY') {
+        await client.query(
+          `UPDATE pto_requests
+           SET status = 'DENIED',
+               decision_notes = $2,
+               reviewed_by_user_id = $3,
+               reviewed_at = now(),
+               updated_at = now()
+           WHERE id = $1`,
+          [id, body.review_note ?? null, session.userId],
+        );
+      } else {
+        if (reqRow.pto_type === 'SICK') {
+          const hireDate = toDateStr(prof.hire_date);
+          const eligibleDate = new Date(`${hireDate}T00:00:00Z`);
+          eligibleDate.setUTCDate(eligibleDate.getUTCDate() + policy.sick_waiting_period_days);
+          const eligibleYmd = eligibleDate.toISOString().slice(0, 10);
+          if (requestDate < eligibleYmd) {
+            throw new ApiError(
+              422,
+              'PTO_SICK_WAITING_PERIOD',
+              `Employee is not eligible for Paid Sick Leave until ${eligibleYmd}`,
+            );
+          }
+        }
+
+        const isSick = reqRow.pto_type === 'SICK';
+        const curBal = isSick ? prof.sick_balance_minutes : prof.vacation_balance_minutes;
+        if (curBal < reqRow.requested_minutes) {
+          throw new ApiError(
+            422,
+            'INSUFFICIENT_PTO_BALANCE',
+            `Insufficient ${reqRow.pto_type.toLowerCase()} balance (${(curBal / 60).toFixed(2)}h available vs ${(reqRow.requested_minutes / 60).toFixed(2)}h requested)`,
+          );
+        }
+        const nextBal = curBal - reqRow.requested_minutes;
+
+        if (isSick) {
+          await client.query(
+            `UPDATE employee_pto_profiles SET sick_balance_minutes = $2, updated_at = now() WHERE id = $1`,
+            [prof.id, nextBal],
+          );
+        } else {
+          await client.query(
+            `UPDATE employee_pto_profiles SET vacation_balance_minutes = $2, updated_at = now() WHERE id = $1`,
+            [prof.id, nextBal],
+          );
+        }
+
+        await client.query(
+          `INSERT INTO pto_ledger_entries (
+             shop_id, user_id, pto_type, entry_kind, delta_minutes, balance_after_minutes,
+             pto_request_id, effective_date, notes, created_by_user_id
+           ) VALUES (
+             $1, $2, $3, 'REQUEST_DEDUCTION', $4, $5, $6, $7::date, $8, $9
+           )`,
+          [
+            session.shopId,
+            reqRow.user_id,
+            reqRow.pto_type,
+            -reqRow.requested_minutes,
+            nextBal,
+            id,
+            requestDate,
+            body.review_note?.trim() || `Approved ${reqRow.pto_type.toLowerCase()} request`,
+            session.userId,
+          ],
+        );
+
+        await client.query(
+          `UPDATE pto_requests
+           SET status = 'APPROVED',
+               decision_notes = $2,
+               reviewed_by_user_id = $3,
+               reviewed_at = now(),
+               updated_at = now()
+           WHERE id = $1`,
+          [id, body.review_note ?? null, session.userId],
+        );
+      }
+
+      await appendAuditLog(client, {
+        shopId: session.shopId,
+        actorUserId: session.userId,
+        actorRole: session.roleCode,
+        entityType: 'pto_request',
+        entityId: id,
+        action: body.decision === 'APPROVE' ? 'APPROVE_PTO_REQUEST' : 'DENY_PTO_REQUEST',
+        after: {
+          decision: body.decision,
+          review_note: body.review_note ?? null,
+          requested_minutes: reqRow.requested_minutes,
+        },
+        ipAddress: request.ip,
+      });
+
+      const list = await listShopPtoRequests(client, session.shopId);
+      const updatedReq = list.find((r) => r.id === id)!;
+      const profilesData = await listShopPtoProfiles(client, session.shopId);
+      return { request: updatedReq, profiles: profilesData.profiles };
+    });
+
+    ctx.events.publish(session.shopId, 'payroll.updated', {
+      kind: 'pto_request_decided',
+      requestId: id,
+    });
+    return reply.send(out);
+  });
+
+  // ============================================================================
+  // 8. V1.26 ADP RUN CSV (w/ SICK & VAC Codes) & QBD Payroll Journal
+  // ============================================================================
+  app.get('/v1/payroll/periods/:id/adp.csv', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+    requireRoles(session, ['OWNER', 'MANAGER', 'BOOKKEEPER']);
+    const { id } = request.params as { id: string };
+
+    const out = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const { settings } = await loadShopPayrollSettings(client, session.shopId);
+      const detail = await loadPeriodDetail(client, session.shopId, id);
+      const csv = formatPayrollPeriodAdpV126Csv(detail.period, detail.lines, settings);
+
+      if (detail.period.status !== 'VOIDED') {
+        await client.query(
+          `UPDATE payroll_periods
+           SET last_exported_at = now(),
+               last_export_provider = 'ADP',
+               updated_at = now()
+           WHERE id = $1`,
+          [id],
+        );
+      }
+
+      await appendAuditLog(client, {
+        shopId: session.shopId,
+        actorUserId: session.userId,
+        actorRole: session.roleCode,
+        entityType: 'payroll_period',
+        entityId: id,
+        action: 'EXPORT_PAYROLL_ADP_V126_CSV',
+        after: { employee_count: detail.lines.length },
+        ipAddress: request.ip,
+      });
+
+      return {
+        csv,
+        filename: `openmechanic-adp-payroll-${detail.period.period_start}-to-${detail.period.period_end}.csv`,
+      };
+    });
+
+    return reply
+      .header('Content-Type', 'text/csv; charset=utf-8')
+      .header('Content-Disposition', `attachment; filename="${out.filename}"`)
+      .header('X-OpenMechanic-Payroll-Notice', PAYROLL_STATUTORY_DISCLAIMER)
+      .send(out.csv);
+  });
+
+  app.get('/v1/payroll/periods/:id/qbd-journal', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+    requireRoles(session, ['OWNER', 'MANAGER', 'BOOKKEEPER']);
+    const { id } = request.params as { id: string };
+    const query = request.query as { format?: string };
+
+    const out = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const { settings } = await loadShopPayrollSettings(client, session.shopId);
+      const closeoutExt = await loadCloseoutSettings(client, session.shopId);
+      const detail = await loadPeriodDetail(client, session.shopId, id);
+      const paydayDate = addCalendarDays(detail.period.period_end, settings.payday_offset_days);
+
+      let techWagesCents = 0n;
+      let staffWagesCents = 0n;
+      let ptoExpenseCents = 0n;
+      let totalGrossCents = 0n;
+
+      for (const line of detail.lines) {
+        const lineGross = BigInt(line.gross_pay_cents);
+        const linePto = BigInt(line.sick_pay_cents ?? 0) + BigInt(line.vacation_pay_cents ?? 0);
+        const regularWages = maxBigInt(0n, lineGross - linePto);
+        totalGrossCents += lineGross;
+        ptoExpenseCents += linePto;
+        if (line.role_code === 'TECH') {
+          techWagesCents += regularWages;
+        } else {
+          staffWagesCents += regularWages;
+        }
+      }
+
+      const journalLines: Array<{
+        account_name: string;
+        memo: string;
+        debit_cents: number;
+        credit_cents: number;
+      }> = [];
+
+      const wageAcct = closeoutExt.qbd_payroll_wage_account;
+      const ptoAcct = closeoutExt.qbd_payroll_pto_account;
+      const liabilityAcct = closeoutExt.qbd_payroll_liability_account;
+
+      if (techWagesCents > 0n) {
+        journalLines.push({
+          account_name: `${wageAcct} - Technicians`,
+          memo: `Pay period ${detail.period.period_start} to ${detail.period.period_end} (Tech Wages & Piece-Rate)`,
+          debit_cents: Number(techWagesCents),
+          credit_cents: 0,
+        });
+      }
+      if (staffWagesCents > 0n) {
+        journalLines.push({
+          account_name: `${wageAcct} - Advisors & Counter`,
+          memo: `Pay period ${detail.period.period_start} to ${detail.period.period_end} (Counter, Advisor & Bookkeeper Wages)`,
+          debit_cents: Number(staffWagesCents),
+          credit_cents: 0,
+        });
+      }
+      if (ptoExpenseCents > 0n) {
+        journalLines.push({
+          account_name: ptoAcct,
+          memo: `Paid Sick Leave & Earned Vacation used (${detail.period.period_start} to ${detail.period.period_end})`,
+          debit_cents: Number(ptoExpenseCents),
+          credit_cents: 0,
+        });
+      }
+      if (totalGrossCents > 0n) {
+        journalLines.push({
+          account_name: liabilityAcct,
+          memo: `Gross payroll liability for payday ${paydayDate} (ADP RUN batch)`,
+          debit_cents: 0,
+          credit_cents: Number(totalGrossCents),
+        });
+      }
+
+      const totalDebits = techWagesCents + staffWagesCents + ptoExpenseCents;
+      const payload = QbdPayrollJournalResponseSchema.parse({
+        payroll_period_id: detail.period.id,
+        period_start: detail.period.period_start,
+        period_end: detail.period.period_end,
+        payday_date: paydayDate,
+        status: detail.period.status,
+        total_debits_cents: Number(totalDebits),
+        total_credits_cents: Number(totalGrossCents),
+        balanced: true,
+        lines: journalLines,
+      });
+
+      return { payload, detail };
+    });
+
+    if (query.format === 'iif') {
+      const [y, m, d] = out.payload.payday_date.split('-');
+      const mmDdYyyy = `${m}/${d}/${y}`;
+      const docNum = `PAY-${out.payload.period_end.replace(/-/g, '')}`;
+      const iifRows: string[] = [
+        '!TRNS\tTRNSID\tTRNSTYPE\tDATE\tACCNT\tNAME\tAMOUNT\tDOCNUM\tMEMO',
+        '!SPL\tSPLID\tTRNSTYPE\tDATE\tACCNT\tNAME\tAMOUNT\tDOCNUM\tMEMO',
+        '!ENDTRNS',
+      ];
+      if (out.payload.lines.length >= 2) {
+        const first = out.payload.lines[0]!;
+        const firstSigned = BigInt(first.debit_cents) - BigInt(first.credit_cents);
+        iifRows.push(
+          [
+            'TRNS',
+            '',
+            'GENERAL JOURNAL',
+            mmDdYyyy,
+            sanitizeIifField(first.account_name),
+            '',
+            formatCentsAsDollars(firstSigned),
+            docNum,
+            sanitizeIifField(first.memo),
+          ].join('\t'),
+        );
+        for (const l of out.payload.lines.slice(1)) {
+          const signed = BigInt(l.debit_cents) - BigInt(l.credit_cents);
+          iifRows.push(
+            [
+              'SPL',
+              '',
+              'GENERAL JOURNAL',
+              mmDdYyyy,
+              sanitizeIifField(l.account_name),
+              '',
+              formatCentsAsDollars(signed),
+              docNum,
+              sanitizeIifField(l.memo),
+            ].join('\t'),
+          );
+        }
+        iifRows.push('ENDTRNS');
+      }
+      return reply
+        .header('Content-Type', 'text/plain; charset=utf-8')
+        .header(
+          'Content-Disposition',
+          `attachment; filename="openmechanic-qbd-payroll-${out.payload.period_end}.iif"`,
+        )
+        .send(`${iifRows.join('\r\n')}\r\n`);
+    }
+
+    return reply.send(out.payload);
   });
 }

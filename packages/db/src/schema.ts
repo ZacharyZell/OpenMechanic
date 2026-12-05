@@ -1846,6 +1846,22 @@ export const shopPayrollSettings = pgTable('shop_payroll_settings', {
   defaultExportProvider: text('default_export_provider').notNull().default('GUSTO'),
   adpCompanyCode: text('adp_company_code'),
   adpBatchId: text('adp_batch_id'),
+  paydayDayOfWeek: smallint('payday_day_of_week').notNull().default(5),
+  ptoSickAnnualMinutes: integer('pto_sick_annual_minutes').notNull().default(2400),
+  ptoVacationAccrualMode: text('pto_vacation_accrual_mode').notNull().default('MILESTONE_ANNUAL'),
+  ptoVacationTiersJsonb: jsonb('pto_vacation_tiers_jsonb')
+    .notNull()
+    .default([
+      { minMonths: 0, maxMonths: 23, annualHours: 40 },
+      { minMonths: 24, maxMonths: 59, annualHours: 80 },
+      { minMonths: 60, maxMonths: null, annualHours: 120 },
+    ]),
+  ptoRequireApprovalForAdp: boolean('pto_require_approval_for_adp').notNull().default(true),
+  adpRegularCode: text('adp_regular_code').notNull().default('REG'),
+  adpOvertimeCode: text('adp_overtime_code').notNull().default('OT'),
+  adpSickCode: text('adp_sick_code').notNull().default('SICK'),
+  adpVacationCode: text('adp_vacation_code').notNull().default('VAC'),
+  adpPtoOtherCode: text('adp_pto_other_code').notNull().default('PTO'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
@@ -1972,6 +1988,10 @@ export const payrollPeriodLines = pgTable('payroll_period_lines', {
     onDelete: 'restrict',
   }),
   adjustedAt: timestamp('adjusted_at', { withTimezone: true }),
+  sickMinutesUsed: integer('sick_minutes_used').notNull().default(0),
+  vacationMinutesUsed: integer('vacation_minutes_used').notNull().default(0),
+  sickPayCents: bigint('sick_pay_cents', { mode: 'bigint' }).notNull().default(0n),
+  vacationPayCents: bigint('vacation_pay_cents', { mode: 'bigint' }).notNull().default(0n),
   grossPayCents: bigint('gross_pay_cents', { mode: 'bigint' }).notNull().default(0n),
   jobBreakdownJsonb: jsonb('job_breakdown_jsonb').notNull().default([]),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -2604,5 +2624,146 @@ export const kioskWalkaroundPhotos = pgTable('kiosk_walkaround_photos', {
   mimeType: text('mime_type').notNull(),
   byteSize: integer('byte_size').notNull(),
   blobBytes: bytea('blob_bytes').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+// ============================================================================
+// 33. V1.26 Bookkeeper Daily Closeout, CA CDTFA Sales Tax & Weekly Mon-Fri ADP/PTO
+// ============================================================================
+
+export const shopCloseoutSettings = pgTable('shop_closeout_settings', {
+  shopId: uuid('shop_id')
+    .primaryKey()
+    .references(() => shops.id, { onDelete: 'cascade' }),
+  qbdDepositBankAccount: text('qbd_deposit_bank_account').notNull().default('Checking'),
+  qbdUndepositedFundsAccount: text('qbd_undeposited_funds_account')
+    .notNull()
+    .default('Undeposited Funds'),
+  qbdClearingAccount: text('qbd_clearing_account').notNull().default('OpenMechanic Daily Clearing'),
+  qbdPartsCogsAccount: text('qbd_parts_cogs_account').notNull().default('Cost of Goods Sold:Parts'),
+  qbdInventoryAssetAccount: text('qbd_inventory_asset_account').notNull().default('Inventory Asset'),
+  qbdPayrollWageAccount: text('qbd_payroll_wage_account')
+    .notNull()
+    .default('Payroll Expenses:Wages'),
+  qbdPayrollPtoAccount: text('qbd_payroll_pto_account')
+    .notNull()
+    .default('Payroll Expenses:PTO & Sick'),
+  qbdPayrollLiabilityAccount: text('qbd_payroll_liability_account')
+    .notNull()
+    .default('Payroll Liabilities'),
+  enableIifCogsSplit: boolean('enable_iif_cogs_split').notNull().default(true),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const dailyCloseoutBatches = pgTable('daily_closeout_batches', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id, { onDelete: 'cascade' }),
+  businessDate: date('business_date').notNull(),
+  status: text('status').notNull().default('OPEN'),
+  roCount: integer('ro_count').notNull().default(0),
+  cardSettledCents: bigint('card_settled_cents', { mode: 'bigint' }).notNull().default(0n),
+  cashSettledCents: bigint('cash_settled_cents', { mode: 'bigint' }).notNull().default(0n),
+  checkSettledCents: bigint('check_settled_cents', { mode: 'bigint' }).notNull().default(0n),
+  achSettledCents: bigint('ach_settled_cents', { mode: 'bigint' }).notNull().default(0n),
+  fleetArChargedCents: bigint('fleet_ar_charged_cents', { mode: 'bigint' }).notNull().default(0n),
+  warrantyEscCents: bigint('warranty_esc_cents', { mode: 'bigint' }).notNull().default(0n),
+  tipsCents: bigint('tips_cents', { mode: 'bigint' }).notNull().default(0n),
+  salesTaxCents: bigint('sales_tax_cents', { mode: 'bigint' }).notNull().default(0n),
+  partsCogsCents: bigint('parts_cogs_cents', { mode: 'bigint' }).notNull().default(0n),
+  countedCashCents: bigint('counted_cash_cents', { mode: 'bigint' }),
+  cashVarianceCents: bigint('cash_variance_cents', { mode: 'bigint' }).notNull().default(0n),
+  notes: text('notes'),
+  closedByUserId: uuid('closed_by_user_id').references(() => users.id, { onDelete: 'restrict' }),
+  closedAt: timestamp('closed_at', { withTimezone: true }),
+  reopenedByUserId: uuid('reopened_by_user_id').references(() => users.id, { onDelete: 'restrict' }),
+  reopenedAt: timestamp('reopened_at', { withTimezone: true }),
+  reopenReason: text('reopen_reason'),
+  lastIifExportedAt: timestamp('last_iif_exported_at', { withTimezone: true }),
+  version: integer('version').notNull().default(1),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const roBookkeeperAudits = pgTable('ro_bookkeeper_audits', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id, { onDelete: 'cascade' }),
+  roId: uuid('ro_id')
+    .notNull()
+    .references(() => repairOrders.id, { onDelete: 'cascade' }),
+  businessDate: date('business_date').notNull(),
+  auditStatus: text('audit_status').notNull().default('PENDING'),
+  flagReason: text('flag_reason'),
+  auditedByUserId: uuid('audited_by_user_id').references(() => users.id, { onDelete: 'restrict' }),
+  auditedAt: timestamp('audited_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const employeePtoProfiles = pgTable('employee_pto_profiles', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id, { onDelete: 'cascade' }),
+  userId: uuid('user_id')
+    .notNull()
+    .references(() => users.id, { onDelete: 'cascade' }),
+  hireDate: date('hire_date').notNull(),
+  sickBalanceMinutes: integer('sick_balance_minutes').notNull().default(0),
+  vacationBalanceMinutes: integer('vacation_balance_minutes').notNull().default(0),
+  sickAnnualGrantMinutes: integer('sick_annual_grant_minutes'),
+  vacationAnnualOverrideMinutes: integer('vacation_annual_override_minutes'),
+  lastSickResetYear: integer('last_sick_reset_year'),
+  lastVacationAccruedWeek: date('last_vacation_accrued_week'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const ptoRequests = pgTable('pto_requests', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id, { onDelete: 'cascade' }),
+  userId: uuid('user_id')
+    .notNull()
+    .references(() => users.id, { onDelete: 'cascade' }),
+  ptoType: text('pto_type').notNull(),
+  startDate: date('start_date').notNull(),
+  endDate: date('end_date').notNull(),
+  requestedMinutes: integer('requested_minutes').notNull(),
+  status: text('status').notNull().default('PENDING'),
+  reason: text('reason'),
+  decisionNotes: text('decision_notes'),
+  reviewedByUserId: uuid('reviewed_by_user_id').references(() => users.id, { onDelete: 'restrict' }),
+  reviewedAt: timestamp('reviewed_at', { withTimezone: true }),
+  appliedPayrollPeriodId: uuid('applied_payroll_period_id').references(() => payrollPeriods.id, {
+    onDelete: 'restrict',
+  }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const ptoLedgerEntries = pgTable('pto_ledger_entries', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  shopId: uuid('shop_id')
+    .notNull()
+    .references(() => shops.id, { onDelete: 'cascade' }),
+  userId: uuid('user_id')
+    .notNull()
+    .references(() => users.id, { onDelete: 'cascade' }),
+  ptoType: text('pto_type').notNull(),
+  entryKind: text('entry_kind').notNull(),
+  deltaMinutes: integer('delta_minutes').notNull(),
+  balanceAfterMinutes: integer('balance_after_minutes').notNull(),
+  ptoRequestId: uuid('pto_request_id').references(() => ptoRequests.id, { onDelete: 'restrict' }),
+  payrollPeriodId: uuid('payroll_period_id').references(() => payrollPeriods.id, {
+    onDelete: 'restrict',
+  }),
+  effectiveDate: date('effective_date').notNull(),
+  notes: text('notes'),
+  createdByUserId: uuid('created_by_user_id').references(() => users.id, { onDelete: 'restrict' }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });

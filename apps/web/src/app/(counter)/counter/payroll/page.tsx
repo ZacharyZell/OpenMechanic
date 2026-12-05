@@ -5,10 +5,12 @@ import Link from 'next/link';
 import {
   AlertTriangle,
   Banknote,
+  CalendarDays,
   CalendarPlus,
   CheckCircle2,
   ClipboardList,
   FileDown,
+  Gift,
   Lock,
   Play,
   Printer,
@@ -25,6 +27,9 @@ import { useCounterShell } from '@/components/counter/CounterShell';
 import { PayrollSettingsModal } from '@/components/counter/payroll/PayrollSettingsModal';
 import { PayPlanEditorModal } from '@/components/counter/payroll/PayPlanEditorModal';
 import { PrintablePayStubModal } from '@/components/counter/payroll/PrintablePayStubModal';
+import { TimecardGridTab } from '@/components/counter/payroll/TimecardGridTab';
+import { PtoMilestonesTab } from '@/components/counter/payroll/PtoMilestonesTab';
+import { QbdPayrollJournalCard } from '@/components/counter/payroll/QbdPayrollJournalCard';
 import { SelfServiceStubsPanel } from '@/components/payroll/SelfServiceStubsPanel';
 import {
   ApiError,
@@ -34,9 +39,11 @@ import {
   type PayrollPeriod,
   type PayrollPeriodDetailResponse,
   type PayrollPeriodLine,
+  type PayrollPeriodLineV126,
   type PayrollTeamPlanMember,
-  type ShopPayrollSettings,
-  type UpdateShopPayrollSettingsBody,
+  type ShopPayrollSettingsResponse,
+  type ShopPayrollV126Settings,
+  type UpdateShopPayrollV126SettingsBody,
   type UpsertEmployeePayPlanItem,
 } from '@/lib/api-client';
 import {
@@ -54,15 +61,33 @@ import {
   parseDollarsToCentsInt,
 } from '@/lib/payroll-format';
 
-type PayrollTab = 'runs' | 'plans' | 'my-stubs';
+type PayrollTab = 'runs' | 'timecard-grid' | 'pto' | 'plans' | 'my-stubs';
+
+function computeFollowingFridayYmd(periodEnd?: string | null, offsetDays = 7): string {
+  if (periodEnd && /^\d{4}-\d{2}-\d{2}$/.test(periodEnd)) {
+    const dt = new Date(`${periodEnd}T00:00:00Z`);
+    if (!Number.isNaN(dt.getTime())) {
+      dt.setUTCDate(dt.getUTCDate() + offsetDays);
+      return dt.toISOString().slice(0, 10);
+    }
+  }
+  const now = new Date();
+  const day = now.getUTCDay();
+  const daysToThisFriday = (5 - day + 7) % 7;
+  now.setUTCDate(now.getUTCDate() + daysToThisFriday + offsetDays);
+  return now.toISOString().slice(0, 10);
+}
 
 function extractSettingsPayload(
-  raw: ShopPayrollSettings | { settings: ShopPayrollSettings; timezone?: string },
-): { settings: ShopPayrollSettings; timezone?: string } {
+  raw:
+    | ShopPayrollSettingsResponse
+    | ShopPayrollV126Settings
+    | { settings: ShopPayrollSettingsResponse; timezone?: string },
+): { settings: ShopPayrollSettingsResponse; timezone?: string } {
   if ('settings' in raw && raw.settings) {
     return { settings: raw.settings, timezone: raw.timezone };
   }
-  const flat = raw as ShopPayrollSettings & { timezone?: string };
+  const flat = raw as ShopPayrollSettingsResponse & { timezone?: string };
   return { settings: flat, timezone: flat.timezone };
 }
 
@@ -143,7 +168,7 @@ export default function CounterPayrollPage() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [noticeMsg, setNoticeMsg] = useState<string | null>(null);
 
-  const [settings, setSettings] = useState<ShopPayrollSettings | null>(null);
+  const [settings, setSettings] = useState<ShopPayrollSettingsResponse | null>(null);
   const [shopTimezone, setShopTimezone] = useState<string | undefined>(undefined);
   const [periods, setPeriods] = useState<PayrollPeriod[]>([]);
   const [selectedPeriodId, setSelectedPeriodId] = useState<string | null>(null);
@@ -244,7 +269,7 @@ export default function CounterPayrollPage() {
     }
   }
 
-  async function handleSaveSettings(body: UpdateShopPayrollSettingsBody) {
+  async function handleSaveSettings(body: UpdateShopPayrollV126SettingsBody) {
     const res = await payrollApi.updateSettings(body);
     const parsed = extractSettingsPayload(res);
     setSettings(parsed.settings);
@@ -387,9 +412,42 @@ export default function CounterPayrollPage() {
     }
   }
 
+  async function handleExportAdpV126Csv() {
+    if (!periodDetail) return;
+    setBusyKey('export:adp-v126');
+    setErrorMsg(null);
+    try {
+      const url = payrollApi.getAdpCsvUrl(periodDetail.period.id);
+      const res = await fetch(url, { credentials: 'include' });
+      if (!res.ok) {
+        const text = await res.text().catch(() => '');
+        setErrorMsg(text || `ADP CSV export failed (${res.status}).`);
+        return;
+      }
+      const blob = await res.blob();
+      const objectUrl = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = objectUrl;
+      anchor.download = `adp-run-${periodDetail.period.period_start}-to-${periodDetail.period.period_end}.csv`;
+      document.body.appendChild(anchor);
+      anchor.click();
+      document.body.removeChild(anchor);
+      URL.revokeObjectURL(objectUrl);
+      setNoticeMsg('Downloaded ADP RUN CSV (with Sick & Vacation hours).');
+    } catch {
+      setErrorMsg('Failed to download ADP RUN CSV export.');
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
   const activePeriod = periodDetail?.period ?? null;
   const activeLines = periodDetail?.lines ?? [];
   const activeReadiness = periodDetail?.readiness ?? null;
+  const paydayPreviewDate = computeFollowingFridayYmd(
+    activePeriod?.period_end,
+    settings?.payday_offset_days ?? 7,
+  );
 
   const periodTotals = useMemo(() => {
     let billedHundredths = 0;
@@ -505,6 +563,9 @@ export default function CounterPayrollPage() {
               </h1>
               <Badge variant="accent" size="sm">
                 {settings?.cadence === 'WEEKLY' ? 'Weekly' : 'Bi-Weekly'} · {weekStartLabel}
+              </Badge>
+              <Badge variant="outline" size="sm" data-testid="z71-mon-fri-payday-badge">
+                Mon–Fri Workweek · Payday: Following Fri ({paydayPreviewDate})
               </Badge>
               {settings?.ca_226_2_enabled !== false && (
                 <Badge variant="pass" size="sm">
@@ -656,6 +717,40 @@ export default function CounterPayrollPage() {
           <button
             type="button"
             role="tab"
+            aria-selected={activeTab === 'timecard-grid'}
+            onClick={() => setActiveTab('timecard-grid')}
+            data-testid="payroll-timecard-grid-tab"
+            className={[
+              'min-h-[38px] px-3.5 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors',
+              activeTab === 'timecard-grid'
+                ? 'bg-[var(--accent-solid)] text-[var(--accent-solid-fg)]'
+                : 'bg-[var(--bg-surface)] border border-[var(--border-strong)] text-[var(--text-primary)] hover:bg-[var(--bg-surface-alt)]',
+            ].join(' ')}
+          >
+            <CalendarDays className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Mon–Fri Timecard Grid</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'pto'}
+            onClick={() => setActiveTab('pto')}
+            data-testid="payroll-pto-tab"
+            className={[
+              'min-h-[38px] px-3.5 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors',
+              activeTab === 'pto'
+                ? 'bg-[var(--accent-solid)] text-[var(--accent-solid-fg)]'
+                : 'bg-[var(--bg-surface)] border border-[var(--border-strong)] text-[var(--text-primary)] hover:bg-[var(--bg-surface-alt)]',
+            ].join(' ')}
+          >
+            <Gift className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>PTO &amp; Milestones</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
             aria-selected={activeTab === 'plans'}
             onClick={() => setActiveTab('plans')}
             data-testid="payroll-plans-tab"
@@ -761,7 +856,7 @@ export default function CounterPayrollPage() {
                               {activeReadiness.open_timers.map((timer) => (
                                 <span
                                   key={timer.id}
-                                  className="rounded border border-[var(--urgent-solid)] px-2 py-0.5 text-[11px] font-semibold"
+                                  className="rounded border border-[var(--urgent-solid)] px-2 py-0.5 text-xs font-semibold"
                                 >
                                   {timer.tech_name || timer.tech_user_id} ({timer.entry_kind}) since{' '}
                                   {new Date(timer.started_at).toLocaleString()}
@@ -775,13 +870,13 @@ export default function CounterPayrollPage() {
                     {/* Period Summary KPI Cards */}
                     <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 tabular-nums">
                       <Card density="compact" padding="sm">
-                        <div className="text-[11px] font-semibold text-[var(--text-muted)]">
+                        <div className="text-xs font-semibold text-[var(--text-muted)]">
                           Active Employees
                         </div>
                         <div className="text-xl font-extrabold text-[var(--text-primary)] mt-0.5">
                           {activePeriod.employee_count}
                         </div>
-                        <div className="text-[11px] text-[var(--text-secondary)]">
+                        <div className="text-xs text-[var(--text-secondary)]">
                           Status: {activePeriod.status} ({activePeriod.cadence})
                         </div>
                       </Card>
@@ -812,7 +907,7 @@ export default function CounterPayrollPage() {
                       </Card>
 
                       <Card density="compact" padding="sm">
-                        <div className="text-[11px] font-semibold text-[var(--text-muted)]">
+                        <div className="text-xs font-semibold text-[var(--text-muted)]">
                           Period Gross Total
                         </div>
                         <div
@@ -822,7 +917,7 @@ export default function CounterPayrollPage() {
                           {formatCentsBigInt(activePeriod.total_gross_cents)}
                         </div>
                         {activePeriod.void_reason && (
-                          <div className="text-[11px] text-[var(--urgent-fg)] truncate">
+                          <div className="text-xs text-[var(--urgent-fg)] truncate">
                             Voided: {activePeriod.void_reason}
                           </div>
                         )}
@@ -881,6 +976,17 @@ export default function CounterPayrollPage() {
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2">
+                        <Button
+                          type="button"
+                          variant="primary"
+                          size="compact"
+                          loading={busyKey === 'export:adp-v126'}
+                          onClick={() => void handleExportAdpV126Csv()}
+                          leftIcon={<FileDown className="h-3.5 w-3.5" aria-hidden="true" />}
+                          data-testid="payroll-export-adp-v126-btn"
+                        >
+                          ADP RUN CSV (w/ Sick &amp; Vac)
+                        </Button>
                         {PAYROLL_EXPORT_PROVIDER_OPTIONS.map((opt) => (
                           <Button
                             key={opt.format}
@@ -941,6 +1047,18 @@ export default function CounterPayrollPage() {
                                   line.draw_topup_cents;
                                 const breakPaySub =
                                   line.non_productive_pay_cents + line.rest_break_pay_cents;
+                                const lineV126 = line as PayrollPeriodLineV126;
+                                const sickHours =
+                                  lineV126.sick_minutes_used != null
+                                    ? Number(lineV126.sick_minutes_used) / 60
+                                    : Number(lineV126.sick_hours_used ?? 0);
+                                const vacHours =
+                                  lineV126.vacation_minutes_used != null
+                                    ? Number(lineV126.vacation_minutes_used) / 60
+                                    : Number(lineV126.vacation_hours_used ?? 0);
+                                const ptoPayCents =
+                                  Number(lineV126.sick_pay_cents ?? 0) +
+                                  Number(lineV126.vacation_pay_cents ?? 0);
                                 return (
                                   <tr
                                     key={line.id}
@@ -972,8 +1090,14 @@ export default function CounterPayrollPage() {
                                     <td className="py-2.5 px-3 text-right align-top whitespace-nowrap">
                                       <div>{formatMinutesAsHoursBigInt(line.productive_minutes)}h</div>
                                       {line.overtime_minutes > 0 && (
-                                        <div className="text-[11px] text-[var(--monitor-fg)]">
+                                        <div className="text-xs text-[var(--monitor-fg)]">
                                           OT {formatMinutesAsHoursBigInt(line.overtime_minutes)}h
+                                        </div>
+                                      )}
+                                      {(sickHours > 0 || vacHours > 0) && (
+                                        <div className="text-xs text-[var(--pass-fg)] font-semibold">
+                                          {sickHours > 0 ? `Sick ${sickHours.toFixed(2)}h ` : ''}
+                                          {vacHours > 0 ? `Vac ${vacHours.toFixed(2)}h` : ''}
                                         </div>
                                       )}
                                     </td>
@@ -982,7 +1106,7 @@ export default function CounterPayrollPage() {
                                       <div>
                                         NP {formatMinutesAsHoursBigInt(line.non_productive_minutes)}h
                                       </div>
-                                      <div className="text-[11px] text-[var(--text-secondary)]">
+                                      <div className="text-xs text-[var(--text-secondary)]">
                                         Rest {line.rest_break_minutes}m · Meal{' '}
                                         {line.unpaid_meal_minutes}m
                                       </div>
@@ -1000,6 +1124,9 @@ export default function CounterPayrollPage() {
                                         Base {formatCentsBigInt(baseSub)}
                                         {bonusCommSub > 0
                                           ? ` · Bonus/Comm ${formatCentsBigInt(bonusCommSub)}`
+                                          : ''}
+                                        {ptoPayCents > 0
+                                          ? ` · PTO ${formatCentsBigInt(ptoPayCents)}`
                                           : ''}
                                         {breakPaySub > 0
                                           ? ` · Break Pay ${formatCentsBigInt(breakPaySub)}`
@@ -1045,11 +1172,33 @@ export default function CounterPayrollPage() {
                         </table>
                       </div>
                     </Card>
+
+                    <QbdPayrollJournalCard
+                      period={activePeriod}
+                      onError={setErrorMsg}
+                      onNotice={setNoticeMsg}
+                    />
                   </>
                 )}
               </>
             )}
           </section>
+        )}
+
+        {/* TAB 2: Mon-Fri Weekly Timecard Grid */}
+        {activeTab === 'timecard-grid' && (
+          <TimecardGridTab onError={setErrorMsg} onNotice={setNoticeMsg} />
+        )}
+
+        {/* TAB 3: PTO & Tenure Vacation Milestones */}
+        {activeTab === 'pto' && (
+          <PtoMilestonesTab
+            canManagePayroll={canManagePayroll}
+            settings={settings}
+            onSaveMilestones={handleSaveSettings}
+            onError={setErrorMsg}
+            onNotice={setNoticeMsg}
+          />
         )}
 
         {/* TAB 2: Employee Pay Plans */}
@@ -1095,7 +1244,7 @@ export default function CounterPayrollPage() {
                               <div className="font-bold text-[var(--text-primary)]">
                                 {getMemberDisplayName(member)}
                               </div>
-                              <div className="text-[11px] text-[var(--text-secondary)]">
+                              <div className="text-xs text-[var(--text-secondary)]">
                                 {member.role_code}
                                 {member.employee_email || member.email
                                   ? ` · ${member.employee_email || member.email}`

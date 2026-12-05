@@ -3133,6 +3133,9 @@ export async function seedGenuineMotorsDemoExtras(pool: Pool, seed: SeedResult):
 
   // V1.25 Dad-Proof UX Overhaul Data Alignment & DVI Media Fixture
   await seedV125UxDemo(pool, seed);
+
+  // V1.26 Bookkeeper Daily Closeout, CA CDTFA Sales Tax & Weekly Mon-Fri ADP/PTO
+  await seedV126BookkeeperDemo(pool, seed);
 }
 
 export interface SeedV113DemoExtrasResult {
@@ -6195,6 +6198,1226 @@ export async function seedV125UxDemo(
       shopAId,
       ro1001MediaId,
       flagEntriesSeeded,
+    };
+  } catch (err) {
+    if (isPool) {
+      try {
+        await client.query('ROLLBACK');
+      } catch {
+        // ignore rollback error
+      }
+    }
+    throw err;
+  } finally {
+    if (isPool) {
+      client.release();
+    }
+  }
+}
+
+export interface SeedV126BookkeeperDemoResult {
+  shopAId: string;
+  bookkeeperUserId: string;
+  businessDate: string;
+  seededRoNumbers: number[];
+  lastWeekPayrollPeriodId: string;
+  ptoProfilesSeeded: number;
+}
+
+/**
+ * Idempotently seeds realistic V1.26 Bookkeeper Daily Closeout, CA CDTFA-401-A
+ * Sales Tax, and Weekly Mon-Fri ADP/PTO demo fixtures for Shop A:
+ * 1. bookkeeper@shopa.local (Sandra Morales) with BOOKKEEPER role + closeout/payroll settings.
+ * 2. 4 finalized TODAY ROs (#1120-#1123): Card+Cash split w/ tip + Tire Fee + Sublet,
+ *    Tax-Exempt Reseller (Apex Independent Garage), Net-30 Fleet A/R, and Customer+Warranty
+ *    split w/ Core Deposit + Hazmat Fee. Bumps shops.next_ro_number / next_invoice_number >= 1124.
+ * 3. 3 employee_pto_profiles, 1 PENDING SICK + 1 APPROVED VACATION PTO requests + ledger openings.
+ * 4. LAST_WEEK Mon-Fri 40h SHIFT_CLOCK entries + APPROVED LAST_WEEK payroll_period
+ *    (leaving THIS_WEEK un-persisted and today's SHIFT_CLOCK open-free).
+ * Leaves seedTwoShops() completely untouched.
+ */
+export async function seedV126BookkeeperDemo(
+  poolOrClient: Pool | PoolClient,
+  seed?: Partial<SeedResult>,
+): Promise<SeedV126BookkeeperDemoResult> {
+  const isPool = !(
+    'release' in poolOrClient && typeof (poolOrClient as PoolClient).release === 'function'
+  );
+  const client: PoolClient = isPool
+    ? await (poolOrClient as Pool).connect()
+    : (poolOrClient as PoolClient);
+
+  try {
+    if (isPool) {
+      await client.query('BEGIN');
+    }
+
+    const shopRow = (
+      seed?.shopAId
+        ? await client.query<{ id: string; organization_id: string; timezone: string }>(
+            `SELECT id, organization_id, timezone FROM public.shops WHERE id = $1 LIMIT 1`,
+            [seed.shopAId],
+          )
+        : await client.query<{ id: string; organization_id: string; timezone: string }>(
+            `SELECT id, organization_id, timezone FROM public.shops ORDER BY created_at ASC LIMIT 1`,
+          )
+    ).rows[0]!;
+
+    const shopAId = shopRow.id;
+    const orgAId = shopRow.organization_id;
+    const shopTz = shopRow.timezone || 'America/Los_Angeles';
+
+    // Resolve existing Shop A staff & customers
+    const advisorAId =
+      seed?.advisorAId ??
+      (
+        await client.query<{ id: string }>(
+          `SELECT id FROM public.users WHERE lower(btrim(email)) = 'advisor@shopa.local' LIMIT 1`,
+        )
+      ).rows[0]!.id;
+
+    const techAId =
+      seed?.techAId ??
+      (
+        await client.query<{ id: string }>(
+          `SELECT id FROM public.users WHERE lower(btrim(email)) = 'tech@shopa.local' LIMIT 1`,
+        )
+      ).rows[0]!.id;
+
+    const customerAId =
+      seed?.customerAId ??
+      (
+        await client.query<{ id: string }>(
+          `SELECT id FROM public.customers
+           WHERE shop_id = $1 AND customer_type = 'RETAIL'
+           ORDER BY created_at ASC LIMIT 1`,
+          [shopAId],
+        )
+      ).rows[0]!.id;
+
+    const vehicleAId =
+      seed?.vehicleAId ??
+      (
+        await client.query<{ id: string }>(
+          `SELECT id FROM public.vehicles
+           WHERE shop_id = $1 AND customer_id = $2
+           ORDER BY created_at ASC LIMIT 1`,
+          [shopAId, customerAId],
+        )
+      ).rows[0]!.id;
+
+    // Compute Shop local date anchors in America/Los_Angeles
+    const dateAnchors = (
+      await client.query<{
+        today_date: string;
+        local_year: number;
+        last_week_mon: string;
+        last_week_fri: string;
+        next_week_wed: string;
+        next_week_fri: string;
+      }>(
+        `SELECT
+           ((now() AT TIME ZONE $1)::date)::text AS today_date,
+           EXTRACT(YEAR FROM (now() AT TIME ZONE $1)::date)::int AS local_year,
+           (date_trunc('week', ((now() AT TIME ZONE $1)::date)::timestamp)::date - 7)::text AS last_week_mon,
+           (date_trunc('week', ((now() AT TIME ZONE $1)::date)::timestamp)::date - 3)::text AS last_week_fri,
+           (date_trunc('week', ((now() AT TIME ZONE $1)::date)::timestamp)::date + 9)::text AS next_week_wed,
+           (date_trunc('week', ((now() AT TIME ZONE $1)::date)::timestamp)::date + 11)::text AS next_week_fri`,
+        [shopTz],
+      )
+    ).rows[0]!;
+
+    // 1. Seed bookkeeper@shopa.local (Sandra Morales) + BOOKKEEPER role
+    await client.query(
+      `INSERT INTO public.users (
+         organization_id, shop_id, email, password_hash, full_name,
+         hourly_base_rate_cents, flat_rate_cents, is_active
+       ) VALUES (
+         $1, $2, 'bookkeeper@shopa.local',
+         '$argon2id$v=19$m=65536,t=3,p=4$dummyhashBookkeeperA',
+         'Sandra Morales', 3600, 0, true
+       )
+       ON CONFLICT (email) DO NOTHING`,
+      [orgAId, shopAId],
+    );
+
+    const bookkeeperUserId = (
+      await client.query<{ id: string }>(
+        `SELECT id FROM public.users WHERE lower(btrim(email)) = 'bookkeeper@shopa.local' LIMIT 1`,
+      )
+    ).rows[0]!.id;
+
+    const bookkeeperRoleId = (
+      await client.query<{ id: string }>(
+        `SELECT id FROM public.roles
+         WHERE (shop_id IS NULL OR shop_id = $1) AND code = 'BOOKKEEPER'
+         ORDER BY shop_id NULLS LAST LIMIT 1`,
+        [shopAId],
+      )
+    ).rows[0]?.id;
+
+    if (bookkeeperRoleId) {
+      await client.query(
+        `INSERT INTO public.user_shop_roles (shop_id, user_id, role_id)
+         VALUES ($1, $2, $3)
+         ON CONFLICT (shop_id, user_id, role_id) DO NOTHING`,
+        [shopAId, bookkeeperUserId, bookkeeperRoleId],
+      );
+    }
+
+    // 2. Seed Shop A closeout & payroll V1.26 settings
+    await client.query(
+      `INSERT INTO public.shop_closeout_settings (
+         shop_id, qbd_deposit_bank_account, qbd_undeposited_funds_account,
+         qbd_clearing_account, qbd_parts_cogs_account, qbd_inventory_asset_account,
+         qbd_payroll_wage_account, qbd_payroll_pto_account, qbd_payroll_liability_account,
+         enable_iif_cogs_split
+       ) VALUES (
+         $1, 'Checking', 'Undeposited Funds', 'OpenMechanic Daily Clearing',
+         'Cost of Goods Sold:Parts', 'Inventory Asset',
+         'Payroll Expenses:Wages', 'Payroll Expenses:PTO & Sick', 'Payroll Liabilities', true
+       )
+       ON CONFLICT (shop_id) DO NOTHING`,
+      [shopAId],
+    );
+
+    await client.query(
+      `INSERT INTO public.shop_payroll_settings (
+         shop_id, cadence, week_start_day, payday_day_of_week,
+         overtime_threshold_minutes, overtime_multiplier_bps, ca_226_2_enabled,
+         minimum_wage_cents, flag_attribution_mode, default_export_provider,
+         adp_company_code, adp_batch_id,
+         pto_sick_annual_minutes, pto_vacation_accrual_mode, pto_require_approval_for_adp,
+         adp_regular_code, adp_overtime_code, adp_sick_code, adp_vacation_code, adp_pto_other_code
+       ) VALUES (
+         $1, 'WEEKLY', 1, 5,
+         2400, 15000, true,
+         1650, 'FLAG_ON_COMPLETE', 'ADP',
+         'OM-CA-01', 'OMWEEKLY',
+         2400, 'MILESTONE_ANNUAL', true,
+         'REG', 'OT', 'SICK', 'VAC', 'PTO'
+       )
+       ON CONFLICT (shop_id) DO NOTHING`,
+      [shopAId],
+    );
+
+    // Ensure active pay plans for Tech, Advisor, and Bookkeeper
+    const ensurePayPlan = async (
+      userId: string,
+      payPlanType: string,
+      hourlyRateCents: number,
+      flatRateCents: number,
+    ) => {
+      const existingPlan = await client.query<{ id: string }>(
+        `SELECT id FROM public.employee_pay_plans
+         WHERE shop_id = $1 AND user_id = $2 AND is_active = true
+         LIMIT 1`,
+        [shopAId, userId],
+      );
+      if (existingPlan.rows.length === 0) {
+        await client.query(
+          `INSERT INTO public.employee_pay_plans (
+             shop_id, user_id, pay_plan_type, hourly_rate_cents, flat_rate_cents,
+             non_productive_rate_cents, payroll_external_id, is_active
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, true)`,
+          [
+            shopAId,
+            userId,
+            payPlanType,
+            hourlyRateCents,
+            flatRateCents,
+            hourlyRateCents,
+            `ADP-${userId.slice(0, 6).toUpperCase()}`,
+          ],
+        );
+      }
+    };
+
+    await ensurePayPlan(techAId, 'FLAT_RATE', 2800, 4300);
+    await ensurePayPlan(advisorAId, 'HOURLY', 3500, 0);
+    await ensurePayPlan(bookkeeperUserId, 'HOURLY', 3600, 0);
+
+    // 3. Ensure Reseller & Fleet customers/vehicles for TODAY finalized ROs (#1120-#1123)
+    let resellerCustomerId = (
+      await client.query<{ id: string }>(
+        `SELECT id FROM public.customers
+         WHERE shop_id = $1 AND company_name = 'Apex Independent Garage'
+         LIMIT 1`,
+        [shopAId],
+      )
+    ).rows[0]?.id;
+
+    if (!resellerCustomerId) {
+      resellerCustomerId = (
+        await client.query<{ id: string }>(
+          `INSERT INTO public.customers (
+             shop_id, customer_type, is_fleet, first_name, last_name, company_name,
+             phone_e164, email, tax_exempt, tax_exempt_cert_no, payment_terms_days, net_terms_days
+           ) VALUES (
+             $1, 'RETAIL', false, 'Apex', 'Garage', 'Apex Independent Garage',
+             '+14155550191', 'purchasing@apexgarage.example', true, 'SR-EA-248105-91', 30, 30
+           ) RETURNING id`,
+          [shopAId],
+        )
+      ).rows[0]!.id;
+    }
+
+    let resellerVehicleId = (
+      await client.query<{ id: string }>(
+        `SELECT id FROM public.vehicles
+         WHERE shop_id = $1 AND customer_id = $2
+         ORDER BY created_at ASC LIMIT 1`,
+        [shopAId, resellerCustomerId],
+      )
+    ).rows[0]?.id;
+
+    if (!resellerVehicleId) {
+      resellerVehicleId = (
+        await client.query<{ id: string }>(
+          `INSERT INTO public.vehicles (
+             shop_id, customer_id, vin, year, make, model, trim, engine, license_plate, plate_state
+           ) VALUES (
+             $1, $2, '1FTFW1E84MFA01121', 2021, 'Ford', 'F-150', 'XLT', '3.5L V6', 'CA8APX1', 'CA'
+           ) RETURNING id`,
+          [shopAId, resellerCustomerId],
+        )
+      ).rows[0]!.id;
+    }
+
+    // Use a distinct RETAIL Net-30 commercial account so 'North Bay Fleet & Contracting' remains
+    // Shop A's sole FLEET customer with open_ar_cents untouched at 100215 (v12/v125 parity).
+    let fleetCustomerId = (
+      await client.query<{ id: string }>(
+        `SELECT id FROM public.customers
+         WHERE shop_id = $1 AND company_name = 'Bayshore Logistics & Contracting'
+         LIMIT 1`,
+        [shopAId],
+      )
+    ).rows[0]?.id;
+
+    if (!fleetCustomerId) {
+      fleetCustomerId = (
+        await client.query<{ id: string }>(
+          `INSERT INTO public.customers (
+             shop_id, customer_type, is_fleet, first_name, last_name, company_name,
+             phone_e164, email, fleet_credit_limit_cents, payment_terms_days, net_terms_days
+           ) VALUES (
+             $1, 'RETAIL', false, 'Marcus', 'Vega', 'Bayshore Logistics & Contracting',
+             '+14155550193', 'ap@bayshorelogistics.example', 1500000, 30, 30
+           ) RETURNING id`,
+          [shopAId],
+        )
+      ).rows[0]!.id;
+    }
+
+    let fleetVehicleId = (
+      await client.query<{ id: string }>(
+        `SELECT id FROM public.vehicles
+         WHERE shop_id = $1 AND customer_id = $2
+         ORDER BY created_at ASC LIMIT 1`,
+        [shopAId, fleetCustomerId],
+      )
+    ).rows[0]?.id;
+
+    if (!fleetVehicleId) {
+      fleetVehicleId = (
+        await client.query<{ id: string }>(
+          `INSERT INTO public.vehicles (
+             shop_id, customer_id, vin, year, make, model, trim, engine, license_plate, plate_state
+           ) VALUES (
+             $1, $2, '1GC4YNEY2NF001122', 2022, 'Chevrolet', 'Silverado 2500HD', 'WT', '6.6L V8', 'CA9NBF2', 'CA'
+           ) RETURNING id`,
+          [shopAId, fleetCustomerId],
+        )
+      ).rows[0]!.id;
+    }
+
+    type LineSeedSpec = {
+      lineType: string;
+      partCondition: string;
+      description: string;
+      sku: string | null;
+      qty: string;
+      billedHours: string;
+      flaggedHours: string;
+      unitCostCents: number;
+      unitPriceCents: number;
+      coreCostCents: number;
+      corePriceCents: number;
+      lineSubtotalCents: number;
+      isTaxable: boolean;
+      taxCategory: string;
+      laborRateCents: number;
+    };
+
+    type PaymentSeedSpec = {
+      suffix: string;
+      provider: string;
+      tenderType: string;
+      amountCents: number;
+      tipCents: number;
+      cardLast4: string | null;
+      authCode: string | null;
+      offsetHours: string;
+    };
+
+    type RoSeedSpec = {
+      roNumber: number;
+      customerId: string;
+      vehicleId: string;
+      concern: string;
+      bayLabel: string;
+      hourOffset: string;
+      partsCents: number;
+      laborCents: number;
+      subletCents: number;
+      feesCents: number;
+      coresCents: number;
+      taxCents: number;
+      grandTotalCents: number;
+      invoiceStatus: 'PAID' | 'OPEN';
+      amountPaidCents: number;
+      balanceDueCents: number;
+      isFleetNet30: boolean;
+      jobTitle: string;
+      lines: LineSeedSpec[];
+      payments: PaymentSeedSpec[];
+    };
+
+    const todayRoSpecs: RoSeedSpec[] = [
+      {
+        roNumber: 1120,
+        customerId: customerAId,
+        vehicleId: vehicleAId,
+        concern: 'Rear tire replacement, alignment & wheel calibration',
+        bayLabel: 'Bay 1',
+        hourOffset: '9 hours 30 minutes',
+        partsCents: 50000,
+        laborCents: 35000,
+        subletCents: 7500,
+        feesCents: 350,
+        coresCents: 0,
+        taxCents: 4625,
+        grandTotalCents: 97475,
+        invoiceStatus: 'PAID',
+        amountPaidCents: 97475,
+        balanceDueCents: 0,
+        isFleetNet30: false,
+        jobTitle: 'Tires, Alignment & Calibration Package',
+        lines: [
+          {
+            lineType: 'PART',
+            partCondition: 'OEM',
+            description: 'Michelin Defender 2 All-Season Tire (235/55R18)',
+            sku: 'MICH-DEF2-2355518',
+            qty: '2.0000',
+            billedHours: '0.00',
+            flaggedHours: '0.00',
+            unitCostCents: 15000,
+            unitPriceCents: 25000,
+            coreCostCents: 0,
+            corePriceCents: 0,
+            lineSubtotalCents: 50000,
+            isTaxable: true,
+            taxCategory: 'PARTS',
+            laborRateCents: 0,
+          },
+          {
+            lineType: 'REPAIR_LABOR',
+            partCondition: 'NONE',
+            description: 'Mount, Balance & Four-Wheel Alignment',
+            sku: null,
+            qty: '1.0000',
+            billedHours: '2.00',
+            flaggedHours: '2.00',
+            unitCostCents: 0,
+            unitPriceCents: 17500,
+            coreCostCents: 0,
+            corePriceCents: 0,
+            lineSubtotalCents: 35000,
+            isTaxable: false,
+            taxCategory: 'LABOR',
+            laborRateCents: 17500,
+          },
+          {
+            lineType: 'SUBLET',
+            partCondition: 'NONE',
+            description: 'Specialty Wheel Sensor Calibration Sublet',
+            sku: 'SUBLET-CAL-1120',
+            qty: '1.0000',
+            billedHours: '0.00',
+            flaggedHours: '0.00',
+            unitCostCents: 4000,
+            unitPriceCents: 7500,
+            coreCostCents: 0,
+            corePriceCents: 0,
+            lineSubtotalCents: 7500,
+            isTaxable: false,
+            taxCategory: 'SUBLET',
+            laborRateCents: 0,
+          },
+          {
+            lineType: 'TIRE_FEE',
+            partCondition: 'NONE',
+            description: 'CA Waste Tire Fee (CDTFA Exempt)',
+            sku: 'CA-TIRE-FEE',
+            qty: '2.0000',
+            billedHours: '0.00',
+            flaggedHours: '0.00',
+            unitCostCents: 0,
+            unitPriceCents: 175,
+            coreCostCents: 0,
+            corePriceCents: 0,
+            lineSubtotalCents: 350,
+            isTaxable: false,
+            taxCategory: 'FEE',
+            laborRateCents: 0,
+          },
+        ],
+        payments: [
+          {
+            suffix: 'card',
+            provider: 'STRIPE',
+            tenderType: 'CARD',
+            amountCents: 67475,
+            tipCents: 2500,
+            cardLast4: '4242',
+            authCode: 'AUTH1120A',
+            offsetHours: '9 hours 35 minutes',
+          },
+          {
+            suffix: 'cash',
+            provider: 'CASH',
+            tenderType: 'CASH',
+            amountCents: 30000,
+            tipCents: 0,
+            cardLast4: null,
+            authCode: null,
+            offsetHours: '9 hours 36 minutes',
+          },
+        ],
+      },
+      {
+        roNumber: 1121,
+        customerId: resellerCustomerId,
+        vehicleId: resellerVehicleId,
+        concern: 'Resale transmission valve body assembly & solenoid diag (SR-EA-248105-91)',
+        bayLabel: 'Bay 2',
+        hourOffset: '11 hours',
+        partsCents: 62000,
+        laborCents: 16500,
+        subletCents: 0,
+        feesCents: 0,
+        coresCents: 0,
+        taxCents: 0,
+        grandTotalCents: 78500,
+        invoiceStatus: 'PAID',
+        amountPaidCents: 78500,
+        balanceDueCents: 0,
+        isFleetNet30: false,
+        jobTitle: 'Reseller Tax-Exempt Transmission Valve Body Service',
+        lines: [
+          {
+            lineType: 'PART',
+            partCondition: 'OEM',
+            description: 'OEM 10R80 Transmission Valve Body Assembly (Resale)',
+            sku: 'FORD-10R80-VB',
+            qty: '1.0000',
+            billedHours: '0.00',
+            flaggedHours: '0.00',
+            unitCostCents: 38000,
+            unitPriceCents: 62000,
+            coreCostCents: 0,
+            corePriceCents: 0,
+            lineSubtotalCents: 62000,
+            isTaxable: false,
+            taxCategory: 'PARTS',
+            laborRateCents: 0,
+          },
+          {
+            lineType: 'DIAGNOSTIC_LABOR',
+            partCondition: 'NONE',
+            description: 'Transmission Solenoid Strategy & Pressure Test',
+            sku: null,
+            qty: '1.0000',
+            billedHours: '1.00',
+            flaggedHours: '1.00',
+            unitCostCents: 0,
+            unitPriceCents: 16500,
+            coreCostCents: 0,
+            corePriceCents: 0,
+            lineSubtotalCents: 16500,
+            isTaxable: false,
+            taxCategory: 'DIAG_LABOR',
+            laborRateCents: 16500,
+          },
+        ],
+        payments: [
+          {
+            suffix: 'ach',
+            provider: 'ACH',
+            tenderType: 'ACH',
+            amountCents: 78500,
+            tipCents: 0,
+            cardLast4: null,
+            authCode: 'ACH-APEX-1121',
+            offsetHours: '11 hours 5 minutes',
+          },
+        ],
+      },
+      {
+        roNumber: 1122,
+        customerId: fleetCustomerId,
+        vehicleId: fleetVehicleId,
+        concern: 'Net-30 fleet rear axle rotor & pad replacement',
+        bayLabel: 'Bay 3',
+        hourOffset: '13 hours 15 minutes',
+        partsCents: 40000,
+        laborCents: 33000,
+        subletCents: 0,
+        feesCents: 2500,
+        coresCents: 0,
+        taxCents: 3700,
+        grandTotalCents: 79200,
+        invoiceStatus: 'OPEN',
+        amountPaidCents: 0,
+        balanceDueCents: 79200,
+        isFleetNet30: true,
+        jobTitle: 'Fleet Rear Brake Rotor & Pad Overhaul',
+        lines: [
+          {
+            lineType: 'PART',
+            partCondition: 'NEW',
+            description: 'Heavy-Duty Rear Brake Rotor & Ceramic Pad Kit',
+            sku: 'HD-BRAKE-2500R',
+            qty: '1.0000',
+            billedHours: '0.00',
+            flaggedHours: '0.00',
+            unitCostCents: 21000,
+            unitPriceCents: 40000,
+            coreCostCents: 0,
+            corePriceCents: 0,
+            lineSubtotalCents: 40000,
+            isTaxable: true,
+            taxCategory: 'PARTS',
+            laborRateCents: 0,
+          },
+          {
+            lineType: 'REPAIR_LABOR',
+            partCondition: 'NONE',
+            description: 'Fleet Rear Axle Brake Overhaul',
+            sku: null,
+            qty: '1.0000',
+            billedHours: '2.00',
+            flaggedHours: '2.00',
+            unitCostCents: 0,
+            unitPriceCents: 16500,
+            coreCostCents: 0,
+            corePriceCents: 0,
+            lineSubtotalCents: 33000,
+            isTaxable: false,
+            taxCategory: 'LABOR',
+            laborRateCents: 16500,
+          },
+          {
+            lineType: 'SHOP_SUPPLY',
+            partCondition: 'NONE',
+            description: 'Shop Supplies & Brake Hardware',
+            sku: 'FEE-SUPPLIES',
+            qty: '1.0000',
+            billedHours: '0.00',
+            flaggedHours: '0.00',
+            unitCostCents: 0,
+            unitPriceCents: 2500,
+            coreCostCents: 0,
+            corePriceCents: 0,
+            lineSubtotalCents: 2500,
+            isTaxable: false,
+            taxCategory: 'FEE',
+            laborRateCents: 0,
+          },
+        ],
+        payments: [
+          {
+            suffix: 'fleetar',
+            provider: 'FLEET_AR',
+            tenderType: 'FLEET_ON_ACCOUNT',
+            amountCents: 79200,
+            tipCents: 0,
+            cardLast4: null,
+            authCode: 'PO-NBF-1122',
+            offsetHours: '13 hours 20 minutes',
+          },
+        ],
+      },
+      {
+        roNumber: 1123,
+        customerId: customerAId,
+        vehicleId: vehicleAId,
+        concern: 'Remanufactured alternator warranty split repair with diagnostic & hazmat',
+        bayLabel: 'Bay 4',
+        hourOffset: '15 hours',
+        partsCents: 30000,
+        laborCents: 31250,
+        subletCents: 0,
+        feesCents: 1200,
+        coresCents: 0,
+        taxCents: 2775,
+        grandTotalCents: 65225,
+        invoiceStatus: 'PAID',
+        amountPaidCents: 65225,
+        balanceDueCents: 0,
+        isFleetNet30: false,
+        jobTitle: 'Remanufactured Alternator & Charging System Service',
+        lines: [
+          {
+            lineType: 'PART',
+            partCondition: 'REBUILT',
+            description: 'Remanufactured High-Output Alternator Assembly',
+            sku: 'REMAN-ALT-160A',
+            qty: '1.0000',
+            billedHours: '0.00',
+            flaggedHours: '0.00',
+            unitCostCents: 16000,
+            unitPriceCents: 30000,
+            coreCostCents: 0,
+            corePriceCents: 0,
+            lineSubtotalCents: 30000,
+            isTaxable: true,
+            taxCategory: 'PARTS',
+            laborRateCents: 0,
+          },
+          {
+            lineType: 'DIAGNOSTIC_LABOR',
+            partCondition: 'NONE',
+            description: 'Charging System Voltage & Diode Ripple Diagnostic',
+            sku: null,
+            qty: '1.0000',
+            billedHours: '0.29',
+            flaggedHours: '0.29',
+            unitCostCents: 0,
+            unitPriceCents: 5000,
+            coreCostCents: 0,
+            corePriceCents: 0,
+            lineSubtotalCents: 5000,
+            isTaxable: false,
+            taxCategory: 'DIAG_LABOR',
+            laborRateCents: 17500,
+          },
+          {
+            lineType: 'REPAIR_LABOR',
+            partCondition: 'NONE',
+            description: 'Alternator Replacement & Load Verification',
+            sku: null,
+            qty: '1.0000',
+            billedHours: '1.50',
+            flaggedHours: '1.50',
+            unitCostCents: 0,
+            unitPriceCents: 17500,
+            coreCostCents: 0,
+            corePriceCents: 0,
+            lineSubtotalCents: 26250,
+            isTaxable: false,
+            taxCategory: 'LABOR',
+            laborRateCents: 17500,
+          },
+          {
+            lineType: 'HAZMAT_FEE',
+            partCondition: 'NONE',
+            description: 'Electrical Terminal & Hazmat Handling Fee',
+            sku: 'FEE-HAZMAT-1123',
+            qty: '1.0000',
+            billedHours: '0.00',
+            flaggedHours: '0.00',
+            unitCostCents: 0,
+            unitPriceCents: 1200,
+            coreCostCents: 0,
+            corePriceCents: 0,
+            lineSubtotalCents: 1200,
+            isTaxable: false,
+            taxCategory: 'FEE',
+            laborRateCents: 0,
+          },
+        ],
+        payments: [
+          {
+            suffix: 'check',
+            provider: 'CHECK',
+            tenderType: 'CHECK',
+            amountCents: 25225,
+            tipCents: 0,
+            cardLast4: null,
+            authCode: 'CHK-4418',
+            offsetHours: '15 hours 5 minutes',
+          },
+          {
+            suffix: 'warranty',
+            provider: 'MANUAL_TERMINAL',
+            tenderType: 'WARRANTY_ESC',
+            amountCents: 40000,
+            tipCents: 0,
+            cardLast4: null,
+            authCode: 'WARR-ESC-908',
+            offsetHours: '15 hours 6 minutes',
+          },
+        ],
+      },
+    ];
+
+    for (const spec of todayRoSpecs) {
+      const existingRo = await client.query<{ id: string }>(
+        `SELECT id FROM public.repair_orders WHERE shop_id = $1 AND ro_number = $2 LIMIT 1`,
+        [shopAId, spec.roNumber],
+      );
+
+      let roId = existingRo.rows[0]?.id;
+      if (!roId) {
+        roId = (
+          await client.query<{ id: string }>(
+            `INSERT INTO public.repair_orders (
+               shop_id, ro_number, customer_id, vehicle_id, advisor_user_id, lead_tech_user_id,
+               bay_label, fleet_po_number, lane_status, odometer_in, odometer_out,
+               customer_concern, promised_ceiling_cents
+             ) VALUES (
+               $1, $2, $3, $4, $5, $6,
+               $7, $8, 'INVOICED', 74200, 74205,
+               $9, $10
+             ) RETURNING id`,
+            [
+              shopAId,
+              spec.roNumber,
+              spec.customerId,
+              spec.vehicleId,
+              advisorAId,
+              techAId,
+              spec.bayLabel,
+              spec.isFleetNet30 ? 'PO-NBF-1122' : null,
+              spec.concern,
+              spec.grandTotalCents,
+            ],
+          )
+        ).rows[0]!.id;
+
+        const snap = {
+          ro_number: spec.roNumber,
+          parts_subtotal_cents: spec.partsCents,
+          labor_subtotal_cents: spec.laborCents,
+          sublet_subtotal_cents: spec.subletCents,
+          fees_subtotal_cents: spec.feesCents,
+          cores_subtotal_cents: spec.coresCents,
+          tax_cents: spec.taxCents,
+          grand_total_cents: spec.grandTotalCents,
+        };
+        const snapHash = createHash('sha256').update(JSON.stringify(snap)).digest('hex');
+
+        const revId = (
+          await client.query<{ id: string }>(
+            `INSERT INTO public.ro_revisions (
+               shop_id, ro_id, revision_number, revision_type, status, snapshot_jsonb, snapshot_sha256,
+               authorized_ceiling_cents, parts_subtotal_cents, labor_subtotal_cents,
+               sublet_subtotal_cents, fees_subtotal_cents, cores_subtotal_cents,
+               tax_cents, grand_total_cents, created_by_user_id
+             ) VALUES (
+               $1, $2, 1, 'INITIAL_ESTIMATE', 'AUTHORIZED', $3::jsonb, $4,
+               $5, $6, $7, $8, $9, $10, $11, $12, $13
+             ) RETURNING id`,
+            [
+              shopAId,
+              roId,
+              JSON.stringify(snap),
+              snapHash,
+              spec.grandTotalCents,
+              spec.partsCents,
+              spec.laborCents,
+              spec.subletCents,
+              spec.feesCents,
+              spec.coresCents,
+              spec.taxCents,
+              spec.grandTotalCents,
+              advisorAId,
+            ],
+          )
+        ).rows[0]!.id;
+
+        const jobId = (
+          await client.query<{ id: string }>(
+            `INSERT INTO public.jobs (
+               shop_id, ro_id, title, customer_description, tech_user_id,
+               approval_status, work_status, authorized_revision_id, sort_order
+             ) VALUES (
+               $1, $2, $3, $4, $5,
+               'AUTHORIZED', 'COMPLETED', $6, 1
+             ) RETURNING id`,
+            [shopAId, roId, spec.jobTitle, spec.concern, techAId, revId],
+          )
+        ).rows[0]!.id;
+
+        let sortOrder = 1;
+        for (const line of spec.lines) {
+          await client.query(
+            `INSERT INTO public.line_items (
+               shop_id, ro_id, job_id, line_type, part_condition, description, sku,
+               qty, billed_hours, flagged_hours, unit_cost_cents, unit_price_cents,
+               core_cost_cents, core_price_cents, line_subtotal_cents,
+               is_taxable, tax_category, labor_rate_cents, tech_user_id, is_locked_by_auth, sort_order
+             ) VALUES (
+               $1, $2, $3, $4, $5, $6, $7,
+               $8, $9, $10, $11, $12,
+               $13, $14, $15,
+               $16, $17, $18, $19, true, $20
+             )`,
+            [
+              shopAId,
+              roId,
+              jobId,
+              line.lineType,
+              line.partCondition,
+              line.description,
+              line.sku,
+              line.qty,
+              line.billedHours,
+              line.flaggedHours,
+              line.unitCostCents,
+              line.unitPriceCents,
+              line.coreCostCents,
+              line.corePriceCents,
+              line.lineSubtotalCents,
+              line.isTaxable,
+              line.taxCategory,
+              line.laborRateCents,
+              techAId,
+              sortOrder++,
+            ],
+          );
+        }
+
+        const invoiceId = (
+          await client.query<{ id: string }>(
+            `INSERT INTO public.invoices (
+               shop_id, ro_id, invoice_number, authorized_revision_id, snapshot_jsonb,
+               parts_subtotal_cents, labor_subtotal_cents, sublet_subtotal_cents,
+               fees_subtotal_cents, cores_subtotal_cents, discount_cents, tax_cents,
+               grand_total_cents, amount_paid_cents, balance_due_cents,
+               ar_due_date, status, finalized_at, finalized_by_user_id
+             ) VALUES (
+               $1, $2, $3, $4, $5::jsonb,
+               $6, $7, $8,
+               $9, $10, 0, $11,
+               $12, $13, $14,
+               CASE WHEN $15::boolean THEN now() + interval '30 days' ELSE NULL END,
+               $16,
+               (((now() AT TIME ZONE $17)::date)::timestamp + $18::interval) AT TIME ZONE $17,
+               $19
+             ) RETURNING id`,
+            [
+              shopAId,
+              roId,
+              spec.roNumber,
+              revId,
+              JSON.stringify(snap),
+              spec.partsCents,
+              spec.laborCents,
+              spec.subletCents,
+              spec.feesCents,
+              spec.coresCents,
+              spec.taxCents,
+              spec.grandTotalCents,
+              spec.amountPaidCents,
+              spec.balanceDueCents,
+              spec.isFleetNet30,
+              spec.invoiceStatus,
+              shopTz,
+              spec.hourOffset,
+              advisorAId,
+            ],
+          )
+        ).rows[0]!.id;
+
+        await client.query(
+          `UPDATE public.repair_orders
+           SET active_authorized_revision_id = $2,
+               finalized_invoice_id = $3,
+               locked_financial_version = 1
+           WHERE id = $1`,
+          [roId, revId, invoiceId],
+        );
+
+        for (const pmt of spec.payments) {
+          await client.query(
+            `INSERT INTO public.payments (
+               shop_id, invoice_id, ro_id, customer_id, idempotency_key,
+               provider, tender_type, amount_cents, tip_cents,
+               card_last4, auth_code, status, settled_at, created_by_user_id
+             ) VALUES (
+               $1, $2, $3, $4, $5,
+               $6, $7, $8, $9,
+               $10, $11, 'SETTLED',
+               (((now() AT TIME ZONE $12)::date)::timestamp + $13::interval) AT TIME ZONE $12,
+               $14
+             )
+             ON CONFLICT (shop_id, idempotency_key) DO NOTHING`,
+            [
+              shopAId,
+              invoiceId,
+              roId,
+              spec.customerId,
+              `v126-ro-${spec.roNumber}-${pmt.suffix}`,
+              pmt.provider,
+              pmt.tenderType,
+              pmt.amountCents,
+              pmt.tipCents,
+              pmt.cardLast4,
+              pmt.authCode,
+              shopTz,
+              pmt.offsetHours,
+              advisorAId,
+            ],
+          );
+        }
+      }
+
+      // Ensure ro_bookkeeper_audits row exists in PENDING status for Sandra's closeout checklist
+      await client.query(
+        `INSERT INTO public.ro_bookkeeper_audits (
+           shop_id, ro_id, business_date, audit_status
+         ) VALUES (
+           $1, $2, $3::date, 'PENDING'
+         )
+         ON CONFLICT (shop_id, ro_id) DO NOTHING`,
+        [shopAId, roId, dateAnchors.today_date],
+      );
+    }
+
+    // Bump next_ro_number / next_invoice_number so creating new ROs starts >= 1124
+    await client.query(
+      `UPDATE public.shops
+       SET next_ro_number = GREATEST(next_ro_number, 1124),
+           next_invoice_number = GREATEST(next_invoice_number, 1124)
+       WHERE id = $1`,
+      [shopAId],
+    );
+
+    // Ensure today has an OPEN closeout batch ready for Sandra to verify & close
+    await client.query(
+      `INSERT INTO public.daily_closeout_batches (
+         shop_id, business_date, status, ro_count,
+         card_settled_cents, cash_settled_cents, check_settled_cents, ach_settled_cents,
+         fleet_ar_charged_cents, warranty_esc_cents, tips_cents, sales_tax_cents, parts_cogs_cents
+       ) VALUES (
+         $1, $2::date, 'OPEN', 4,
+         67475, 30000, 25225, 78500,
+         79200, 40000, 2500, 11100, 105000
+       )
+       ON CONFLICT (shop_id, business_date) DO NOTHING`,
+      [shopAId, dateAnchors.today_date],
+    );
+
+    // 4. Seed 3 employee_pto_profiles + opening ANNUAL_RESET ledger entries
+    const ptoProfileSpecs = [
+      {
+        userId: advisorAId,
+        hireDate: '2022-04-15',
+        sickMinutes: 2400,
+        vacationMinutes: 3840,
+      },
+      {
+        userId: techAId,
+        hireDate: '2019-06-01',
+        sickMinutes: 1920,
+        vacationMinutes: 5760,
+      },
+      {
+        userId: bookkeeperUserId,
+        hireDate: '2025-02-01',
+        sickMinutes: 2400,
+        vacationMinutes: 1920,
+      },
+    ];
+
+    let ptoProfilesSeeded = 0;
+    for (const prof of ptoProfileSpecs) {
+      await client.query(
+        `INSERT INTO public.employee_pto_profiles (
+           shop_id, user_id, hire_date, sick_balance_minutes, vacation_balance_minutes,
+           last_sick_reset_year, last_vacation_accrued_week
+         ) VALUES ($1, $2, $3::date, $4, $5, $6, $7::date)
+         ON CONFLICT (shop_id, user_id) DO NOTHING`,
+        [
+          shopAId,
+          prof.userId,
+          prof.hireDate,
+          prof.sickMinutes,
+          prof.vacationMinutes,
+          dateAnchors.local_year,
+          dateAnchors.last_week_mon,
+        ],
+      );
+      ptoProfilesSeeded += 1;
+
+      const ledgerCount = (
+        await client.query<{ cnt: number }>(
+          `SELECT COUNT(*)::int AS cnt FROM public.pto_ledger_entries
+           WHERE shop_id = $1 AND user_id = $2`,
+          [shopAId, prof.userId],
+        )
+      ).rows[0]!.cnt;
+
+      if (ledgerCount === 0) {
+        await client.query(
+          `INSERT INTO public.pto_ledger_entries (
+             shop_id, user_id, pto_type, entry_kind, delta_minutes, balance_after_minutes,
+             effective_date, notes, created_by_user_id
+           ) VALUES
+           ($1, $2, 'SICK', 'ANNUAL_RESET', $3, $3, make_date($4, 1, 1), 'CA SB 616 Jan 1 annual sick grant', $5),
+           ($1, $2, 'VACATION', 'BOOKKEEPER_ADJUSTMENT', $6, $6, $7::date, 'Opening accrued vacation balance', $5)`,
+          [
+            shopAId,
+            prof.userId,
+            prof.sickMinutes,
+            dateAnchors.local_year,
+            bookkeeperUserId,
+            prof.vacationMinutes,
+            dateAnchors.last_week_mon,
+          ],
+        );
+      }
+    }
+
+    // 5. Seed 1 PENDING SICK + 1 APPROVED VACATION PTO requests
+    const existingPendingSick = await client.query<{ id: string }>(
+      `SELECT id FROM public.pto_requests
+       WHERE shop_id = $1 AND user_id = $2 AND pto_type = 'SICK' AND status = 'PENDING'
+       LIMIT 1`,
+      [shopAId, techAId],
+    );
+    if (existingPendingSick.rows.length === 0) {
+      await client.query(
+        `INSERT INTO public.pto_requests (
+           shop_id, user_id, pto_type, start_date, end_date, requested_minutes, status, reason
+         ) VALUES (
+           $1, $2, 'SICK', $3::date, $3::date, 480, 'PENDING',
+           'Dental appointment and follow-up recovery'
+         )`,
+        [shopAId, techAId, dateAnchors.next_week_wed],
+      );
+    }
+
+    const existingApprovedVac = await client.query<{ id: string }>(
+      `SELECT id FROM public.pto_requests
+       WHERE shop_id = $1 AND user_id = $2 AND pto_type = 'VACATION' AND status = 'APPROVED'
+       LIMIT 1`,
+      [shopAId, advisorAId],
+    );
+    if (existingApprovedVac.rows.length === 0) {
+      await client.query(
+        `INSERT INTO public.pto_requests (
+           shop_id, user_id, pto_type, start_date, end_date, requested_minutes,
+           status, reason, decision_notes, reviewed_by_user_id, reviewed_at
+         ) VALUES (
+           $1, $2, 'VACATION', $3::date, $3::date, 480,
+           'APPROVED', 'Family travel Friday', 'Approved by Sandra Morales for payroll run',
+           $4, now() - interval '2 days'
+         )`,
+        [shopAId, advisorAId, dateAnchors.next_week_fri, bookkeeperUserId],
+      );
+    }
+
+    // 6. Seed LAST_WEEK APPROVED Mon-Fri payroll_periods row + Mon-Fri 40h SHIFT_CLOCK entries
+    // IMPORTANT: Leave THIS_WEEK un-persisted and leave today's SHIFT_CLOCK open-free!
+    const existingLastWeekPeriod = await client.query<{ id: string }>(
+      `SELECT id FROM public.payroll_periods
+       WHERE shop_id = $1 AND period_start = $2::date AND period_end = $3::date AND status <> 'VOIDED'
+       LIMIT 1`,
+      [shopAId, dateAnchors.last_week_mon, dateAnchors.last_week_fri],
+    );
+
+    let lastWeekPayrollPeriodId = existingLastWeekPeriod.rows[0]?.id;
+    if (!lastWeekPayrollPeriodId) {
+      lastWeekPayrollPeriodId = (
+        await client.query<{ id: string }>(
+          `INSERT INTO public.payroll_periods (
+             shop_id, cadence, period_start, period_end, period_start_at, period_end_at,
+             status, employee_count, total_flagged_hours, total_clocked_minutes, total_gross_cents,
+             payroll_disclaimer, approved_by_user_id, approved_at, created_by_user_id
+           ) VALUES (
+             $1, 'WEEKLY', $2::date, $3::date,
+             ($2::date::timestamp) AT TIME ZONE $4,
+             (($3::date + 1)::timestamp) AT TIME ZONE $4,
+             'APPROVED', 2, 42.50, 4800, 322750,
+             'OpenMechanic calculates gross hours and PTO only; statutory payroll tax withholding is processed externally in ADP/Gusto.',
+             $5, now() - interval '2 days', $5
+           ) RETURNING id`,
+          [
+            shopAId,
+            dateAnchors.last_week_mon,
+            dateAnchors.last_week_fri,
+            shopTz,
+            bookkeeperUserId,
+          ],
+        )
+      ).rows[0]!.id;
+
+      await client.query(
+        `INSERT INTO public.payroll_period_lines (
+           shop_id, payroll_period_id, user_id, status,
+           employee_name, employee_email, role_code, payroll_external_id, pay_plan_type,
+           billed_hours, flagged_hours, productive_minutes, regular_minutes, overtime_minutes,
+           efficiency_bps, piece_earnings_cents, hourly_earnings_cents, gross_pay_cents
+         ) VALUES
+         ($1, $2, $3, 'APPROVED', 'Jordan Tech', 'tech@shopa.local', 'TECH', 'ADP-TECH-01', 'FLAT_RATE',
+          42.50, 42.50, 2400, 2400, 0, 10625, 182750, 0, 182750),
+         ($1, $2, $4, 'APPROVED', 'Alex Rivera', 'advisor@shopa.local', 'SERVICE_ADVISOR', 'ADP-ADV-01', 'HOURLY',
+          0.00, 0.00, 2400, 2400, 0, 10000, 0, 140000, 140000)
+         ON CONFLICT (shop_id, payroll_period_id, user_id) DO NOTHING`,
+        [shopAId, lastWeekPayrollPeriodId, techAId, advisorAId],
+      );
+    }
+
+    // Seed Mon-Fri 8h/day (40h) closed SHIFT_CLOCK entries for LAST_WEEK for techAId & advisorAId
+    for (const empId of [techAId, advisorAId]) {
+      for (let dayOffset = 0; dayOffset < 5; dayOffset++) {
+        const dayStr = (
+          await client.query<{ d: string }>(
+            `SELECT ($1::date + $2::int)::text AS d`,
+            [dateAnchors.last_week_mon, dayOffset],
+          )
+        ).rows[0]!.d;
+
+        const existingDayShift = await client.query<{ cnt: number }>(
+          `SELECT COUNT(*)::int AS cnt FROM public.tech_time_entries
+           WHERE shop_id = $1 AND tech_user_id = $2 AND entry_kind = 'SHIFT_CLOCK'
+             AND (started_at AT TIME ZONE $3)::date = $4::date`,
+          [shopAId, empId, shopTz, dayStr],
+        );
+
+        if (existingDayShift.rows[0]!.cnt === 0) {
+          await client.query(
+            `INSERT INTO public.tech_time_entries (
+               shop_id, tech_user_id, entry_kind, started_at, ended_at,
+               clocked_minutes, is_locked_for_payroll, pay_period_id, override_reason
+             ) VALUES (
+               $1, $2, 'SHIFT_CLOCK',
+               (($4::date::timestamp + interval '8 hours') AT TIME ZONE $3),
+               (($4::date::timestamp + interval '16 hours') AT TIME ZONE $3),
+               480, true, $5, 'V1.26 LAST_WEEK Mon-Fri 8h shift'
+             )`,
+            [shopAId, empId, shopTz, dayStr, lastWeekPayrollPeriodId],
+          );
+        }
+      }
+    }
+
+    if (isPool) {
+      await client.query('COMMIT');
+    }
+
+    return {
+      shopAId,
+      bookkeeperUserId,
+      businessDate: dateAnchors.today_date,
+      seededRoNumbers: [1120, 1121, 1122, 1123],
+      lastWeekPayrollPeriodId,
+      ptoProfilesSeeded,
     };
   } catch (err) {
     if (isPool) {

@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import {
+  CreatePtoRequestBodySchema,
   PayPlanTypeSchema,
   ShiftBreakBodySchema,
   ShiftClockBodySchema,
@@ -14,6 +15,12 @@ import {
 import { appendAuditLog, ApiError, requireAuth } from '../auth.js';
 import { runTenantTx, type AppContext } from '../db.js';
 import { toBigInt, toSafeNumber } from '../financial-service.js';
+import {
+  buildTechPtoSummary,
+  ensureEmployeePtoProfileRow,
+  listShopPtoProfiles,
+  listShopPtoRequests,
+} from '../lib/pto-service.js';
 
 const StartTimerBodySchema = z.object({
   ro_id: z.string().uuid(),
@@ -1023,4 +1030,129 @@ export function registerBayTimecardRoutes(app: FastifyInstance, ctx: AppContext)
 
     return reply.send({ entry: updated });
   });
+
+  // ============================================================================
+  // V1.26 Technician Self-Service PTO Balances & Time-Off Requests
+  // ============================================================================
+  app.get('/v1/tech/pto', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+
+    const summary = await runTenantTx(ctx, session.shopId, session.userId, (client) =>
+      buildTechPtoSummary(client, session.shopId, session.userId),
+    );
+
+    return reply.send(summary);
+  });
+
+  const handleCreateTechPtoRequest = async (
+    request: import('fastify').FastifyRequest,
+    reply: import('fastify').FastifyReply,
+  ) => {
+    const session = requireAuth(request, ctx.config);
+    const body = CreatePtoRequestBodySchema.parse(request.body ?? {});
+    const requestedMinutes = Math.round(body.hours_requested * 60);
+    if (!Number.isInteger(requestedMinutes) || requestedMinutes <= 0) {
+      throw new ApiError(400, 'INVALID_PTO_HOURS', 'hours_requested must be greater than 0');
+    }
+
+    const result = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const { profiles, localToday } = await listShopPtoProfiles(
+        client,
+        session.shopId,
+        session.userId,
+      );
+      let profile = profiles[0];
+      if (!profile || !profile.id) {
+        await ensureEmployeePtoProfileRow(
+          client,
+          session.shopId,
+          session.userId,
+          profile?.hire_date ?? localToday,
+        );
+        profile = (await listShopPtoProfiles(client, session.shopId, session.userId)).profiles[0]!;
+      }
+
+      if (body.pto_type === 'SICK' && body.request_date < profile.sick_eligible_date) {
+        throw new ApiError(
+          422,
+          'PTO_SICK_WAITING_PERIOD',
+          `CA Paid Sick Leave is eligible starting ${profile.sick_eligible_date} (90-day waiting period)`,
+          { sick_eligible_date: profile.sick_eligible_date },
+        );
+      }
+
+      const pendingRes = await client.query<{ pending_minutes: string }>(
+        `SELECT COALESCE(SUM(requested_minutes), 0)::text AS pending_minutes
+         FROM pto_requests
+         WHERE shop_id = $1 AND user_id = $2 AND pto_type = $3 AND status = 'PENDING'`,
+        [session.shopId, session.userId, body.pto_type],
+      );
+      const pendingMinutes = toSafeNumber(pendingRes.rows[0]?.pending_minutes ?? '0');
+      const availableBalance =
+        body.pto_type === 'SICK'
+          ? profile.sick_balance_minutes
+          : profile.vacation_balance_minutes;
+      const remainingAfterPending = availableBalance - pendingMinutes;
+      if (requestedMinutes > remainingAfterPending) {
+        throw new ApiError(
+          422,
+          'INSUFFICIENT_PTO_BALANCE',
+          `Insufficient ${body.pto_type.toLowerCase()} balance (${(Math.max(0, remainingAfterPending) / 60).toFixed(2)}h available after pending requests)`,
+          {
+            available_minutes: availableBalance,
+            pending_minutes: pendingMinutes,
+            requested_minutes: requestedMinutes,
+          },
+        );
+      }
+
+      const insRes = await client.query<{ id: string }>(
+        `INSERT INTO pto_requests (
+           shop_id, user_id, pto_type, start_date, end_date, requested_minutes, status, reason
+         ) VALUES (
+           $1, $2, $3, $4::date, $4::date, $5, 'PENDING', $6
+         ) RETURNING id`,
+        [
+          session.shopId,
+          session.userId,
+          body.pto_type,
+          body.request_date,
+          requestedMinutes,
+          body.reason,
+        ],
+      );
+      const newId = insRes.rows[0]!.id;
+
+      await appendAuditLog(client, {
+        shopId: session.shopId,
+        actorUserId: session.userId,
+        actorRole: session.roleCode,
+        entityType: 'pto_request',
+        entityId: newId,
+        action: 'CREATE_TECH_PTO_REQUEST',
+        after: {
+          pto_type: body.pto_type,
+          request_date: body.request_date,
+          requested_minutes: requestedMinutes,
+        },
+        ipAddress: request.ip,
+      });
+
+      const requests = await listShopPtoRequests(client, session.shopId, {
+        userId: session.userId,
+      });
+      const created = requests.find((r) => r.id === newId) ?? requests[0]!;
+      const summary = await buildTechPtoSummary(client, session.shopId, session.userId);
+      return { request: created, summary };
+    });
+
+    ctx.events.publish(session.shopId, 'payroll.updated', {
+      kind: 'pto_request_created',
+      userId: session.userId,
+    });
+    return reply.code(201).send(result);
+  };
+
+  app.post('/v1/tech/pto', handleCreateTechPtoRequest);
+  app.post('/v1/tech/pto/requests', handleCreateTechPtoRequest);
 }

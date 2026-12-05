@@ -5,6 +5,7 @@ import Link from 'next/link';
 import {
   AlertTriangle,
   BookOpen,
+  CalendarDays,
   CheckCircle2,
   ClipboardCheck,
   Clock,
@@ -51,6 +52,7 @@ import {
 } from '@/lib/api-client';
 import { BayOnboardingBanner } from '@/components/bay/BayOnboardingBanner';
 import { BayMyStubsModal } from '@/components/bay/BayMyStubsModal';
+import { BayTimeOffModal } from '@/components/bay/BayTimeOffModal';
 import { formatMinutesAsHoursBigInt } from '@/lib/payroll-format';
 
 function formatElapsed(startedAtIso: string, nowMs: number): string {
@@ -178,6 +180,7 @@ export function BayWorkbench() {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [scannerOpen, setScannerOpen] = useState(false);
   const [myStubsOpen, setMyStubsOpen] = useState(false);
+  const [timeOffOpen, setTimeOffOpen] = useState(false);
   const [vinFilter, setVinFilter] = useState<string | null>(null);
   const [scannedVehicleLabel, setScannedVehicleLabel] = useState<{
     year?: number | null;
@@ -762,6 +765,17 @@ export function BayWorkbench() {
             >
               My Pay Stubs
             </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              size="touch"
+              className="min-h-[44px] sm:min-h-[48px] shrink-0"
+              onClick={() => setTimeOffOpen(true)}
+              leftIcon={<CalendarDays className="h-4 w-4" aria-hidden="true" />}
+              data-testid="bay-time-off-btn"
+            >
+              Time Off
+            </Button>
             <Link
               href="/bay/onboarding"
               data-testid="bay-onboarding-launcher"
@@ -1322,6 +1336,11 @@ export function BayWorkbench() {
       <BayMyStubsModal
         open={myStubsOpen}
         onClose={() => setMyStubsOpen(false)}
+      />
+
+      <BayTimeOffModal
+        open={timeOffOpen}
+        onClose={() => setTimeOffOpen(false)}
       />
     </div>
   );

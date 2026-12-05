@@ -7,6 +7,7 @@ import {
   seedV122KioskLoanerDemo,
   seedV123MultiShopDemo,
   seedV124GoLiveDemo,
+  seedV126BookkeeperDemo,
   withTenantTx,
 } from '@openmechanic/db';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -2479,5 +2480,198 @@ describe('Stage 2A EXPLAIN ANALYZE Composite Index & Latency Proofs (< 15 ms)', 
     console.info(
       `[EXPLAIN ANALYZE] kiosk_walkaround_photos shop+created_at: ${qPlan['Execution Time'].toFixed(3)} ms via ${idxScans[0]?.['Index Name']}`,
     );
+  });
+
+  it('executes V1.26 0026_bookkeeper_closeout_tax_and_pto.sql all 6 tables and 0026 partial indexes in < 15 ms with 0 unintended Seq Scan', async () => {
+    const { shopAId, shopBId, advisorAId, techAId } = pg.seed;
+    const v126 = await seedV126BookkeeperDemo(pg.adminPool, pg.seed);
+    expect(v126.seededRoNumbers).toEqual([1120, 1121, 1122, 1123]);
+
+    // Seed history rows across Shop A & Shop B so planner cleanly exercises every 0026 index
+    for (let i = 1; i <= 40; i += 1) {
+      await pg.adminPool.query(
+        `INSERT INTO public.daily_closeout_batches (shop_id, business_date, status, ro_count)
+         VALUES ($1, ($2::date - ($3::int)), $4, 3)
+         ON CONFLICT (shop_id, business_date) DO NOTHING`,
+        [i % 2 === 0 ? shopAId : shopBId, v126.businessDate, i, i < 10 ? 'OPEN' : 'CLOSED'],
+      );
+      await pg.adminPool.query(
+        `INSERT INTO public.pto_requests (shop_id, user_id, pto_type, start_date, end_date, requested_minutes, status, reason)
+         VALUES ($1, $2, 'VACATION', ($3::date + ($4::int)), ($3::date + ($4::int)), 240, $5, 'Explain plan fixture')`,
+        [i % 2 === 0 ? shopAId : shopBId, techAId, v126.businessDate, i, i % 3 === 0 ? 'PENDING' : 'APPROVED'],
+      );
+      await pg.adminPool.query(
+        `INSERT INTO public.pto_ledger_entries (shop_id, user_id, pto_type, entry_kind, delta_minutes, balance_after_minutes, effective_date, notes)
+         VALUES ($1, $2, 'VACATION', 'WEEKLY_ACCRUAL', 60, 2400 + ($3::int * 60), $4::date, 'Explain ledger fixture')`,
+        [i % 2 === 0 ? shopAId : shopBId, techAId, i, v126.businessDate],
+      );
+    }
+
+    await pg.adminPool.query(
+      'ANALYZE public.shop_closeout_settings, public.daily_closeout_batches, public.ro_bookkeeper_audits, public.employee_pto_profiles, public.pto_requests, public.pto_ledger_entries, public.invoices, public.payments',
+    );
+
+    const plans = await withTenantTx(pg.appPool, shopAId, advisorAId, async (client) => {
+      await client.query('SET LOCAL enable_seqscan = off');
+
+      const closeoutSettings = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT shop_id, qbd_deposit_bank_account, enable_iif_cogs_split
+           FROM public.shop_closeout_settings
+           WHERE shop_id = $1`,
+          [shopAId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      const batchesByDate = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, business_date, status
+           FROM public.daily_closeout_batches
+           WHERE shop_id = $1
+           ORDER BY business_date DESC
+           LIMIT 14`,
+          [shopAId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      const batchesByStatus = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, business_date, status
+           FROM public.daily_closeout_batches
+           WHERE shop_id = $1 AND status = 'OPEN'
+           ORDER BY business_date DESC
+           LIMIT 10`,
+          [shopAId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      const auditsByDateStatus = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, ro_id, audit_status
+           FROM public.ro_bookkeeper_audits
+           WHERE shop_id = $1 AND business_date = $2::date AND audit_status = 'PENDING'`,
+          [shopAId, v126.businessDate],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      const ptoProfileByUser = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, hire_date, sick_balance_minutes, vacation_balance_minutes
+           FROM public.employee_pto_profiles
+           WHERE shop_id = $1 AND user_id = $2`,
+          [shopAId, techAId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      const ptoRequestsByStatus = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, user_id, status, start_date
+           FROM public.pto_requests
+           WHERE shop_id = $1 AND status = 'PENDING'
+           ORDER BY start_date DESC
+           LIMIT 20`,
+          [shopAId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      const ptoRequestsByUser = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, pto_type, start_date, status
+           FROM public.pto_requests
+           WHERE shop_id = $1 AND user_id = $2
+           ORDER BY start_date DESC
+           LIMIT 20`,
+          [shopAId, techAId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      const ptoLedgerByUser = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, pto_type, delta_minutes, created_at
+           FROM public.pto_ledger_entries
+           WHERE shop_id = $1 AND user_id = $2
+           ORDER BY created_at DESC
+           LIMIT 25`,
+          [shopAId, techAId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      const invoicesFinalized = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, ro_id, finalized_at
+           FROM public.invoices
+           WHERE shop_id = $1 AND status <> 'VOIDED'
+           ORDER BY finalized_at DESC
+           LIMIT 20`,
+          [shopAId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      const paymentsSettled = (
+        await client.query<ExplainJsonRow>(
+          `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)
+           SELECT id, invoice_id, settled_at
+           FROM public.payments
+           WHERE shop_id = $1 AND status = 'SETTLED'
+           ORDER BY settled_at DESC
+           LIMIT 20`,
+          [shopAId],
+        )
+      ).rows[0]!['QUERY PLAN'][0]!;
+
+      return {
+        closeoutSettings,
+        batchesByDate,
+        batchesByStatus,
+        auditsByDateStatus,
+        ptoProfileByUser,
+        ptoRequestsByStatus,
+        ptoRequestsByUser,
+        ptoLedgerByUser,
+        invoicesFinalized,
+        paymentsSettled,
+      };
+    });
+
+    const failures: string[] = [];
+    for (const [label, qPlan, expectedIdx, rel] of [
+      ['shop_closeout_settings pkey', plans.closeoutSettings, 'shop_closeout_settings_pkey', 'shop_closeout_settings'],
+      ['daily_closeout_batches shop+date', plans.batchesByDate, 'idx_daily_closeout_batches_shop_date', 'daily_closeout_batches'],
+      ['daily_closeout_batches shop+status+date', plans.batchesByStatus, 'idx_daily_closeout_batches_shop_status', 'daily_closeout_batches'],
+      ['ro_bookkeeper_audits shop+date+status', plans.auditsByDateStatus, 'idx_ro_bookkeeper_audits_shop_date_status', 'ro_bookkeeper_audits'],
+      ['employee_pto_profiles shop+user', plans.ptoProfileByUser, 'idx_employee_pto_profiles_shop_user', 'employee_pto_profiles'],
+      ['pto_requests shop+status+dates', plans.ptoRequestsByStatus, 'idx_pto_requests_shop_status_dates', 'pto_requests'],
+      ['pto_requests shop+user+dates', plans.ptoRequestsByUser, 'idx_pto_requests_shop_user_dates', 'pto_requests'],
+      ['pto_ledger_entries shop+user+created', plans.ptoLedgerByUser, 'idx_pto_ledger_entries_shop_user_created', 'pto_ledger_entries'],
+      ['invoices partial shop+finalized_at', plans.invoicesFinalized, 'idx_invoices_shop_finalized_at', 'invoices'],
+      ['payments partial shop+settled_at', plans.paymentsSettled, 'idx_payments_shop_settled_at', 'payments'],
+    ] as const) {
+      const nodes = collectPlanNodes(qPlan.Plan);
+      const seqScans = nodes.filter((n) => n['Node Type'] === 'Seq Scan' && n['Relation Name'] === rel);
+      const idxScans = nodes.filter(
+        (n) =>
+          (n['Node Type'] === 'Index Scan' ||
+            n['Node Type'] === 'Index Only Scan' ||
+            n['Node Type'] === 'Bitmap Index Scan') &&
+          n['Index Name'] === expectedIdx,
+      );
+      if (seqScans.length > 0 || idxScans.length === 0) {
+        failures.push(`${label} (expected ${expectedIdx}): ${JSON.stringify(qPlan.Plan)}`);
+      }
+      expect(qPlan['Execution Time']).toBeLessThan(15);
+      console.info(
+        `[EXPLAIN ANALYZE] ${label}: ${qPlan['Execution Time'].toFixed(3)} ms via ${idxScans[0]?.['Index Name'] ?? seqScans[0]?.['Node Type']}`,
+      );
+    }
+    expect(failures).toEqual([]);
   });
 });

@@ -32,6 +32,7 @@ import { registerFleetPortalRoutes } from './routes/fleet-portal.js';
 import { registerKioskLoanersShuttleRoutes } from './routes/kiosk-loaners-shuttle.js';
 import { registerEnterpriseRoutes } from './routes/enterprise.js';
 import { registerGoLiveRoutes } from './routes/golive.js';
+import { registerCloseoutRoutes } from './routes/closeout.js';
 import { registerWarrantyCoresSubletsRoutes } from './routes/warranty-cores-sublets.js';
 import { registerIntegrationRoutes } from './routes/integrations.js';
 import { registerObdScanRoutes } from './routes/obd-scans.js';
@@ -330,6 +331,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<{
   registerKioskLoanersShuttleRoutes(app, ctx);
   registerEnterpriseRoutes(app, ctx);
   registerGoLiveRoutes(app, ctx);
+  registerCloseoutRoutes(app, ctx);
 
   app.addHook('onClose', async () => {
     await events.close();

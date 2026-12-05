@@ -10,7 +10,7 @@ import {
   Building2,
   Clock,
   FileDown,
-  Receipt,
+  Landmark,
   RefreshCw,
   ShieldAlert,
   Timer,
@@ -41,6 +41,7 @@ import {
 } from '@/lib/api-client';
 import { evaluateTechEfficiencyStatus } from '@/lib/display-labels';
 import { QboSyncPanel } from '@/components/counter/QboSyncPanel';
+import { CdtfaSalesTaxCard } from '@/components/counter/reports/CdtfaSalesTaxCard';
 
 interface NormalizedKpi {
   invoicedCount: number;
@@ -156,6 +157,9 @@ export default function ReportsPage() {
   const [arAccounts, setArAccounts] = useState<NormalizedArAccount[]>([]);
   const [orgRollup, setOrgRollup] = useState<OrgRollupResponse | null>(null);
   const [salesTax, setSalesTax] = useState<SalesTaxReportResponse | null>(null);
+  const [salesTaxMonth, setSalesTaxMonth] = useState<string>(() =>
+    new Date().toISOString().slice(0, 7),
+  );
   const [advisors, setAdvisors] = useState<AdvisorPerformanceRow[]>([]);
 
   const loadReports = useCallback(async () => {
@@ -181,7 +185,9 @@ export default function ReportsPage() {
         reportsApi.getTechEfficiency({ from, to }).catch(() => null),
         reportsApi.getTrends({ from, to }).catch(() => null),
         reportsApi.orgRollup({ from, to }).catch(() => null),
-        reportsApi.salesTax({ from, to }).catch(() => null),
+        reportsApi
+          .salesTax(salesTaxMonth ? { month: salesTaxMonth } : { from, to })
+          .catch(() => null),
         reportsApi.advisorPerformance({ from, to }).catch(() => null),
       ]);
 
@@ -272,7 +278,7 @@ export default function ReportsPage() {
     } finally {
       setLoading(false);
     }
-  }, [rangeDays]);
+  }, [rangeDays, salesTaxMonth]);
 
   useEffect(() => {
     void loadReports();
@@ -324,7 +330,9 @@ export default function ReportsPage() {
   async function handleExportSalesTaxCsv() {
     const to = new Date().toISOString();
     const from = new Date(Date.now() - rangeDays * 86400_000).toISOString();
-    const url = reportsApi.salesTaxCsvUrl({ from, to });
+    const url = reportsApi.salesTaxCsvUrl(
+      salesTaxMonth ? { month: salesTaxMonth } : { from, to },
+    );
     try {
       const res = await fetch(url, { credentials: 'include' });
       if (!res.ok) return;
@@ -332,7 +340,9 @@ export default function ReportsPage() {
       const objUrl = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = objUrl;
-      a.download = 'openmechanic-sales-tax.csv';
+      a.download = salesTaxMonth
+        ? `openmechanic-cdtfa-sales-tax-${salesTaxMonth}.csv`
+        : 'openmechanic-sales-tax.csv';
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
@@ -356,7 +366,15 @@ export default function ReportsPage() {
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="no-print flex flex-wrap items-center gap-2">
+          <Link
+            href="/counter/closeout"
+            data-testid="reports-open-closeout-link"
+            className="min-h-[34px] px-3 py-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-alt)] text-xs font-bold text-[var(--text-primary)] inline-flex items-center gap-1.5"
+          >
+            <Landmark className="h-3.5 w-3.5 text-[var(--accent-primary)]" aria-hidden="true" />
+            <span>Daily Closeout &amp; Deposits →</span>
+          </Link>
           {([30, 90, 365] as const).map((days) => (
             <Button
               key={days}
@@ -1009,80 +1027,20 @@ export default function ReportsPage() {
         )}
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-          {/* Sales Tax Filing Summary */}
-          <Card
-            density="compact"
-            padding="md"
-            data-testid="z40-sales-tax"
-            className="lg:col-span-5 flex flex-col gap-3"
-          >
-            <CardHeader className="mb-0">
-              <div className="flex items-center gap-2">
-                <Receipt
-                  className="h-4 w-4 text-[var(--accent-primary)]"
-                  aria-hidden="true"
-                />
-                <CardTitle>Sales Tax Filing Summary</CardTitle>
-              </div>
-              <Button
-                type="button"
-                variant="secondary"
-                size="compact"
-                onClick={() => void handleExportSalesTaxCsv()}
-                leftIcon={<FileDown className="h-3.5 w-3.5" aria-hidden="true" />}
-                data-testid="export-sales-tax-csv-btn"
-              >
-                Export Tax CSV
-              </Button>
-            </CardHeader>
-
-            {!salesTax ? (
-              <div className="py-4 text-xs text-[var(--text-muted)] text-center">
-                No finalized tax period data available yet.
-              </div>
-            ) : (
-              <div className="flex flex-col gap-2.5 text-xs tabular-nums">
-                <div className="grid grid-cols-3 gap-2">
-                  <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2">
-                    <div className="text-xs font-bold uppercase text-[var(--text-muted)]">
-                      Taxable Sales
-                    </div>
-                    <div className="text-sm font-bold text-[var(--text-primary)] mt-0.5">
-                      {formatCents(salesTax.taxable_sales_cents)}
-                    </div>
-                  </div>
-                  <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2">
-                    <div className="text-xs font-bold uppercase text-[var(--text-muted)]">
-                      Exempt Sales
-                    </div>
-                    <div className="text-sm font-bold text-[var(--text-primary)] mt-0.5">
-                      {formatCents(salesTax.exempt_sales_cents)}
-                    </div>
-                  </div>
-                  <div className="rounded border border-[var(--border-strong)] bg-[var(--bg-surface-alt)] p-2">
-                    <div className="text-xs font-bold uppercase text-[var(--text-muted)]">
-                      Tax Collected
-                    </div>
-                    <div className="text-sm font-bold text-[var(--accent-primary)] mt-0.5">
-                      {formatCents(salesTax.collected_tax_cents)}
-                    </div>
-                  </div>
-                </div>
-                <div className="text-xs text-[var(--text-muted)]">
-                  {salesTax.invoice_count} finalized invoice(s)
-                  {salesTax.effective_tax_rate_bps !== undefined &&
-                    ` · Effective ${(salesTax.effective_tax_rate_bps / 100).toFixed(2)}%`}
-                </div>
-              </div>
-            )}
-          </Card>
+          {/* CA CDTFA-401-A Monthly Sales Tax Workbench */}
+          <CdtfaSalesTaxCard
+            salesTax={salesTax}
+            selectedMonth={salesTaxMonth}
+            onMonthChange={setSalesTaxMonth}
+            onExportCsv={() => void handleExportSalesTaxCsv()}
+          />
 
           {/* Service Advisor Performance Leaderboard */}
           <Card
             density="compact"
             padding="md"
             data-testid="z40-advisor-leaderboard"
-            className="lg:col-span-7 flex flex-col gap-3"
+            className="lg:col-span-12 flex flex-col gap-3"
           >
             <CardHeader className="mb-0">
               <div className="flex items-center gap-2">

@@ -393,6 +393,14 @@ export default function DispatchBoardPage() {
             </button>
           </div>
 
+          <Link
+            href="/counter/closeout"
+            data-testid="dispatch-open-closeout-link"
+            className="min-h-[34px] px-3 py-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-alt)] text-xs font-bold text-[var(--text-primary)] inline-flex items-center gap-1.5"
+          >
+            <span>Daily Closeout &amp; Deposits →</span>
+          </Link>
+
           <Button
             variant="secondary"
             size="compact"

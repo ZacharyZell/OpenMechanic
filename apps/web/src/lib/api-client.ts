@@ -1,5 +1,6 @@
 import type {
   AccountingSyncEntityType,
+  AccrueVacationBody,
   AccountingSyncMode,
   AccountingSyncRecordDto,
   AccountingSyncStatus,
@@ -11,16 +12,54 @@ import type {
   ApplyRoPromoBody,
   ApproveInterShopTransferBody,
   AseCertificationCode,
+  AuditRoCloseoutBody,
   BackupDrillStatus,
   BackupEncryptedEnvelopeMeta,
   BackupVerificationDrillDto,
+  BookkeeperCreateTimeEntryBody,
+  BookkeeperPatchTimeEntryBody,
   CancelInterShopTransferBody,
+  Cdtfa401ASummaryDto,
+  CloseDailyBatchBody,
+  CloseoutCatchupDayDto,
+  CloseoutRoEntryDto,
+  CloseoutRoPaymentSplit,
   ConvertKioskDropoffToRoBody,
   CreateInterShopTransferBody,
   CreateInterShopTransferLineInput,
   CreateLoanerAgreementBody,
   CreateLoanerVehicleBody,
+  CreatePtoRequestBody,
   CreateShuttleRequestBody,
+  DailyCloseoutBatchDto,
+  DailyCloseoutResponse,
+  DailyCloseoutStatus,
+  DecisionPtoRequestBody,
+  EmployeePtoProfileDto,
+  EnhancedSalesTaxReportResponse,
+  PtoLedgerEntryDto,
+  PtoRequestDto,
+  PtoRequestStatus,
+  PtoType,
+  QbdPayrollJournalLine,
+  QbdPayrollJournalResponse,
+  RoAuditStatus,
+  RunJan1SickResetBody,
+  SalesTaxCategoryTotals,
+  SalesTaxResellerSummaryDto,
+  SalesTaxRoFlatRowDto,
+  ShopCloseoutSettings,
+  ShopPayrollV126Settings,
+  TechPtoSummaryResponse,
+  TimecardGridDayCell,
+  TimecardGridEmployeeRow,
+  TimecardGridPunch,
+  UpdateShopCloseoutSettingsBody,
+  UpdateShopPayrollV126SettingsBody,
+  UpsertEmployeePtoProfileItem,
+  UpsertEmployeePtoProfilesBody,
+  VacationMilestoneTier,
+  WeeklyTimecardGridResponse,
   CsvDryRunBody,
   CsvDryRunDataset,
   CsvDryRunDuplicate,
@@ -2059,15 +2098,24 @@ export interface SalesTaxCategoryBreakdown {
 }
 
 export interface SalesTaxReportResponse {
-  from: string;
-  to: string;
-  invoice_count: number;
+  from?: string;
+  to?: string;
+  shop_name?: string;
+  month?: string | null;
+  from_date?: string;
+  to_date?: string;
+  sellers_permit_no?: string | null;
+  invoice_count?: number;
   taxable_sales_cents: number;
   exempt_sales_cents: number;
   non_taxable_labor_cents?: number;
   collected_tax_cents: number;
   effective_tax_rate_bps?: number;
   breakdown?: SalesTaxCategoryBreakdown[];
+  cdtfa_401a?: Cdtfa401ASummaryDto;
+  category_totals?: SalesTaxCategoryTotals;
+  resellers?: SalesTaxResellerSummaryDto[];
+  invoices?: SalesTaxRoFlatRowDto[];
 }
 
 export interface AdvisorPerformanceRow {
@@ -3027,16 +3075,18 @@ export const reportsApi = {
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
     return apiFetch<OrgRollupResponse>(`/v1/reports/org-rollup${suffix}`);
   },
-  salesTax: (params?: { from?: string; to?: string }) => {
+  salesTax: (params?: { from?: string; to?: string; month?: string }) => {
     const qs = new URLSearchParams();
+    if (params?.month) qs.set('month', params.month);
     if (params?.from) qs.set('from', params.from);
     if (params?.to) qs.set('to', params.to);
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
     return apiFetch<SalesTaxReportResponse>(`/v1/reports/sales-tax${suffix}`);
   },
-  salesTaxCsvUrl: (params?: { from?: string; to?: string }) => {
+  salesTaxCsvUrl: (params?: { from?: string; to?: string; month?: string }) => {
     const qs = new URLSearchParams();
     qs.set('format', 'csv');
+    if (params?.month) qs.set('month', params.month);
     if (params?.from) qs.set('from', params.from);
     if (params?.to) qs.set('to', params.to);
     return buildApiUrl(`/v1/reports/sales-tax?${qs.toString()}`);
@@ -4664,10 +4714,73 @@ export const roleOnboardingApi = {
     }),
 };
 
+export type {
+  AccrueVacationBody,
+  AuditRoCloseoutBody,
+  BookkeeperCreateTimeEntryBody,
+  BookkeeperPatchTimeEntryBody,
+  Cdtfa401ASummaryDto,
+  CloseDailyBatchBody,
+  CloseoutCatchupDayDto,
+  CloseoutRoEntryDto,
+  CloseoutRoPaymentSplit,
+  CreatePtoRequestBody,
+  DailyCloseoutBatchDto,
+  DailyCloseoutResponse,
+  DailyCloseoutStatus,
+  DecisionPtoRequestBody,
+  EmployeePtoProfileDto,
+  EnhancedSalesTaxReportResponse,
+  PtoLedgerEntryDto,
+  PtoRequestDto,
+  PtoRequestStatus,
+  PtoType,
+  QbdPayrollJournalLine,
+  QbdPayrollJournalResponse,
+  RoAuditStatus,
+  RunJan1SickResetBody,
+  SalesTaxCategoryTotals,
+  SalesTaxResellerSummaryDto,
+  SalesTaxRoFlatRowDto,
+  ShopCloseoutSettings,
+  ShopPayrollV126Settings,
+  TechPtoSummaryResponse,
+  TimecardGridDayCell,
+  TimecardGridEmployeeRow,
+  TimecardGridPunch,
+  UpdateShopCloseoutSettingsBody,
+  UpdateShopPayrollV126SettingsBody,
+  UpsertEmployeePtoProfileItem,
+  UpsertEmployeePtoProfilesBody,
+  VacationMilestoneTier,
+  WeeklyTimecardGridResponse,
+};
+
 export interface ShopPayrollSettingsResponse extends ShopPayrollSettings {
   timezone?: string;
   payroll_disclaimer?: string;
   payrollDisclaimer?: string;
+  workweek_days?: number[];
+  payday_offset_days?: number;
+  prep_cutoff_day?: number;
+  sick_frontload_minutes?: number;
+  sick_reset_month?: number;
+  sick_reset_day?: number;
+  sick_allow_rollover?: boolean;
+  sick_waiting_period_days?: number;
+  vacation_milestones?: VacationMilestoneTier[];
+  vacation_cap_multiplier_bps?: number | null;
+  adp_sick_code?: string;
+  adp_vacation_code?: string;
+}
+
+export interface PayrollPeriodLineV126 extends PayrollPeriodLine {
+  sick_minutes_used?: number;
+  vacation_minutes_used?: number;
+  sick_hours_used?: number;
+  vacation_hours_used?: number;
+  sick_pay_cents?: number;
+  vacation_pay_cents?: number;
 }
 
 export interface PayrollTeamPlanMember {
@@ -4700,16 +4813,53 @@ export interface PayrollTeamPlanMember {
   notes?: string | null;
 }
 
-export const payrollApi = {
-  getSettings: () =>
-    apiFetch<ShopPayrollSettingsResponse | { settings: ShopPayrollSettings; timezone?: string }>(
-      '/v1/payroll/settings',
+export const closeoutApi = {
+  getDay: (params?: { date?: string; from?: string; to?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.date) qs.set('date', params.date);
+    if (params?.from) qs.set('from', params.from);
+    if (params?.to) qs.set('to', params.to);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return apiFetch<DailyCloseoutResponse>(`/v1/closeout${suffix}`);
+  },
+  auditRo: (roId: string, body: AuditRoCloseoutBody) =>
+    apiFetch<DailyCloseoutResponse | { audit: unknown }>(
+      `/v1/closeout/ro/${encodeURIComponent(roId)}/audit`,
+      { method: 'POST', body },
     ),
-  updateSettings: (body: UpdateShopPayrollSettingsBody) =>
-    apiFetch<ShopPayrollSettingsResponse | { settings: ShopPayrollSettings; timezone?: string }>(
-      '/v1/payroll/settings',
+  closeDay: (date: string, body: CloseDailyBatchBody) =>
+    apiFetch<DailyCloseoutResponse>(
+      `/v1/closeout/${encodeURIComponent(date)}/close`,
+      { method: 'POST', body },
+    ),
+  getSettings: () =>
+    apiFetch<{ settings: ShopCloseoutSettings } | ShopCloseoutSettings>(
+      '/v1/closeout/settings',
+    ),
+  updateSettings: (body: UpdateShopCloseoutSettingsBody) =>
+    apiFetch<{ settings: ShopCloseoutSettings } | ShopCloseoutSettings>(
+      '/v1/closeout/settings',
       { method: 'PUT', body },
     ),
+  getDepositIifUrl: (date: string) =>
+    buildApiUrl(`/v1/closeout/${encodeURIComponent(date)}/deposit.iif`),
+  getDepositCsvUrl: (date: string) =>
+    buildApiUrl(`/v1/closeout/${encodeURIComponent(date)}/deposit.csv`),
+};
+
+export const payrollApi = {
+  getSettings: () =>
+    apiFetch<
+      | ShopPayrollSettingsResponse
+      | ShopPayrollV126Settings
+      | { settings: ShopPayrollSettingsResponse; timezone?: string }
+    >('/v1/payroll/settings'),
+  updateSettings: (body: UpdateShopPayrollSettingsBody | UpdateShopPayrollV126SettingsBody) =>
+    apiFetch<
+      | ShopPayrollSettingsResponse
+      | ShopPayrollV126Settings
+      | { settings: ShopPayrollSettingsResponse; timezone?: string }
+    >('/v1/payroll/settings', { method: 'PUT', body }),
   listPayPlans: () =>
     apiFetch<
       | { plans?: PayrollTeamPlanMember[]; members?: PayrollTeamPlanMember[] }
@@ -4758,6 +4908,63 @@ export const payrollApi = {
   getExportUrl: (periodId: string, format: PayrollExportFormat = 'openmechanic') =>
     buildApiUrl(
       `/v1/payroll/periods/${encodeURIComponent(periodId)}/export?format=${encodeURIComponent(format)}`,
+    ),
+  getAdpCsvUrl: (periodId: string) =>
+    buildApiUrl(`/v1/payroll/periods/${encodeURIComponent(periodId)}/adp.csv`),
+  getQbdJournal: (periodId: string) =>
+    apiFetch<QbdPayrollJournalResponse>(
+      `/v1/payroll/periods/${encodeURIComponent(periodId)}/qbd-journal`,
+    ),
+  getQbdJournalIifUrl: (periodId: string) =>
+    buildApiUrl(`/v1/payroll/periods/${encodeURIComponent(periodId)}/qbd-journal?format=iif`),
+  getTimecardGrid: (week?: string) =>
+    apiFetch<WeeklyTimecardGridResponse>(
+      week
+        ? `/v1/payroll/timecard-grid?week=${encodeURIComponent(week)}`
+        : '/v1/payroll/timecard-grid',
+    ),
+  patchTimeEntry: (entryId: string, body: BookkeeperPatchTimeEntryBody) =>
+    apiFetch<unknown>(`/v1/payroll/time-entries/${encodeURIComponent(entryId)}`, {
+      method: 'PATCH',
+      body,
+    }),
+  createTimeEntry: (body: BookkeeperCreateTimeEntryBody) =>
+    apiFetch<unknown>('/v1/payroll/time-entries', {
+      method: 'POST',
+      body,
+    }),
+  getPtoProfiles: () =>
+    apiFetch<{
+      profiles: EmployeePtoProfileDto[];
+      milestones?: VacationMilestoneTier[];
+      settings?: ShopPayrollV126Settings;
+    }>('/v1/payroll/pto/profiles'),
+  updatePtoProfiles: (body: UpsertEmployeePtoProfilesBody) =>
+    apiFetch<{ profiles: EmployeePtoProfileDto[] }>('/v1/payroll/pto/profiles', {
+      method: 'PUT',
+      body,
+    }),
+  runJan1SickReset: (body?: RunJan1SickResetBody) =>
+    apiFetch<{ year?: number; reset_count?: number; profiles?: EmployeePtoProfileDto[] }>(
+      '/v1/payroll/pto/run-jan1-sick-reset',
+      { method: 'POST', body: body ?? {} },
+    ),
+  accrueVacation: (body?: AccrueVacationBody) =>
+    apiFetch<{
+      as_of_date?: string;
+      accrued_count?: number;
+      profiles?: EmployeePtoProfileDto[];
+    }>('/v1/payroll/pto/accrue-vacation', { method: 'POST', body: body ?? {} }),
+  listPtoRequests: (status?: PtoRequestStatus | 'ALL') =>
+    apiFetch<{ requests: PtoRequestDto[] } | PtoRequestDto[]>(
+      status && status !== 'ALL'
+        ? `/v1/payroll/pto/requests?status=${encodeURIComponent(status)}`
+        : '/v1/payroll/pto/requests',
+    ),
+  decidePtoRequest: (requestId: string, body: DecisionPtoRequestBody) =>
+    apiFetch<{ request: PtoRequestDto }>(
+      `/v1/payroll/pto/requests/${encodeURIComponent(requestId)}/decision`,
+      { method: 'POST', body },
     ),
   listMyStubs: () =>
     apiFetch<SelfServiceMyStubsResponse>('/v1/payroll/my-stubs'),
@@ -5400,4 +5607,5 @@ export const apiClient = {
   kioskLoanersShuttle: kioskLoanersShuttleApi,
   enterprise: enterpriseApi,
   golive: goliveApi,
+  closeout: closeoutApi,
 };

@@ -614,6 +614,9 @@ export interface EmployeePayrollLineInput {
   adjustmentCents?: bigint;
   adjustmentHoursHundredths?: bigint;
   adjustmentReason?: string | null;
+  sickMinutesUsed?: bigint;
+  vacationMinutesUsed?: bigint;
+  ptoHourlyRateCents?: bigint;
 }
 
 export interface EmployeePayrollLineResult {
@@ -641,6 +644,10 @@ export interface EmployeePayrollLineResult {
   drawTopupCents: bigint;
   nonProductivePayCents: bigint;
   restBreakPayCents: bigint;
+  sickMinutesUsed: bigint;
+  vacationMinutesUsed: bigint;
+  sickPayCents: bigint;
+  vacationPayCents: bigint;
   adjustmentCents: bigint;
   adjustmentHoursHundredths: bigint;
   grossPayCents: bigint;
@@ -667,6 +674,9 @@ export function calculateEmployeePayrollLine(
   const periodDrawCents = input.periodDrawCents ?? 0n;
   const adjustmentCents = input.adjustmentCents ?? 0n;
   const adjustmentHoursHundredths = input.adjustmentHoursHundredths ?? 0n;
+  const sickMinutesUsed = input.sickMinutesUsed ?? 0n;
+  const vacationMinutesUsed = input.vacationMinutesUsed ?? 0n;
+  const ptoHourlyRateCents = input.ptoHourlyRateCents ?? 0n;
 
   assertNonNegative(input.rawFlaggedHoursHundredths, 'rawFlaggedHoursHundredths');
   assertNonNegative(billedHoursHundredths, 'billedHoursHundredths');
@@ -684,6 +694,9 @@ export function calculateEmployeePayrollLine(
   assertNonNegative(overtimeMultiplierBps, 'overtimeMultiplierBps');
   assertNonNegative(minimumWageCents, 'minimumWageCents');
   assertNonNegative(periodDrawCents, 'periodDrawCents');
+  assertNonNegative(sickMinutesUsed, 'sickMinutesUsed');
+  assertNonNegative(vacationMinutesUsed, 'vacationMinutesUsed');
+  assertNonNegative(ptoHourlyRateCents, 'ptoHourlyRateCents');
 
   if (
     adjustmentCents < -MAX_MANUAL_ADJUSTMENT_CENTS ||
@@ -842,6 +855,15 @@ export function calculateEmployeePayrollLine(
     }
   }
 
+  const sickPayCents =
+    sickMinutesUsed > 0n && ptoHourlyRateCents > 0n
+      ? mulDivHalfUp(sickMinutesUsed, ptoHourlyRateCents, 60n)
+      : 0n;
+  const vacationPayCents =
+    vacationMinutesUsed > 0n && ptoHourlyRateCents > 0n
+      ? mulDivHalfUp(vacationMinutesUsed, ptoHourlyRateCents, 60n)
+      : 0n;
+
   const rawGrossCents =
     pieceEarningsCents +
     hourlyEarningsCents +
@@ -853,6 +875,8 @@ export function calculateEmployeePayrollLine(
     drawTopupCents +
     nonProductivePayCents +
     restBreakPayCents +
+    sickPayCents +
+    vacationPayCents +
     adjustmentCents;
 
   const grossPayCents = maxBigInt(0n, rawGrossCents);
@@ -882,6 +906,10 @@ export function calculateEmployeePayrollLine(
     drawTopupCents,
     nonProductivePayCents,
     restBreakPayCents,
+    sickMinutesUsed,
+    vacationMinutesUsed,
+    sickPayCents,
+    vacationPayCents,
     adjustmentCents,
     adjustmentHoursHundredths,
     grossPayCents,
@@ -919,6 +947,10 @@ export function assertPayrollLineInvariants(line: EmployeePayrollLineResult): vo
     [line.drawTopupCents, 'drawTopupCents'],
     [line.nonProductivePayCents, 'nonProductivePayCents'],
     [line.restBreakPayCents, 'restBreakPayCents'],
+    [line.sickMinutesUsed, 'sickMinutesUsed'],
+    [line.vacationMinutesUsed, 'vacationMinutesUsed'],
+    [line.sickPayCents, 'sickPayCents'],
+    [line.vacationPayCents, 'vacationPayCents'],
     [line.grossPayCents, 'grossPayCents'],
   ];
   for (const [val, name] of nonNegFields) {
@@ -955,7 +987,9 @@ export function assertPayrollLineInvariants(line: EmployeePayrollLineResult): vo
     line.commissionCents +
     line.drawTopupCents +
     line.nonProductivePayCents +
-    line.restBreakPayCents;
+    line.restBreakPayCents +
+    line.sickPayCents +
+    line.vacationPayCents;
 
   const rawGross = earningsSum + line.adjustmentCents;
   const expectedGross = maxBigInt(0n, rawGross);

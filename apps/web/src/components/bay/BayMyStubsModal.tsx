@@ -1,7 +1,12 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import type { TechPendingWeekSummaryDto, TechShiftStateDto } from '@openmechanic/contracts';
+import type {
+  EmployeePtoProfileDto,
+  TechPendingWeekSummaryDto,
+  TechPtoSummaryResponse,
+  TechShiftStateDto,
+} from '@openmechanic/contracts';
 import { Button, ModalSheet } from '@/components/ui';
 import { SelfServiceStubsPanel } from '@/components/payroll/SelfServiceStubsPanel';
 import { apiFetch, formatCents, type TechTimecardResponse } from '@/lib/api-client';
@@ -19,22 +24,39 @@ export function BayMyStubsModal({ open, onClose }: BayMyStubsModalProps) {
   const [fallbackSummary, setFallbackSummary] = useState<TechTimecardResponse['summary'] | null>(
     null,
   );
+  const [ptoProfile, setPtoProfile] = useState<EmployeePtoProfileDto | null>(null);
+  const [ptoMeta, setPtoMeta] = useState<{
+    sickFrontloadMinutes: number;
+    sickAllowRollover: boolean;
+  } | null>(null);
   const [loadingPending, setLoadingPending] = useState(false);
 
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
     setLoadingPending(true);
-    apiFetch<PendingTimecardView>('/v1/tech/timecard')
-      .then((res) => {
+    Promise.allSettled([
+      apiFetch<PendingTimecardView>('/v1/tech/timecard'),
+      apiFetch<TechPtoSummaryResponse>('/v1/tech/pto'),
+    ])
+      .then(([tcResult, ptoResult]) => {
         if (cancelled) return;
-        setPendingWeek(res.current_week_pending ?? null);
-        setFallbackSummary(res.summary ?? null);
-      })
-      .catch(() => {
-        if (!cancelled) {
+        if (tcResult.status === 'fulfilled') {
+          setPendingWeek(tcResult.value.current_week_pending ?? null);
+          setFallbackSummary(tcResult.value.summary ?? null);
+        } else {
           setPendingWeek(null);
           setFallbackSummary(null);
+        }
+        if (ptoResult.status === 'fulfilled') {
+          setPtoProfile(ptoResult.value.profile ?? null);
+          setPtoMeta({
+            sickFrontloadMinutes: ptoResult.value.sick_frontload_minutes,
+            sickAllowRollover: ptoResult.value.sick_allow_rollover,
+          });
+        } else {
+          setPtoProfile(null);
+          setPtoMeta(null);
         }
       })
       .finally(() => {
@@ -131,6 +153,56 @@ export function BayMyStubsModal({ open, onClose }: BayMyStubsModalProps) {
           <p className="text-[13px] text-[var(--text-secondary)]">
             Estimated gross reflects live clocked time and flagged flat-rate jobs before final payroll review.
           </p>
+
+          {/* CA Labor Code § 246(i) Paid Sick Leave & Earned Vacation Visibility */}
+          <div
+            data-testid="bay-stubs-pto-balances"
+            className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2 border-t border-[var(--border-subtle)] tabular-nums"
+          >
+            <div className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] p-2.5">
+              <div className="text-[13px] font-semibold text-[var(--text-secondary)]">
+                CA Paid Sick Leave (CA § 246(i))
+              </div>
+              <div
+                data-testid="bay-stubs-sick-balance"
+                className="text-lg font-bold text-[var(--text-primary)] mt-0.5"
+              >
+                {ptoProfile
+                  ? `${formatMinutesAsHoursBigInt(ptoProfile.sick_balance_minutes)}h available`
+                  : loadingPending
+                    ? 'Loading...'
+                    : '0.00h available'}
+              </div>
+              <div className="text-[13px] text-[var(--text-secondary)] mt-0.5">
+                {ptoMeta
+                  ? `${formatMinutesAsHoursBigInt(ptoMeta.sickFrontloadMinutes)}h Jan 1 grant · ${ptoMeta.sickAllowRollover ? 'Rolls over' : 'Does not roll over'}`
+                  : '40.00h Jan 1 grant · Does not roll over'}
+                {ptoProfile && !ptoProfile.is_sick_eligible
+                  ? ` · Eligible ${ptoProfile.sick_eligible_date}`
+                  : ''}
+              </div>
+            </div>
+            <div className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] p-2.5">
+              <div className="text-[13px] font-semibold text-[var(--text-secondary)]">
+                Earned Vacation
+              </div>
+              <div
+                data-testid="bay-stubs-vacation-balance"
+                className="text-lg font-bold text-[var(--text-primary)] mt-0.5"
+              >
+                {ptoProfile
+                  ? `${formatMinutesAsHoursBigInt(ptoProfile.vacation_balance_minutes)}h available`
+                  : loadingPending
+                    ? 'Loading...'
+                    : '0.00h available'}
+              </div>
+              <div className="text-[13px] text-[var(--text-secondary)] mt-0.5">
+                {ptoProfile
+                  ? `Carries over · Tier: ${ptoProfile.completed_years} yrs → ${ptoProfile.vacation_annual_hours}h/yr`
+                  : 'Carries over · Accrues weekly by tenure'}
+              </div>
+            </div>
+          </div>
         </section>
 
         <SelfServiceStubsPanel

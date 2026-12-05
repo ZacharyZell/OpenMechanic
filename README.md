@@ -2,7 +2,7 @@
 
 An all-in-one, self-hostable and cloud-ready open-source **Shop Management System (SMS)**, **Bay Digital Vehicle Inspection (DVI) PWA**, **Customer Approval & Payment Portal**, and **Parts Procurement & Core-Return Ledger** for independent automotive repair shops.
 
-> **Release V1.25 (`v0.25.0`) — Plain-English, Mainstream-Familiar & "Dad-Proof" UX Overhaul (`Z70`)** — Refines Counter, Bay, Customer Portal, Kiosk, and Fleet Manager workflows for day-one shop clarity ([Section 25](docs/CROSS-PLATFORM.md#25-plain-english-ux-hardening-tech-shift-clock--hd-safety-gates-v0250)) backed by PostgreSQL 17 migration `0025_v125_ux_hardening.sql` (`53` Vitest files / `292` tests, `26` Playwright E2E specs / `68` tests, `46` RLS & `EXPLAIN ANALYZE` checks): streamlines **Counter `Simple` Mode** to 9 core links + collapsible *More Shop Tools* (enforcing `TECH` guard isolation), adds a server-backed **Technician Shift Clock-In & Meal/Rest Break Engine** (`uq_tech_time_entries_single_active_shift`), enforces the **Repair Info HD Torque Safety Gate** (`Verify Vehicle-Specific Torque in OEM / ALLDATA / Mitchell 1 Before Tightening`), replaces raw codes with plain-English **Customer Approval (`/approve/:token`)**, **After-Hours Kiosk (`/kiosk/[slug]`)** (w/ magic-byte raster photo uploads to `kiosk_walkaround_photos`), **Fleet PO (`/fleet/[token]`)** & **Money/AR (`/counter/reports`)** cards, and ships **Native Android `1.25.0`** (`versionCode 12500`) — building on V1.24 Go-Live Hardening, V1.23 Multi-Location Rollup, V1.22 Kiosk & Loaners, V1.21 Warranty Split Billing, and V1.20 Fleet Portal.
+> **Release V1.26 (`v0.26.0`) — Bookkeeper Daily Closeout, CA CDTFA Sales Tax & Weekly Mon–Fri ADP/PTO Workbench (`Z71`)** — Adds the end-to-end Bookkeeper & Payroll suite ([Section 26](docs/CROSS-PLATFORM.md#26-bookkeeper-daily-closeout-ca-cdtfa-sales-tax--weekly-mon-fri-adp--pto-workbench-v0260)) backed by PostgreSQL 17 migration `0026_bookkeeper_closeout_tax_and_pto.sql` (`6` `FORCE RLS` tables, `56` Vitest files / `305` tests, `27` Playwright E2E specs / `71` tests, `48` RLS/EXPLAIN checks): **`/counter/closeout`** Daily Closeout & Bank Deposit Audit (matching Credit Card batches, Checks & Cash while excluding On-Account/Fleet A/R, RO Visual Audit + Owner Flag resolution, Close Day lock, 5-column `Make Deposits` printable worksheet, and balanced QuickBooks Desktop `.iif` `DEPOSIT` export); **CA CDTFA-401-A Monthly Sales Tax Workbench** on `/counter/reports` (Lines 1–19, 18 CCR 1546 Repair + Diagnostic combined non-taxable labor, Sales to Resellers w/ Resale Certificate # audit, and 1-row-per-RO flat CSV); **Weekly Mon–Fri Digital Timecard Grid** -> Following Friday payday, **CA SB 616 Jan-1 `40h` Sick Leave Reset (zero rollover)** + hire-date milestone Vacation accrual, Bay `Time Off` modal requests, **ADP RUN `SICK`/`VAC` CSV**, balanced **QuickBooks Desktop Payroll Journal `.iif`**, and **Native Android `1.26.0`** (`versionCode 12600`) — building on V1.25 UX Hardening, V1.24 Go-Live Hardening, V1.23 Multi-Location Rollup, V1.22 Kiosk & Loaners, and V1.21 Warranty Split Billing.
 
 ---
 
@@ -272,6 +272,24 @@ An all-in-one, self-hostable and cloud-ready open-source **Shop Management Syste
 | --- | --- |
 | ![Customer Approve Kiosk 390](docs/screenshots/Z70-customer-approve-kiosk-390.png) | ![Fleet PO Inline 390](docs/screenshots/Z70-fleet-po-inline-390.png) |
 
+### Bookkeeper Daily Closeout, CA CDTFA Sales Tax & Weekly Mon–Fri ADP/PTO Workbench (Z71)
+
+| Daily Closeout & Bank Deposit Audit (`/counter/closeout`, `1440px`) | RO Audit Flags & `Make Deposits` Sheet (`1440px`) |
+| --- | --- |
+| ![Closeout Workbench 1440](docs/screenshots/Z71-closeout-workbench-1440.png) | ![Closeout Flag Print Sheet](docs/screenshots/Z71-closeout-flag-print-sheet.png) |
+
+| CA CDTFA-401-A Monthly Sales Tax Workbench (`1440px`) | Mon–Fri Weekly Timecard Grid (`/counter/payroll`, `1440px`) |
+| --- | --- |
+| ![Reports CDTFA Sales Tax 1440](docs/screenshots/Z71-reports-cdtfa-sales-tax-1440.png) | ![Payroll Mon-Fri Timecard Grid](docs/screenshots/Z71-payroll-mon-fri-timecard-grid.png) |
+
+| PTO Inbox & CA SB 616 / Vacation Milestones | QBD Payroll Journal & ADP RUN `SICK`/`VAC` Export |
+| --- | --- |
+| ![Payroll PTO Inbox Milestones](docs/screenshots/Z71-payroll-pto-inbox-milestones.png) | ![Payroll QBD Journal ADP](docs/screenshots/Z71-payroll-qbd-journal-adp.png) |
+
+| Bay `Time Off` Request Modal (`390px` Mobile) | Daily Closeout Mobile (`390px` Mobile) |
+| --- | --- |
+| ![Bay Time Off Modal 390](docs/screenshots/Z71-bay-time-off-modal-390.png) | ![Closeout Mobile 390](docs/screenshots/Z71-closeout-mobile-390.png) |
+
 ---
 
 ## Quick Start
@@ -286,12 +304,13 @@ Prerequisites for native builds: **Node.js >= 22**, **pnpm >= 10** (`pnpm@12.23.
 | **Windows 10/11 (Local)** | `powershell -ExecutionPolicy Bypass -File scripts\install-windows-app.ps1` (add `-CleanInstall` to skip demo seed for `/setup`) | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#2-windows-1011-native-app--scheduled-task) · [`package-windows-bundle.sh`](scripts/package-windows-bundle.sh) · [`uninstall-windows-app.ps1`](scripts/uninstall-windows-app.ps1) |
 | **macOS (Local)** | `pnpm install:mac-app` after `pnpm setup:mac` (or `bash scripts/setup-mac.sh --clean` for `/setup`) | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#3-macos-native-app--launchagent) · [`build-mac-dmg.sh`](scripts/build-mac-dmg.sh) · [`uninstall-mac-app.sh`](scripts/uninstall-mac-app.sh) |
 | **iOS / Android + Mobile Bay QR** | Scan offline Bay / Booking QR in **Settings -> Mobile & Bay QR** over LAN Caddy HTTPS or `tailscale serve` | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#4-ios-ipados-android-pwa-mobile-bay-qr-public-booking--tailscale-setup) |
-| **Native Android APK (`API 35`)** | `bash scripts/build-android-apk.sh --out-dir /tmp/openmechanic-v0.25.0 --apk-name OpenMechanic-android.apk` | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#25-plain-english-ux-hardening-tech-shift-clock--hd-safety-gates-v0250) · [`build-android-apk.sh`](scripts/build-android-apk.sh) |
+| **Native Android APK (`API 35`)** | `bash scripts/build-android-apk.sh --out-dir /tmp/openmechanic-v0.26.0 --apk-name OpenMechanic-android.apk` | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#26-bookkeeper-daily-closeout-ca-cdtfa-sales-tax--weekly-mon-fri-adp--pto-workbench-v0260) · [`build-android-apk.sh`](scripts/build-android-apk.sh) |
 | **Warranty, Cores & Sublets (`v0.21.0`)** | Open `/counter/warranties` (`Daily Desk -> Warranty, Cores & Sublets`) or inline inside `/counter/ro/[id]` | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#21-warranty-split-billing-core-rma-returns--sublets-v0210) |
 | **Kiosk, Loaners & Shuttle (`v0.22.0`)** | Open `/kiosk/[slug]` for after-hours key drop or `/counter/loaners` for Loaner Fleet & Shuttle Dispatch | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#22-after-hours-key-drop-kiosk-loaner-agreements--shuttle-dispatch-v0220) |
 | **Multi-Location Enterprise (`v0.23.0`)** | Open `/counter/enterprise` (`Shop Office -> Multi-Location`) for multi-shop KPIs & inter-shop parts transfers | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#23-multi-location-owner-rollup--inter-shop-parts-transfers-v0230) |
 | **Go-Live Readiness (`v0.24.0`)** | Open `/counter/go-live` (`Shop Office -> Go-Live Readiness`) or cross-links on `/counter/settings` & `/counter/onboarding` | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#24-real-shop-go-live-hardening--production-readiness-suite-v0240) |
 | **Plain-English UX & Shift Clock (`v0.25.0`)** | `Simple` 9-link Counter navigation, `/bay` shift clock & breaks, HD torque gate & mobile portals (`Z70`) | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#25-plain-english-ux-hardening-tech-shift-clock--hd-safety-gates-v0250) |
+| **Bookkeeper Closeout, CDTFA & PTO (`v0.26.0`)** | Open `/counter/closeout`, `/counter/reports` (CDTFA-401-A), `/counter/payroll` (Mon–Fri Grid & PTO) & `/bay` Time Off (`Z71`) | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#26-bookkeeper-daily-closeout-ca-cdtfa-sales-tax--weekly-mon-fri-adp--pto-workbench-v0260) |
 
 ### Manual Local Development
 

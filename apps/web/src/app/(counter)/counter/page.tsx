@@ -342,6 +342,7 @@ export default function DispatchBoardPage() {
           {openWipCents !== null && (
             <span
               data-testid="z70-open-wip-card"
+              title="Open estimates and active repairs not yet invoiced"
               className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-semibold text-[var(--text-primary)] tabular-nums"
             >
               <DollarSign className="h-3.5 w-3.5 text-[var(--accent-primary)]" aria-hidden="true" />

@@ -233,9 +233,8 @@ export default function CounterInboxPage() {
             )}
           </h1>
           <p className="text-xs text-[var(--text-secondary)]">
-            Unified SMS customer threads with live Twilio / SANDBOX status, TCPA{' '}
-            <span className="mono-code">STOP</span> opt-out enforcement, and instant device{' '}
-            <span className="mono-code">sms:</span> fallback.
+            Customer text messages with automatic{' '}
+            <span className="mono-code">STOP</span> opt-out protection and quick phone texting fallback.
           </p>
         </div>
 

@@ -123,9 +123,9 @@ export const PAYROLL_EXPORT_PROVIDER_OPTIONS: readonly {
   label: string;
 }[] = [
   { value: 'GUSTO', format: 'gusto', label: 'Gusto CSV' },
-  { value: 'ADP', format: 'adp', label: 'ADP RUN CSV' },
+  { value: 'ADP', format: 'adp', label: 'ADP RUN Standard (.csv)' },
   { value: 'QBO', format: 'qbo', label: 'QuickBooks Payroll CSV' },
-  { value: 'OPENMECHANIC', format: 'openmechanic', label: 'Canonical OpenMechanic CSV' },
+  { value: 'OPENMECHANIC', format: 'openmechanic', label: 'Full Payroll Spreadsheet (.csv)' },
 ];
 
 export const PAYROLL_STATUS_BADGE_MAP: Record<
@@ -244,4 +244,20 @@ export function formatBpsAsPercentBigInt(bpsInput: number | bigint, decimals: 1 
   const whole = (abs / 100n).toString();
   const frac = (abs % 100n).toString().padStart(2, '0');
   return `${neg ? '-' : ''}${whole}.${frac}%`;
+}
+
+/**
+ * Replaces raw backend column names inside statutory payroll disclaimers with plain-English labels.
+ */
+export function sanitizePayrollDisclaimer(raw: string | null | undefined): string {
+  const trimmed = raw?.trim();
+  if (!trimmed) return PAYROLL_STATUTORY_DISCLAIMER_TEXT;
+  return trimmed
+    .replace(/\bflagged_hours\b/gi, 'Flat-Rate Hours Flagged')
+    .replace(/\bclocked_minutes\b/gi, 'Hours Clocked')
+    .replace(/\bnon_productive_minutes\b/gi, 'Shop / Non-Productive Time')
+    .replace(/\bproductive_minutes\b/gi, 'Productive Time')
+    .replace(/\bbilled_hours\b/gi, 'Customer Billed Hours')
+    .replace(/\brest_break_minutes\b/gi, 'Paid Rest Breaks')
+    .replace(/\bunpaid_meal_minutes\b/gi, 'Unpaid Meal Breaks');
 }

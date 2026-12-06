@@ -244,7 +244,7 @@ export function QboSyncPanel() {
           )}
           {coaMappedCount > 0 && (
             <Badge variant="outline" size="sm" mono>
-              {coaMappedCount}/8 COA Mapped
+              {coaMappedCount}/8 Accounts Mapped
             </Badge>
           )}
           {mode === 'SANDBOX' && (
@@ -291,8 +291,8 @@ export function QboSyncPanel() {
               onChange={(e) => setMode(e.target.value as AccountingSyncMode)}
               data-testid="qbo-mode-select"
               options={[
-                { value: 'LIVE', label: 'LIVE (BYO QBO)' },
-                { value: 'SANDBOX', label: 'SANDBOX (Dry-Run)' },
+                { value: 'LIVE', label: 'LIVE (QuickBooks Online)' },
+                { value: 'SANDBOX', label: 'SANDBOX (Preview)' },
               ]}
             />
           </div>
@@ -353,15 +353,15 @@ export function QboSyncPanel() {
             {errorMsg ??
               statusMessage ??
               (configured
-                ? 'QuickBooks Online OAuth tokens active with automatic 60-min refresh. Push finalized invoices, payments, and PO bills or run a SANDBOX dry-run.'
-                : 'QuickBooks Online is not connected (HTTP 428 guard in LIVE mode). Connect via 1-click OAuth, configure BYO keys in Settings, or switch mode to SANDBOX.')}
+                ? 'QuickBooks Online is connected with automatic token refresh. Push finalized invoices, payments, and PO bills or run a Sandbox Preview.'
+                : 'QuickBooks Online is not connected yet. Connect in Settings, or switch Sync Mode to Sandbox Preview to test.')}
           </span>
         </div>
         <Link
           href="/counter/settings?tab=byo_integrations"
           className="font-semibold underline hover:no-underline shrink-0"
         >
-          QBO Settings &amp; COA →
+          QuickBooks Account Settings →
         </Link>
       </div>
 

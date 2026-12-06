@@ -18,6 +18,7 @@ import {
   formatMinutesAsHoursBigInt,
   getCommissionBasisLabel,
   getPayPlanLabel,
+  sanitizePayrollDisclaimer,
 } from '@/lib/payroll-format';
 
 export interface SelfServiceStubsPanelProps {
@@ -46,8 +47,9 @@ export function SelfServiceStubsPanel({
     try {
       const res = await payrollApi.getMyStub(periodId);
       setDetail(res);
-      if (res.payroll_disclaimer || res.payrollDisclaimer) {
-        setDisclaimer(res.payroll_disclaimer || res.payrollDisclaimer);
+      const rawDisclaimer = res.payroll_disclaimer || res.payrollDisclaimer;
+      if (rawDisclaimer) {
+        setDisclaimer(sanitizePayrollDisclaimer(rawDisclaimer));
       }
     } catch (err) {
       setDetail(null);
@@ -64,8 +66,9 @@ export function SelfServiceStubsPanel({
       const res = await payrollApi.listMyStubs();
       const list = Array.isArray(res?.stubs) ? res.stubs : [];
       setStubs(list);
-      if (res?.payroll_disclaimer || res?.payrollDisclaimer) {
-        setDisclaimer(res.payroll_disclaimer || res.payrollDisclaimer);
+      const rawDisclaimer = res?.payroll_disclaimer || res?.payrollDisclaimer;
+      if (rawDisclaimer) {
+        setDisclaimer(sanitizePayrollDisclaimer(rawDisclaimer));
       }
       if (list.length > 0) {
         const nextPeriodId =

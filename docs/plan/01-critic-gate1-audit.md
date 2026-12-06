@@ -1824,4 +1824,82 @@ Re-read updated [21-v127-team-access-permissions-plan.md](file:///Users/zacharyz
 ### 2. Gate 2 Pre-Ship Decision
 **`[V1.28 SHIP: APPROVED]`** — Zero P0/P1 blockers remain; OpenMechanic V1.28 (`v0.28.0` / `Z73`) passes every API cookie, Android zero-config/override, iOS PWA, privacy, documentation, visual, and test gate and is cleared to ship.
 
+---
+
+## Part LV — V1.29 Gate 1 Pre-Build Audit (`v0.29.0` / `Z74`: Multi-Persona UX Clarity, Role Launchpad & Jargon Scrub)
+
+**Reviewed Artifacts:**
+- [26-multi-persona-ux-visual-audit.md](file:///Users/zacharyzell/OpenMechanic/docs/research/26-multi-persona-ux-visual-audit.md) (`L1–216`)
+- [23-v129-persona-ux-clarity-plan.md](file:///Users/zacharyzell/OpenMechanic/docs/plan/23-v129-persona-ux-clarity-plan.md) (`L1–377`)
+- Cross-checked against [CounterShell.tsx](file:///Users/zacharyzell/OpenMechanic/apps/web/src/components/counter/CounterShell.tsx), [stage27-v125.spec.ts](file:///Users/zacharyzell/OpenMechanic/tests/e2e/stage27-v125.spec.ts), [stage28-v126.spec.ts](file:///Users/zacharyzell/OpenMechanic/tests/e2e/stage28-v126.spec.ts), [stage29-v127.spec.ts](file:///Users/zacharyzell/OpenMechanic/tests/e2e/stage29-v127.spec.ts), [stage30-v128.spec.ts](file:///Users/zacharyzell/OpenMechanic/tests/e2e/stage30-v128.spec.ts), [stage13-v111.spec.ts](file:///Users/zacharyzell/OpenMechanic/tests/e2e/stage13-v111.spec.ts), and [stage25-v123.spec.ts](file:///Users/zacharyzell/OpenMechanic/tests/e2e/stage25-v123.spec.ts).
+
+### 1. Audit Summary
+- **P0/P1 Audit Coverage Verified:** All P0 and P1 empirical findings from `26-multi-persona-ux-visual-audit.md` are explicitly mapped in `23-v129-persona-ux-clarity-plan.md`:
+  - Logged-out dead-end 401 storms prevented via `CounterShell` `!authChecked` / `!session` gating (`counter-auth-required`), `closeout` / `payroll` `authChecked && !canAccess...` guards, and `/` 3-role overview cards (`!session && !isDriverMode`) avoiding unauthenticated `/counter*` navigation.
+  - Tender label bugs fixed in `display-labels.ts` (`ACH: 'ACH / Bank Transfer'`, `WARRANTY_ESC: 'Extended Warranty'`, `WARRANTY_SPLIT: 'Warranty Split'`), eliminating `Ach` and `Warranty Esc`.
+  - Mobile/tablet clipping resolved in `BayWorkbench.tsx` (`flex-wrap` utility bar + 2-column segmented primary toggle, zero off-screen clipping at `344px`/`390px`/`720px`) and `OnboardingBanner.tsx` (`flex-wrap` at `344px`).
+  - `/invite/[token]` header bug resolved in `PortalHeaderBar.tsx` (`Staff Account Setup`).
+  - Meta Back-Office ergonomics added via `BackOfficeNavStrip.tsx`, `CounterShell` grouped `FRONT DESK` vs `BOOKS & OFFICE` sidebar, `reports/page.tsx` `?section=sales-tax` + `All Reports` default tab, `closeout/page.tsx` 3-step guide + inline RO inspector + `md:hidden` mobile cards, distinct ADP export labels (`ADP RUN + PTO (.csv)` vs `ADP RUN Standard (.csv)`), clarified `settings/page.tsx` tabs, `sanitizePayrollDisclaimer(...)`, and comprehensive developer-jargon scrub.
+- **Disjoint Ownership Verified:** `design-system-owner` (`lib/`, `ui/`, `mobile/`, `portal/`, `payroll/`, `page.tsx`, `(drivers)/`, `(bay)/`) and `counter-ui-builder` (`components/counter/**`, `app/(counter)/**`) have **0 overlapping files**, and `packages/**` + `apps/api/**` are untouched.
+
+### 2. Non-Negotiable Stage 2 Engineering Guardrails
+
+1. **`CounterShell` Sidebar, Auth Gate & Back-Office Navigation (`counter-ui-builder`):**
+   - Keep `aside nav > div:first-child a` count **`<= 10`** and `scrollHeight <= clientHeight + 2` at `1280×800` (`stage27-v125`, `stage28-v126`, `stage29-v127`, `stage30-v128`), keeping `FRONT DESK` + `BOOKS & OFFICE` groups inside the single first-child container (`nav-inbox`, `nav-payroll`, `nav-closeout`, `nav-enterprise`, `ui-mode-simple`, `ui-mode-pro` preserved).
+   - Mount child `/counter/*` routes ONLY when `authChecked && Boolean(session)` (preserving `counter-tech-forbidden` for `TECH` and `counter-auth-required` when logged out), eliminating logged-out 401 cascades.
+   - Use distinct `mobile-closeout-*` / `mobile-payroll-*` `data-testid` prefixes on `md:hidden` mobile cards so desktop `closeout-*` / `payroll-*` Playwright locators never collide in strict mode.
+   - Wrap `reports/page.tsx` `useSearchParams()` inside `<Suspense>` so Next.js 15 static prerendering (`next build`) succeeds cleanly (`BackOfficeNavStrip.tsx` takes `activeItem` prop and must NOT call `useSearchParams()`).
+2. **Concise Front, Driver Isolation & E2E Compatibility (`design-system-owner` & `counter-ui-builder`):**
+   - Strictly isolate `/?mode=driver` (`isDriverMode`): zero `Service Counter`, `Open Bay PWA`, demo login buttons, or staff tiles in Driver DOM (`stage13-v111.spec.ts:284-285`). Keep `Sign In` button unique on `/` (`AppTopBar` omits topbar `Sign In` when `activeSurface === 'home'`).
+   - Preserve exact E2E-asserted strings/testIds: `z70-open-wip-card` (`Open WIP on Floor:`), `z70-who-owes-card` (`Who Owes Me Money`), `z68-kpi-ribbon` (`Stockroom & Open WIP`), all `8` `settings-tab-*` testIds (keeping `settings-mechanic-profiles` + `Add Shop Location` inside `settings-tab-integrations` and `z73-mobile-access-card` outside `<form>` on `profile`), all 4 payroll CSV export testIds, and all 7 Bay toolbar `data-testid`s (`>= 44px` tap targets, zero horizontal clipping at `344px`/`390px`/`720px`).
+   - Pass all `payroll_disclaimer` renders (`SelfServiceStubsPanel.tsx`, `payroll/page.tsx`, `reports/page.tsx`) through `sanitizePayrollDisclaimer(...)` (`stage27-v125.spec.ts:794` zero snake_case guarantee).
+3. **Contracts, Zero-Diff & Privacy Guardrails:**
+   - Keep `@openmechanic/contracts` imports strictly **`import type`** inside all `'use client'` files (`ALL_CLIENT_CONTRACTS_IMPORT_TYPE_ONLY_OK`).
+   - **0 diff lines** in `packages/contracts/src/enums.ts`, `packages/db/src/seed.ts`, and `apps/api/**`.
+   - Enforce `DEBRAND_CLEAN`, `NO_SECRET_LITERALS`, and zero personal shop names, domains, tunnel tokens/IDs, or host LAN IPs across all code, docs, and tests.
+4. **Stage 3 Verification (`v129-qa-verifier`):**
+   - Verify `stage31-v129.spec.ts` (including zero logged-out 401s, Role-Aware Launchpad, `?section=sales-tax`, `/bay` zero button clipping at `344/390/720px`, `/invite` header fix, zero jargon sweep) AND full `stage1`–`stage31` E2E regression (`0` failed, `0` skipped), Light/Dark `@axe-core/playwright` (`0` violations), `0px` horizontal overflow (`1440/720/390/344px`), and inspect all `12` `docs/screenshots/Z74-*.png` screenshots 1:1 (including live iOS Simulator verification).
+
+### 3. Gate 1 Decision
+**`[V1.29 GATE 1: APPROVED]`** — Stage 2 builders (`design-system-owner`, `counter-ui-builder`) are cleared to implement OpenMechanic V1.29 (`v0.29.0` / `Z74`) under [23-v129-persona-ux-clarity-plan.md](file:///Users/zacharyzell/OpenMechanic/docs/plan/23-v129-persona-ux-clarity-plan.md) and these non-negotiable Stage 2 guardrails.
+
+---
+
+## Part LVI — V1.29 Gate 2 Pre-Ship Audit (`v0.29.0` / `Z74`: Multi-Persona UX Clarity, Role Launchpad & Jargon Scrub)
+
+**Audit Scope:** Post-build pre-ship verification across Stage 2 (`design-system-owner` & `counter-ui-builder` UI/UX files under `apps/web/src/**`) and Stage 3 (`tests/e2e/stage31-v129.spec.ts`, `stage6-v14.spec.ts`, `stage19-v117.spec.ts`), plus all `12` `Z74-*.png` screenshots (`docs/screenshots/Z74-*.png` + brain screenshots dir `Z74-ios-simulator-v129.png`).
+
+### 1. Gate 2 Checklist & Directly Verified Evidence
+
+1. **Zero-Diff & Disjoint Scope Invariants:**
+   - Verified `git diff -- packages/contracts/src/enums.ts packages/db/src/seed.ts apps/api/` = **`0` lines**.
+   - Verified `git status --short` contains only Stage 1–3 V1.29 files (`apps/web/src/**`, `docs/research/26-multi-persona-ux-visual-audit.md`, `docs/plan/{01,23}*.md`, `docs/screenshots/Z74-*.png`, and `tests/e2e/{stage6-v14,stage19-v117,stage31-v129}.spec.ts`), with all prior `docs/screenshots/Z70–Z73-*.png` files untouched.
+   - Verified `ALL_CLIENT_CONTRACTS_IMPORT_TYPE_ONLY_OK` across all `'use client'` files under `apps/web/src/`.
+   - Verified privacy, secret, and brand hygiene: `DIFF_PRIVACY_CLEAN_OK`, `DEBRAND_CLEAN_OK`, and `NO_SECRET_LITERALS_OK` (zero personal shop names, personal domains, tunnel IDs/tokens, or host LAN IPs in git-tracked files).
+
+2. **Verified V1.29 Architecture, Copy & Regression Protections:**
+   - **`CounterShell.tsx` (`L759, L1175, L1233`):** Grouped `FRONT DESK` + `BOOKS & OFFICE` sidebar keeping `aside nav > div:first-child a <= 10` at `1280×800`, `counter-auth-required` logged-out auth gate eliminating 401 storms, humanized `counter-topbar-role-badge` wrapped cleanly in `<span className="hidden sm:inline-flex shrink-0">` (`< 640px` mobile overlap fix verified), and `shrink-0` mobile hamburger button.
+   - **`display-labels.ts`, `payroll-format.ts` & `PortalHeaderBar.tsx`:** Verified `ACH: 'ACH / Bank Transfer'`, `WARRANTY_ESC: 'Extended Warranty'`, `formatShopTimezoneLabel` (`Pacific Time`), `sanitizePayrollDisclaimer` (zero raw snake_case columns), `'Full Payroll Spreadsheet (.csv)'`, and `PortalHeaderBar` `/invite` -> `'Staff Account Setup'`.
+   - **Concise Front, Meta Back-Office & Bay Workbench:** Verified `/` calm logged-out 3-role overview + Role-Aware Launchpad (`z74-role-launchpad`), `<Suspense>`-wrapped `/counter/reports` `?section=sales-tax` + `All Reports` default, `/counter/closeout` 3-step guide + inline Order Inspector + `ACH / Bank Transfer` / `Extended Warranty` badges, and `/bay` responsive `flex-wrap` utility toolbar + `BayOnboardingBanner` `order-4 sm:order-1` eliminating horizontal clipping across `344px`, `390px`, and `720px`.
+
+3. **Visual & 1:1 Close-Up Inspection (All 12 `Z74-*.png` Screenshots Directly Opened):**
+   - `Z74-home-loggedout-1440.png` & `Z74-home-loggedout-dark-1440.png`: Clean Daylight & Under-Lift dark home surfaces, single uncluttered topbar (no redundant desktop `Sign In`), 2 concise badges (`Genuine Motors`, `Works Offline in the Bay`), left `Shop Staff | Customer / Driver` sign-in card, right 3-Role Overview (`Sign In for Counter`, `Bay PIN Sign-In`, `Sign In as Owner` with clean padding), `For Drivers`, and `Install as a Full-Screen Shop App`.
+   - `Z74-home-ios-390.png` & `Z74-ios-simulator-v129.png` *(live iPhone 17 Simulator Safari)*: Calm above-the-fold `390px` mobile entry — `Shop Staff | Customer / Driver`, `Email & Password | Quick Bay PIN`, `Work Email`, `Password`, `Sign In`, and 1-click demo login sit directly above the fold with `IosInstallHint` pushed cleanly below Sign-In and clean `safe-pt` notch clearance.
+   - `Z74-home-owner-launchpad-1440.png` & `Z74-launchpad-closeup.png` *(1:1 element crop)*: Crisp `Quick Launch — Shop Owner` 6-tile grid (`Daily Closeout & Till`, `Sales Tax & Payments`, `Weekly Payroll`, `Shop Reports & A/R`, `Team & Bay PINs`, `Service Counter`) paired with active multi-shop session controls.
+   - `Z74-counter-grouped-sidebar-1280.png`: Crisp `1280×800` `CounterShell` with grouped `FRONT DESK` (5 links) + `BOOKS & OFFICE` (5 links) fitting cleanly above fold, `Shop Owner` role badge, wrapped `OnboardingBanner`, 4-state floor strip, and `Inspecting` Kanban lane.
+   - `Z74-reports-sales-tax-1440.png`: `BackOfficeNavStrip`, 6 report section tabs (`Monthly Sales Tax` selected), and `CA CDTFA-401-A Monthly Sales Tax Workbench` rendered immediately above the fold.
+   - `Z74-closeout-guide-ach-1440.png` & `Z74-closeout-mobile-390.png`: Clean `BackOfficeNavStrip`, `Pacific Time` badge, `QuickBooks Account Mapping`, `Export QuickBooks Desktop (.iif)`, `Monthly Sales Tax ->`, 3-step guide, inline `Order Inspector` showing `RO #1121` with `Tenders: ACH / Bank Transfer · $785.00` (zero `Ach`), and non-overlapping `390px` mobile header/controls.
+   - `Z74-bay-toolbar-344.png` & `Z74-bay-tablet-720.png`: Clean `344×740` Daylight and `720×1024` Under-Lift Dark `/bay` toolbars — all 6 utility actions + tabs wrap cleanly inside viewport (`0` off-screen clipping), and `Bay 3 RO #1102 2023 Ford Transit 350 HD` is visible in the initial `344×740` fold.
+
+4. **Directly Verified Build & Test Results (`critic-gate`):**
+   - `pnpm typecheck`: `9/9` packages passed.
+   - `pnpm build`: `9/9` packages passed (`35/35` Next.js static pages).
+   - `pnpm test`: `11/11` Turbo tasks, `60/60` files / `326/326` tests passed (`contracts` `10/10` `67/67`, `adapters` `2/2` `20/20`, `finance` `13/13` `56/56`, `web` `1/1` `4/4`, `db` `1/1` `7/7`, `worker` `1/1` `14/14`, `rls-tests` `4/4` `51/51`, `api` `28/28` `107/107`).
+   - Playwright E2E `stage31-v129.spec.ts` (temp dir cleaned): `1/1` file / `3/3` tests passed in `31.06s` (full `30/30` specs / `80/80` tests regression reported passing by `v129-qa-verifier` `#691`).
+
+### 2. Gate 2 Pre-Ship Decision
+**`[V1.29 SHIP: APPROVED]`** — Zero P0/P1 blockers remain; OpenMechanic V1.29 (`v0.29.0` / `Z74`) passes every persona UX, auth-gate, jargon-scrub, mobile clipping, visual, privacy, and regression check and is cleared for Stage 4 packaging and release.
+
+
+
 

@@ -1014,10 +1014,10 @@ export default function DriverShopStorefrontPage() {
                       className="h-4 w-4 text-[var(--accent-primary)]"
                       aria-hidden="true"
                     />
-                    <span>RO-Verified Customer Reviews</span>
+                    <span>Verified Customer Reviews</span>
                   </h2>
                   <p className="text-xs text-[var(--text-secondary)]">
-                    Submitted exclusively via completed Repair Order tokens
+                    Submitted exclusively by customers after a completed visit
                     (one review per completed visit).
                   </p>
                 </div>

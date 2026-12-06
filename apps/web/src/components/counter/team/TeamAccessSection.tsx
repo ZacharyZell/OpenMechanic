@@ -18,7 +18,11 @@ import {
   type ResetMemberPasswordResponse,
   type TeamMemberDetailDto,
 } from '@/lib/api-client';
-import { ROLE_DISPLAY_LABELS, formatEnumDisplayLabel } from '@/lib/display-labels';
+import {
+  ROLE_DISPLAY_LABELS,
+  formatEnumDisplayLabel,
+  formatUsPhoneDisplay,
+} from '@/lib/display-labels';
 import { AddEmployeeModal } from './AddEmployeeModal';
 import {
   CredentialsShareModal,
@@ -345,7 +349,9 @@ export function TeamAccessSection({
                       <td className="py-2.5 px-3 align-top">
                         <div className="mono-code text-[var(--text-primary)]">{m.email}</div>
                         {m.phone && (
-                          <div className="text-xs text-[var(--text-secondary)]">{m.phone}</div>
+                          <div className="text-xs text-[var(--text-secondary)]">
+                            {formatUsPhoneDisplay(m.phone)}
+                          </div>
                         )}
                       </td>
 
@@ -361,7 +367,7 @@ export function TeamAccessSection({
                           )}
                         </div>
                         <div className="text-xs text-[var(--text-muted)] mt-0.5">
-                          {m.effective_permissions.length}/16 capabilities
+                          {m.effective_permissions.length} of 16 permissions
                         </div>
                       </td>
 

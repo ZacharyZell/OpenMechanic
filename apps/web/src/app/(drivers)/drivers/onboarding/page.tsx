@@ -58,13 +58,13 @@ const DRIVER_STEPS: Array<{
     id: 'virtual_estimate',
     title: 'Preview Transparent Good / Better / Best Ranges',
     description:
-      'Decode your 17-character VIN, check open NHTSA recalls, and explore non-binding ballpark labor + parts tiers before booking.',
+      'Enter your VIN or vehicle, check open safety recalls, and explore non-binding ballpark labor + parts tiers before booking.',
   },
   {
     id: 'book_and_approve',
-    title: 'Book Bay Slots & Approve Digital Inspections',
+    title: 'Book Appointments & Approve Digital Inspections',
     description:
-      'Book an exact bay time window and review mechanic inspection photos, measurements, and line-item totals straight from SMS links.',
+      'Pick an appointment window and review mechanic inspection photos, measurements, and line-item totals straight from text-message links.',
   },
   {
     id: 'pwa_install',
@@ -396,10 +396,10 @@ export default function DriversOnboardingPage() {
               <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5 flex flex-col gap-2.5 text-xs sm:text-sm">
                 <div className="font-bold flex items-center gap-2">
                   <Stethoscope className="h-4 w-4 text-[var(--accent-primary)]" aria-hidden="true" />
-                  <span>Free 17-Char VIN Check &amp; Non-Binding Ballpark Calculator</span>
+                  <span>Free VIN Recall Check &amp; Non-Binding Ballpark Calculator</span>
                 </div>
                 <p className="text-[var(--text-secondary)]">
-                  Enter symptoms or decode your VIN to view NHTSA safety recalls and Good / Better / Best parts &amp; labor tiers before picking a bay appointment.
+                  Enter symptoms or your vehicle VIN to view NHTSA safety recalls and Good / Better / Best parts &amp; labor tiers before booking an appointment.
                 </p>
                 <Link
                   href="/drivers/diagnose"

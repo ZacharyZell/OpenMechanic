@@ -134,8 +134,11 @@ export const TENDER_TYPE_LABELS = {
   CARD: 'Credit Card',
   CHECK: 'Check',
   CASH: 'Cash',
+  ACH: 'ACH / Bank Transfer',
   FLEET_ON_ACCOUNT: 'On Account / Fleet',
   EXTERNAL_TERMINAL: 'Credit Card (Terminal)',
+  WARRANTY_ESC: 'Extended Warranty',
+  WARRANTY_SPLIT: 'Warranty Split',
 } as const satisfies Readonly<Record<string, string>>;
 
 export const ROLE_DISPLAY_LABELS = {
@@ -633,4 +636,35 @@ export function translateDtcPlainEnglish(
     drivability_note:
       'If any red warning light or flashing Check Engine Light appears, avoid highway speeds and contact the shop.',
   };
+}
+
+const US_SHOP_TIMEZONE_LABELS: Readonly<Record<string, string>> = {
+  'America/Los_Angeles': 'Pacific Time',
+  'America/Denver': 'Mountain Time',
+  'America/Phoenix': 'Mountain Time (Arizona)',
+  'America/Chicago': 'Central Time',
+  'America/New_York': 'Eastern Time',
+  'America/Anchorage': 'Alaska Time',
+  'Pacific/Honolulu': 'Hawaii Time',
+};
+
+/**
+ * Formats an IANA shop timezone identifier (e.g. America/Los_Angeles) into a plain-English label.
+ */
+export function formatShopTimezoneLabel(tz: string | null | undefined): string {
+  const trimmed = tz?.trim();
+  if (!trimmed) return 'Shop Local Time';
+  const mapped = US_SHOP_TIMEZONE_LABELS[trimmed];
+  if (mapped) return mapped;
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: trimmed,
+      timeZoneName: 'long',
+    }).formatToParts(new Date());
+    const tzName = parts.find((p) => p.type === 'timeZoneName')?.value?.trim();
+    if (tzName) return tzName;
+  } catch {
+    // Fall back to trimmed raw value when timezone identifier is non-standard
+  }
+  return trimmed;
 }

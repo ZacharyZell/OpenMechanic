@@ -1063,7 +1063,7 @@ export function DviBuilder({ roId }: { roId: string }) {
           {/* Camera & Offline Media Capture */}
           <div className="flex flex-col gap-3">
             <div className="text-sm font-bold text-[var(--text-primary)]">
-              Inspection Photos &amp; Video (Offline-Ready Outbox)
+              Inspection Photos &amp; Video (Auto-Syncs When Online)
             </div>
 
             <input

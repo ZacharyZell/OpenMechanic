@@ -23,7 +23,9 @@ import {
   Wallet,
 } from 'lucide-react';
 import { Badge, Button, Card, Input, ModalSheet } from '@/components/ui';
+import { BackOfficeNavStrip } from '@/components/counter/BackOfficeNavStrip';
 import { useCounterShell } from '@/components/counter/CounterShell';
+import { ROLE_DISPLAY_LABELS, formatEnumDisplayLabel } from '@/lib/display-labels';
 import { PayrollSettingsModal } from '@/components/counter/payroll/PayrollSettingsModal';
 import { PayPlanEditorModal } from '@/components/counter/payroll/PayPlanEditorModal';
 import { PrintablePayStubModal } from '@/components/counter/payroll/PrintablePayStubModal';
@@ -58,6 +60,7 @@ import {
   formatMinutesAsHoursBigInt,
   getCommissionBasisLabel,
   getPayPlanLabel,
+  sanitizePayrollDisclaimer,
   parseDollarsToCentsInt,
 } from '@/lib/payroll-format';
 
@@ -196,7 +199,11 @@ export default function CounterPayrollPage() {
       const detail = await payrollApi.getPeriod(periodId);
       setPeriodDetail(detail);
       if (detail.payroll_disclaimer || detail.payrollDisclaimer) {
-        setDisclaimer(detail.payroll_disclaimer || detail.payrollDisclaimer);
+        setDisclaimer(
+          sanitizePayrollDisclaimer(
+            detail.payroll_disclaimer || detail.payrollDisclaimer,
+          ),
+        );
       }
     } catch (err) {
       setErrorMsg(err instanceof ApiError ? err.message : 'Failed to load payroll period.');
@@ -491,7 +498,10 @@ export default function CounterPayrollPage() {
     );
   }
 
-  if (roleCode && !canViewShopPayroll) {
+  if (authChecked && !canViewShopPayroll) {
+    const roleDisplay = roleCode
+      ? formatEnumDisplayLabel(ROLE_DISPLAY_LABELS, roleCode)
+      : 'Signed Out';
     return (
       <div
         data-testid="z63-payroll-page"
@@ -509,7 +519,7 @@ export default function CounterPayrollPage() {
                   Shop-Wide Payroll Management Requires Owner, Manager, or Bookkeeper Access
                 </div>
                 <p className="mt-1">
-                  Your current role (<strong>{roleCode}</strong>) cannot view coworker pay rates or shop payroll runs. You can review your own finalized pay stubs below.
+                  Your current role (<strong>{roleDisplay}</strong>) cannot view coworker pay rates or shop payroll runs. You can review your own finalized pay stubs below.
                 </p>
               </div>
             </div>
@@ -550,6 +560,8 @@ export default function CounterPayrollPage() {
       className="flex flex-col gap-4 min-w-0 max-w-full overflow-x-clip"
     >
       <div data-testid="z63-counter-payroll" className="flex flex-col gap-4 min-w-0">
+        <BackOfficeNavStrip activeItem="payroll" />
+
         {/* Weekly-First Quick-Run Header */}
         <section
           data-testid="z63-weekly-bar"
@@ -877,7 +889,15 @@ export default function CounterPayrollPage() {
                           {activePeriod.employee_count}
                         </div>
                         <div className="text-xs text-[var(--text-secondary)]">
-                          Status: {activePeriod.status} ({activePeriod.cadence})
+                          Status:{' '}
+                          {PAYROLL_STATUS_BADGE_MAP[activePeriod.status]?.label ??
+                            activePeriod.status}{' '}
+                          ·{' '}
+                          {activePeriod.cadence === 'WEEKLY'
+                            ? 'Weekly'
+                            : activePeriod.cadence === 'BIWEEKLY'
+                              ? 'Biweekly'
+                              : activePeriod.cadence}
                         </div>
                       </Card>
 
@@ -985,7 +1005,7 @@ export default function CounterPayrollPage() {
                           leftIcon={<FileDown className="h-3.5 w-3.5" aria-hidden="true" />}
                           data-testid="payroll-export-adp-v126-btn"
                         >
-                          ADP RUN CSV (w/ Sick &amp; Vac)
+                          ADP RUN + PTO (.csv)
                         </Button>
                         {PAYROLL_EXPORT_PROVIDER_OPTIONS.map((opt) => (
                           <Button
@@ -1004,8 +1024,90 @@ export default function CounterPayrollPage() {
                       </div>
                     </Card>
 
-                    {/* Period Review Table */}
-                    <Card density="compact" padding="none" className="overflow-hidden min-w-0">
+                    {/* Mobile Period Review Cards (< 768px) */}
+                    <div
+                      data-testid="z74-mobile-payroll-cards"
+                      className="flex flex-col gap-2.5 md:hidden"
+                    >
+                      {activeLines.length === 0 ? (
+                        <Card density="compact" padding="md" className="text-center text-xs text-[var(--text-muted)]">
+                          No employee lines computed in this payroll period.
+                        </Card>
+                      ) : (
+                        activeLines.map((line) => (
+                          <Card
+                            key={line.id}
+                            density="compact"
+                            padding="md"
+                            data-testid={`mobile-payroll-line-card-${line.user_id}`}
+                            className="flex flex-col gap-2 text-xs tabular-nums"
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div>
+                                <div className="font-bold text-sm text-[var(--text-primary)]">
+                                  {line.employee_name}
+                                </div>
+                                <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                                  <Badge variant="neutral" size="sm">
+                                    {formatEnumDisplayLabel(ROLE_DISPLAY_LABELS, line.role_code)}
+                                  </Badge>
+                                  <Badge variant="accent" size="sm">
+                                    {getPayPlanLabel(line.pay_plan_type, true)}
+                                  </Badge>
+                                </div>
+                              </div>
+                              <div className="text-right font-extrabold text-sm text-[var(--text-primary)]">
+                                {formatCentsBigInt(line.gross_pay_cents)}
+                              </div>
+                            </div>
+
+                            <div className="grid grid-cols-3 gap-2 rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2">
+                              <div>
+                                <div className="text-[var(--text-muted)]">Flagged</div>
+                                <div className="font-bold">{formatHoursNumberBigInt(line.flagged_hours)}h</div>
+                              </div>
+                              <div>
+                                <div className="text-[var(--text-muted)]">Clocked</div>
+                                <div className="font-bold">{formatMinutesAsHoursBigInt(line.productive_minutes)}h</div>
+                              </div>
+                              <div>
+                                <div className="text-[var(--text-muted)]">Shop Time</div>
+                                <div className="font-bold">{formatMinutesAsHoursBigInt(line.non_productive_minutes)}h</div>
+                              </div>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-2 pt-1">
+                              {canManagePayroll && activePeriod.status === 'DRAFT' && (
+                                <Button
+                                  type="button"
+                                  size="compact"
+                                  variant="secondary"
+                                  className="min-h-[44px]"
+                                  onClick={() => openAdjustModal(line)}
+                                  data-testid={`mobile-payroll-adjust-btn-${line.user_id}`}
+                                >
+                                  Adjust
+                                </Button>
+                              )}
+                              <Button
+                                type="button"
+                                size="compact"
+                                variant="secondary"
+                                className="min-h-[44px]"
+                                onClick={() => setStubLine(line)}
+                                leftIcon={<Printer className="h-3.5 w-3.5" aria-hidden="true" />}
+                                data-testid={`mobile-payroll-print-stub-btn-${line.user_id}`}
+                              >
+                                Print Stub
+                              </Button>
+                            </div>
+                          </Card>
+                        ))
+                      )}
+                    </div>
+
+                    {/* Desktop Period Review Table */}
+                    <Card density="compact" padding="none" className="hidden md:block overflow-hidden min-w-0">
                       <div className="overflow-x-auto">
                         <table
                           data-testid="z63-period-table"
@@ -1071,7 +1173,7 @@ export default function CounterPayrollPage() {
                                       </div>
                                       <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
                                         <Badge variant="neutral" size="sm">
-                                          {line.role_code}
+                                          {formatEnumDisplayLabel(ROLE_DISPLAY_LABELS, line.role_code)}
                                         </Badge>
                                         <Badge variant="accent" size="sm">
                                           {getPayPlanLabel(line.pay_plan_type, true)}
@@ -1104,7 +1206,7 @@ export default function CounterPayrollPage() {
 
                                     <td className="py-2.5 px-3 text-right align-top whitespace-nowrap">
                                       <div>
-                                        NP {formatMinutesAsHoursBigInt(line.non_productive_minutes)}h
+                                        Shop Time {formatMinutesAsHoursBigInt(line.non_productive_minutes)}h
                                       </div>
                                       <div className="text-xs text-[var(--text-secondary)]">
                                         Rest {line.rest_break_minutes}m · Meal{' '}
@@ -1245,7 +1347,7 @@ export default function CounterPayrollPage() {
                                 {getMemberDisplayName(member)}
                               </div>
                               <div className="text-xs text-[var(--text-secondary)]">
-                                {member.role_code}
+                                {formatEnumDisplayLabel(ROLE_DISPLAY_LABELS, member.role_code)}
                                 {member.employee_email || member.email
                                   ? ` · ${member.employee_email || member.email}`
                                   : ''}

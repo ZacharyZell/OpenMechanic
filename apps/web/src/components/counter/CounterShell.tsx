@@ -61,6 +61,10 @@ import {
   setupApi,
   type AuthSessionResponse,
 } from '@/lib/api-client';
+import {
+  ROLE_DISPLAY_LABELS,
+  formatEnumDisplayLabel,
+} from '@/lib/display-labels';
 import { useTheme } from '@/lib/theme';
 import { useCounterShortcuts } from '@/lib/keyboard/useCounterShortcuts';
 import {
@@ -387,9 +391,9 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
           : pathname.startsWith('/counter/inbox')
             ? 'SMS Inbox'
             : pathname.startsWith('/counter/repair-info')
-              ? 'Repair Info Engine'
+              ? 'Repair Information'
               : pathname.startsWith('/counter/data-hub')
-            ? 'Automotive Data Hub'
+            ? 'Recall & Spec Lookup'
             : pathname.startsWith('/counter/schedule')
             ? 'Appointments & Messages'
             : pathname.startsWith('/counter/loaners')
@@ -411,11 +415,11 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
                   : pathname.startsWith('/counter/closeout')
                     ? 'Daily Closeout & Bank Deposits'
                     : pathname.startsWith('/counter/reports')
-                ? 'Money & Reports'
+                ? 'Money & Sales Tax'
                 : pathname.startsWith('/counter/enterprise')
                   ? 'Multi-Location Rollup & Transfers'
                 : pathname.startsWith('/counter/go-live')
-                  ? 'Go-Live Readiness'
+                  ? 'Launch Checklist'
                 : pathname.startsWith('/counter/import')
                   ? 'Import Old Data'
                   : pathname.startsWith('/counter/onboarding')
@@ -473,7 +477,7 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
     badgeCount?: number;
   };
 
-  const primaryLinks: NavLinkEntry[] = [
+  const frontDeskLinks: NavLinkEntry[] = [
     {
       href: '/counter',
       label: 'Cars in Shop',
@@ -511,14 +515,9 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
       testId: 'nav-inbox',
       badgeCount: unreadInboxCount,
     },
-    {
-      href: '/counter/payroll',
-      label: 'Payroll',
-      shortcut: null,
-      active: pathname.startsWith('/counter/payroll'),
-      Icon: Banknote,
-      testId: 'nav-payroll',
-    },
+  ];
+
+  const officeLinks: NavLinkEntry[] = [
     ...(canSeeCloseoutNav
       ? [
           {
@@ -532,8 +531,16 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
         ]
       : []),
     {
+      href: '/counter/payroll',
+      label: 'Weekly Payroll',
+      shortcut: null,
+      active: pathname.startsWith('/counter/payroll'),
+      Icon: Banknote,
+      testId: 'nav-payroll',
+    },
+    {
       href: '/counter/reports',
-      label: 'Money & Reports',
+      label: 'Money & Sales Tax',
       shortcut: null,
       active: pathname.startsWith('/counter/reports'),
       Icon: BarChart3,
@@ -560,6 +567,14 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
   ];
 
   const secondaryToolsLinks: NavLinkEntry[] = [
+    {
+      href: '/counter/reports?section=sales-tax',
+      label: 'Monthly Sales Tax',
+      shortcut: null,
+      active: false,
+      Icon: Landmark,
+      testId: 'nav-sales-tax',
+    },
     {
       href: '/counter/scheduler',
       label: 'Hours & Staff',
@@ -736,7 +751,15 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
           className="flex-1 overflow-y-auto px-2 py-1.5 flex flex-col gap-2"
         >
           <div className="flex flex-col gap-0.5">
-            {primaryLinks.map(({ href, label, shortcut, active, Icon, testId, badgeCount }) => (
+            {!isCollapsed && (
+              <div
+                data-testid="sidebar-group-front-desk"
+                className="px-2.5 pt-0.5 pb-0.5 text-xs font-bold uppercase tracking-wider text-[var(--text-muted)]"
+              >
+                FRONT DESK
+              </div>
+            )}
+            {frontDeskLinks.map(({ href, label, shortcut, active, Icon, testId, badgeCount }) => (
               <Link
                 key={href}
                 href={href}
@@ -744,7 +767,63 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
                 aria-current={active ? 'page' : undefined}
                 title={isCollapsed ? label : undefined}
                 className={[
-                  'min-h-[34px] rounded-md px-2.5 py-1 text-[13px] font-semibold flex items-center gap-2 transition-colors',
+                  'min-h-[30px] rounded-md px-2.5 py-0.5 text-[13px] font-semibold flex items-center gap-2 transition-colors',
+                  isCollapsed ? 'justify-center px-1' : 'justify-between',
+                  active
+                    ? 'bg-[var(--accent-solid)] text-[var(--accent-solid-fg)]'
+                    : 'text-[var(--text-primary)] hover:bg-[var(--bg-surface-alt)]',
+                ].join(' ')}
+              >
+                <span className="flex items-center gap-2 min-w-0">
+                  <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  {!isCollapsed && <span className="truncate">{label}</span>}
+                </span>
+                {!isCollapsed && (
+                  <span className="flex items-center gap-1 shrink-0">
+                    {badgeCount && badgeCount > 0 ? (
+                      <Badge
+                        variant={active ? 'neutral' : 'urgent'}
+                        size="sm"
+                        mono
+                        data-testid="nav-inbox-unread-badge"
+                      >
+                        {badgeCount}
+                      </Badge>
+                    ) : null}
+                    {uiMode === 'pro' && shortcut && (
+                      <span
+                        className={[
+                          'mono-code text-xs px-1 rounded shrink-0',
+                          active
+                            ? 'bg-black/20 text-white'
+                            : 'bg-[var(--bg-surface-alt)] text-[var(--text-muted)]',
+                        ].join(' ')}
+                      >
+                        {shortcut}
+                      </span>
+                    )}
+                  </span>
+                )}
+              </Link>
+            ))}
+
+            {!isCollapsed && (
+              <div
+                data-testid="sidebar-group-books-office"
+                className="px-2.5 pt-2 pb-0.5 mt-0.5 border-t border-[var(--border-subtle)] text-xs font-bold uppercase tracking-wider text-[var(--text-muted)]"
+              >
+                BOOKS &amp; OFFICE
+              </div>
+            )}
+            {officeLinks.map(({ href, label, shortcut, active, Icon, testId, badgeCount }) => (
+              <Link
+                key={href}
+                href={href}
+                data-testid={testId}
+                aria-current={active ? 'page' : undefined}
+                title={isCollapsed ? label : undefined}
+                className={[
+                  'min-h-[30px] rounded-md px-2.5 py-0.5 text-[13px] font-semibold flex items-center gap-2 transition-colors',
                   isCollapsed ? 'justify-center px-1' : 'justify-between',
                   active
                     ? 'bg-[var(--accent-solid)] text-[var(--accent-solid-fg)]'
@@ -980,7 +1059,7 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
                   type="button"
                   onClick={() => setMobileNavOpen(true)}
                   aria-label="Open navigation menu"
-                  className="lg:hidden min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[var(--text-primary)] hover:bg-[var(--bg-surface-alt)] cursor-pointer"
+                  className="lg:hidden shrink-0 min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[var(--text-primary)] hover:bg-[var(--bg-surface-alt)] cursor-pointer"
                 >
                   <Menu className="h-4 w-4" aria-hidden="true" />
                 </button>
@@ -1030,6 +1109,8 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
                   type="button"
                   onClick={() => setUiMode('simple')}
                   aria-pressed={uiMode === 'simple'}
+                  title="Simple Mode: Plain-English everyday view"
+                  aria-label="Simple Mode: Plain-English everyday view"
                   data-testid="ui-mode-simple"
                   className={[
                     'min-h-[28px] px-2 rounded-md text-xs font-bold cursor-pointer transition-colors',
@@ -1044,6 +1125,8 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
                   type="button"
                   onClick={() => setUiMode('pro')}
                   aria-pressed={uiMode === 'pro'}
+                  title="Pro Mode: Shows keyboard shortcuts, all shop tools & profit details"
+                  aria-label="Pro Mode: Shows keyboard shortcuts, all shop tools & profit details"
                   data-testid="ui-mode-pro"
                   className={[
                     'min-h-[28px] px-2 rounded-md text-xs font-bold cursor-pointer transition-colors',
@@ -1085,6 +1168,19 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
                   <span className="hidden xl:inline text-xs font-semibold text-[var(--text-secondary)] truncate max-w-[140px]">
                     {session.user.full_name}
                   </span>
+                  <span className="hidden sm:inline-flex shrink-0">
+                    <Badge
+                      variant="outline"
+                      size="sm"
+                      data-testid="counter-topbar-role-badge"
+                      className="whitespace-nowrap"
+                    >
+                      {formatEnumDisplayLabel(
+                        ROLE_DISPLAY_LABELS,
+                        session.activeShop.role_code,
+                      )}
+                    </Badge>
+                  </span>
                   <button
                     type="button"
                     onClick={() => setSecurityModalOpen(true)}
@@ -1119,9 +1215,59 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
             </div>
           </header>
 
-          {/* Main Counter Surface (with TECH role route guard) */}
+          {/* Main Counter Surface (with logged-out Auth Gate + TECH role route guard) */}
           <main className="flex-1 w-full max-w-[1600px] mx-auto px-3 sm:px-5 py-4 flex flex-col min-w-0">
-            {isTechBlockedFromCounter ? (
+            {!authChecked ? (
+              <div
+                data-testid="counter-auth-loading"
+                className="max-w-lg mx-auto my-8 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6 flex items-center gap-3 text-sm font-semibold text-[var(--text-secondary)]"
+              >
+                <Wrench
+                  className="h-5 w-5 animate-pulse shrink-0"
+                  aria-hidden="true"
+                />
+                <span>Checking shop session...</span>
+              </div>
+            ) : !session ? (
+              <div
+                data-testid="counter-auth-required"
+                className="max-w-lg mx-auto my-8 rounded-xl border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] p-6 flex flex-col gap-4"
+              >
+                <div className="flex flex-col gap-1.5">
+                  <Badge variant="accent" size="sm" className="self-start">
+                    Shop Staff Sign-In Required
+                  </Badge>
+                  <h1 className="text-xl font-extrabold text-[var(--text-primary)]">
+                    Sign in to open the Service Counter
+                  </h1>
+                  <p className="text-sm text-[var(--text-secondary)]">
+                    Sign in with your shop account to view cars in the shop,
+                    create estimates, run daily closeout or payroll, and adjust
+                    shop settings.
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2.5 pt-1">
+                  <Link href="/?mode=staff">
+                    <Button
+                      variant="primary"
+                      size="touch"
+                      data-testid="counter-signin-cta"
+                    >
+                      Sign In to Shop
+                    </Button>
+                  </Link>
+                  <Link href="/?mode=driver">
+                    <Button
+                      variant="secondary"
+                      size="touch"
+                      data-testid="counter-driver-portal-cta"
+                    >
+                      Customer / Driver Portal
+                    </Button>
+                  </Link>
+                </div>
+              </div>
+            ) : isTechBlockedFromCounter ? (
               <div
                 data-testid="counter-tech-forbidden"
                 className="max-w-lg mx-auto my-8 rounded-xl border-2 border-[var(--urgent-solid)] bg-[var(--bg-surface)] p-6 flex flex-col gap-3"
@@ -1188,7 +1334,8 @@ export function CounterShell({ children }: { children: React.ReactNode }) {
                 </div>
               ) : (
                 <span className="text-xs text-[var(--text-secondary)]">
-                  Simple View · Clear front-desk layout
+                  Simple Mode · Everyday plain-English view (switch to Pro for
+                  keyboard shortcuts &amp; extra tools)
                 </span>
               )}
               <span className="hidden md:inline text-xs">

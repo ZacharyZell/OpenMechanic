@@ -317,10 +317,9 @@ export default function AutomotiveDataHubPage() {
             <span>Automotive Data Hub &amp; NHTSA Safety Intelligence</span>
           </h1>
           <p className="text-xs text-[var(--text-secondary)]">
-            Legally clean objective service specs (120+ US trims), mileage
-            maintenance intervals, public-domain NHTSA ODI recalls/TSBs, and
-            partner-gated commercial labor guides paired with shop P50/P75
-            actuals.
+            Objective service specs (120+ US trims), mileage maintenance
+            intervals, official NHTSA recalls &amp; bulletins, and shop average vs.
+            typical repair times.
           </p>
         </div>
 
@@ -361,11 +360,11 @@ export default function AutomotiveDataHubPage() {
           />
           <span className="text-[var(--text-secondary)]">
             <strong className="text-[var(--text-primary)]">
-              Zero Bundled OEM Copyright IP:
+              Clean Reference Data:
             </strong>{' '}
-            Bundles strictly objective measurements (<span className="mono-code">17 U.S.C. § 102(b)</span>),
-            U.S. public-domain NHTSA ODI data (<span className="mono-code">17 U.S.C. § 105</span>),
-            and BYO 428-gated commercial labor APIs.
+            Uses objective fluid/torque specs, public U.S. NHTSA safety
+            recalls &amp; bulletins, and licensed commercial labor guides (your
+            own account required).
           </span>
         </div>
         <Badge variant="pass" size="sm" mono>
@@ -775,7 +774,7 @@ export default function AutomotiveDataHubPage() {
                 <span>Public-Domain NHTSA ODI TSBs &amp; Safety Recalls</span>
               </CardTitle>
               <p className="text-xs text-[var(--text-secondary)] mt-0.5">
-                Cached from official NHTSA ODI endpoints (<span className="mono-code">static.nhtsa.gov/odi/ffdd/</span> SSRF allowlisted).
+                Official NHTSA recall &amp; bulletin feed.
               </p>
             </div>
             {dossier && (
@@ -796,11 +795,9 @@ export default function AutomotiveDataHubPage() {
             data-testid="datahub-recall-disclaimer"
             className="rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface-alt)] px-3 py-2 text-xs text-[var(--text-secondary)]"
           >
-            <strong>Model-Year Safety Notice:</strong> Open recalls shown
-            reflect Year/Make/Model federal records (
-            <span className="mono-code">vin_specific_recall_verified: false</span>
-            ). Verify exact VIN completion status on NHTSA.gov before quoting
-            recall repairs.
+            <strong>Model-Year Recalls Only:</strong> Open recalls shown
+            reflect Year/Make/Model federal records. Check the exact VIN on
+            NHTSA.gov before quoting recall work.
           </div>
 
           <div className="flex flex-col sm:flex-row gap-2 items-stretch sm:items-end">

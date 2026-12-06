@@ -467,16 +467,16 @@ export function BayWorkbench() {
 
   return (
     <div className="flex flex-col gap-2.5 sm:gap-4 pb-8">
-      <div className="order-1 flex items-center justify-between gap-2">
-        <h1 className="text-lg sm:text-2xl font-extrabold text-[var(--text-primary)] tracking-tight">
+      <div className="order-1 flex items-center justify-between gap-2 min-w-0">
+        <h1 className="text-base sm:text-2xl font-extrabold text-[var(--text-primary)] tracking-tight truncate">
           Bay Workbench
         </h1>
-        <span className="text-[13px] font-semibold text-[var(--text-secondary)] tabular-nums">
-          {queue.length} Assigned RO{queue.length === 1 ? '' : 's'}
+        <span className="text-xs sm:text-[13px] font-semibold text-[var(--text-secondary)] tabular-nums shrink-0">
+          {queue.length} Assigned Vehicle{queue.length === 1 ? '' : 's'}
         </span>
       </div>
 
-      <div className="order-1">
+      <div className="order-4 sm:order-1">
         <BayOnboardingBanner />
       </div>
 
@@ -484,7 +484,7 @@ export function BayWorkbench() {
       <section
         data-testid="bay-shift-clock-bar"
         aria-label="Shift clock-in and breaks"
-        className="order-1 rounded-xl border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-2 sm:px-4 sm:py-3 flex flex-wrap items-center justify-between gap-2"
+        className="order-1 rounded-xl border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-2 sm:px-4 sm:py-3 flex flex-wrap items-center justify-between gap-2"
       >
         <div className="flex items-center gap-2.5 min-w-0">
           <Badge
@@ -512,13 +512,13 @@ export function BayWorkbench() {
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
           {!activeShift ? (
             <Button
               type="button"
               variant="pass"
               size="touch"
-              className="min-h-[48px]"
+              className="min-h-[44px] sm:min-h-[48px] px-3 sm:px-4 text-xs sm:text-sm"
               loading={busyKey === 'shift:clock-in'}
               onClick={() => void handleShiftClockIn()}
               leftIcon={<LogIn className="h-4 w-4" aria-hidden="true" />}
@@ -533,7 +533,7 @@ export function BayWorkbench() {
                   type="button"
                   variant="primary"
                   size="touch"
-                  className="min-h-[48px]"
+                  className="min-h-[44px] sm:min-h-[48px] px-3 sm:px-4 text-xs sm:text-sm"
                   loading={busyKey === 'shift:break-end'}
                   onClick={() => void handleShiftBreakEnd()}
                   leftIcon={<Play className="h-4 w-4" aria-hidden="true" />}
@@ -547,7 +547,7 @@ export function BayWorkbench() {
                     type="button"
                     variant="secondary"
                     size="touch"
-                    className="min-h-[48px]"
+                    className="min-h-[44px] sm:min-h-[48px] px-2.5 sm:px-4 text-xs sm:text-sm"
                     loading={busyKey === 'shift:break:REST_BREAK'}
                     onClick={() => void handleShiftBreakStart('REST_BREAK')}
                     leftIcon={<Coffee className="h-4 w-4" aria-hidden="true" />}
@@ -559,7 +559,7 @@ export function BayWorkbench() {
                     type="button"
                     variant="secondary"
                     size="touch"
-                    className="min-h-[48px]"
+                    className="min-h-[44px] sm:min-h-[48px] px-2.5 sm:px-4 text-xs sm:text-sm"
                     loading={busyKey === 'shift:break:MEAL_BREAK'}
                     onClick={() => void handleShiftBreakStart('MEAL_BREAK')}
                     leftIcon={<Utensils className="h-4 w-4" aria-hidden="true" />}
@@ -573,7 +573,7 @@ export function BayWorkbench() {
                 type="button"
                 variant="urgent"
                 size="touch"
-                className="min-h-[48px]"
+                className="min-h-[44px] sm:min-h-[48px] px-2.5 sm:px-4 text-xs sm:text-sm"
                 loading={busyKey === 'shift:clock-out'}
                 onClick={() => void handleShiftClockOut()}
                 leftIcon={<LogOut className="h-4 w-4" aria-hidden="true" />}
@@ -736,13 +736,13 @@ export function BayWorkbench() {
       )}
 
       {/* Surface Switcher: Assigned Bay Queue vs. Timecard + My Active Bay Filter */}
-      <div className="order-1 sm:order-3 flex flex-col gap-2">
-        <div className="flex items-center gap-2 overflow-x-auto max-w-full pb-0.5 sm:pb-0 sm:flex-wrap sm:justify-between sm:gap-[14px]">
-          <div className="flex items-center gap-2 sm:gap-[14px] shrink-0">
+      <div className="order-1 sm:order-3 flex flex-col gap-2 min-w-0 max-w-full">
+        <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-[14px] min-w-0 max-w-full">
+          <div className="flex flex-wrap items-center gap-2 sm:gap-[14px] min-w-0 max-w-full">
             <Button
               variant={activeTab === 'queue' ? 'primary' : 'secondary'}
               size="touch"
-              className="min-h-[44px] shrink-0"
+              className="min-h-[44px] sm:min-h-[48px] px-3 sm:px-4 text-[13px] sm:text-base"
               onClick={() => setActiveTab('queue')}
               leftIcon={<Wrench className="h-4 w-4" aria-hidden="true" />}
             >
@@ -751,7 +751,7 @@ export function BayWorkbench() {
             <Button
               variant={activeTab === 'timecard' ? 'primary' : 'secondary'}
               size="touch"
-              className="min-h-[44px] shrink-0"
+              className="min-h-[44px] sm:min-h-[48px] px-3 sm:px-4 text-[13px] sm:text-base"
               onClick={() => setActiveTab('timecard')}
               leftIcon={<ClipboardCheck className="h-4 w-4" aria-hidden="true" />}
             >
@@ -759,12 +759,12 @@ export function BayWorkbench() {
             </Button>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0 sm:flex-wrap">
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 min-w-0 max-w-full">
             <Button
               type="button"
               variant="secondary"
               size="touch"
-              className="min-h-[44px] sm:min-h-[48px] shrink-0"
+              className="min-h-[44px] sm:min-h-[48px] px-2.5 sm:px-3.5 text-xs sm:text-sm"
               onClick={() => setMyStubsOpen(true)}
               leftIcon={<Wallet className="h-4 w-4" aria-hidden="true" />}
               data-testid="bay-my-stubs-btn"
@@ -775,7 +775,7 @@ export function BayWorkbench() {
               type="button"
               variant="secondary"
               size="touch"
-              className="min-h-[44px] sm:min-h-[48px] shrink-0"
+              className="min-h-[44px] sm:min-h-[48px] px-2.5 sm:px-3.5 text-xs sm:text-sm"
               onClick={() => setTimeOffOpen(true)}
               leftIcon={<CalendarDays className="h-4 w-4" aria-hidden="true" />}
               data-testid="bay-time-off-btn"
@@ -786,7 +786,7 @@ export function BayWorkbench() {
               type="button"
               variant="secondary"
               size="touch"
-              className="min-h-[44px] sm:min-h-[48px] shrink-0"
+              className="min-h-[44px] sm:min-h-[48px] px-2.5 sm:px-3.5 text-xs sm:text-sm"
               onClick={() => setPasswordPinOpen(true)}
               leftIcon={<KeyRound className="h-4 w-4" aria-hidden="true" />}
               data-testid="bay-password-pin-btn"
@@ -797,7 +797,7 @@ export function BayWorkbench() {
               type="button"
               variant="secondary"
               size="touch"
-              className="min-h-[44px] sm:min-h-[48px] shrink-0"
+              className="min-h-[44px] sm:min-h-[48px] px-2.5 sm:px-3.5 text-xs sm:text-sm"
               onClick={() => setSwitchTechOpen(true)}
               leftIcon={<ArrowLeftRight className="h-4 w-4" aria-hidden="true" />}
               data-testid="bay-switch-tech-btn"
@@ -807,16 +807,16 @@ export function BayWorkbench() {
             <Link
               href="/bay/onboarding"
               data-testid="bay-onboarding-launcher"
-              className="min-h-[44px] sm:min-h-[48px] px-3.5 rounded-xl border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-alt)] text-sm font-bold text-[var(--text-primary)] inline-flex items-center gap-1.5 shrink-0 whitespace-nowrap"
+              className="min-h-[44px] sm:min-h-[48px] px-2.5 sm:px-3.5 rounded-xl border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-alt)] text-xs sm:text-sm font-bold text-[var(--text-primary)] inline-flex items-center gap-1.5 whitespace-nowrap"
             >
-              <BookOpen className="h-4 w-4" aria-hidden="true" />
+              <BookOpen className="h-4 w-4 shrink-0" aria-hidden="true" />
               <span>Bay Guide</span>
             </Link>
             <Button
               type="button"
               variant="secondary"
               size="touch"
-              className="min-h-[44px] sm:min-h-[48px] shrink-0"
+              className="min-h-[44px] sm:min-h-[48px] px-2.5 sm:px-3.5 text-xs sm:text-sm"
               onClick={() => setScannerOpen(true)}
               leftIcon={<ScanBarcode className="h-4 w-4" aria-hidden="true" />}
               data-testid="bay-scan-vin-btn"
@@ -826,7 +826,7 @@ export function BayWorkbench() {
             <Button
               variant="secondary"
               size="touch"
-              className="min-h-[44px] sm:min-h-[48px] shrink-0"
+              className="min-h-[44px] sm:min-h-[48px] px-2.5 sm:px-3.5 text-xs sm:text-sm"
               onClick={() => void loadData()}
               leftIcon={<RefreshCw className="h-4 w-4" aria-hidden="true" />}
             >

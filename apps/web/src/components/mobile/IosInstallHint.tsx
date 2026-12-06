@@ -17,6 +17,7 @@ const IOS_HINT_DISMISSED_KEY = 'om.iosInstallHint.dismissed';
 export interface IosInstallHintProps {
   forceVisible?: boolean;
   onOpenInstallModal?: () => void;
+  compact?: boolean;
   className?: string;
   testId?: string;
 }
@@ -24,6 +25,7 @@ export interface IosInstallHintProps {
 export function IosInstallHint({
   forceVisible = false,
   onOpenInstallModal,
+  compact = false,
   className = '',
   testId = 'ios-install-hint',
 }: IosInstallHintProps) {
@@ -69,24 +71,30 @@ export function IosInstallHint({
       data-testid={testId}
       aria-label="Add OpenMechanic to your iPhone or iPad Home Screen"
       className={[
-        'rounded-xl border-2 border-[var(--accent-primary)] bg-[var(--bg-surface)] text-[var(--text-primary)] p-3.5 sm:p-4 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3',
+        'rounded-xl border-2 border-[var(--accent-primary)] bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm flex flex-col sm:flex-row sm:items-center justify-between',
+        compact ? 'p-2.5 sm:p-3 gap-2' : 'p-3.5 sm:p-4 gap-3',
         className,
       ]
         .filter(Boolean)
         .join(' ')}
     >
       <div className="flex items-start gap-3 min-w-0">
-        <span className="inline-flex h-10 w-10 items-center justify-center rounded-lg bg-[var(--accent-solid)] text-[var(--accent-solid-fg)] shrink-0">
-          <Share className="h-5 w-5" aria-hidden="true" />
+        <span
+          className={[
+            'inline-flex items-center justify-center rounded-lg bg-[var(--accent-solid)] text-[var(--accent-solid-fg)] shrink-0',
+            compact ? 'h-8 w-8' : 'h-10 w-10',
+          ].join(' ')}
+        >
+          <Share className={compact ? 'h-4 w-4' : 'h-5 w-5'} aria-hidden="true" />
         </span>
-        <div className="flex flex-col gap-1 min-w-0">
+        <div className="flex flex-col gap-0.5 min-w-0">
           <h2 className="text-sm font-extrabold text-[var(--text-primary)]">
             Add OpenMechanic to Your iPhone / iPad Home Screen
           </h2>
           <p className="text-xs sm:text-sm text-[var(--text-secondary)]">
             1. Open in <strong>Safari</strong> · 2. Tap{' '}
             <strong>Share (↑)</strong> · 3. Tap{' '}
-            <strong>Add to Home Screen</strong> → Open as a full-screen shop app.
+            <strong>Add to Home Screen</strong> → Open as a full-screen shop app on your iPhone or iPad.
           </p>
         </div>
       </div>

@@ -220,7 +220,7 @@ export function AppTopBar({
                 </button>
               )}
             </div>
-          ) : (
+          ) : activeSurface !== 'home' ? (
             <Link
               href="/"
               className={[
@@ -235,7 +235,7 @@ export function AppTopBar({
               <LogIn className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               <span>Sign In</span>
             </Link>
-          )}
+          ) : null}
 
           {/* Responsive Drawer Menu Toggle (only when module nav is visible) */}
           {showModuleNav && (

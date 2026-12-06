@@ -76,7 +76,11 @@ export function CdtfaSalesTaxCard({
     : [];
 
   return (
-    <div data-testid="z40-sales-tax" className="lg:col-span-12 min-w-0 w-full max-w-full">
+    <div
+      id="sales-tax"
+      data-testid="z40-sales-tax"
+      className="lg:col-span-12 min-w-0 w-full max-w-full"
+    >
       <Card
         density="compact"
         padding="md"

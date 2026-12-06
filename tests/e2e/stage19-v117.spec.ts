@@ -871,7 +871,7 @@ describe('V1.17 Universal Role-Based & Public Driver Onboarding (Z62)', () => {
         await page.getByTestId('driver-onboarding-next-btn').click();
         await waitForTextMatch(
           page.getByTestId('driver-onboarding-step-heading'),
-          /Book Bay Slots & Approve Digital Inspections/i,
+          /Book (?:Bay Slots|Appointments) & Approve Digital Inspections/i,
         );
         await page.getByTestId('driver-onboarding-next-btn').click();
         await waitForTextMatch(

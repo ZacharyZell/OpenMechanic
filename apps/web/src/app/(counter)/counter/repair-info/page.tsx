@@ -1916,7 +1916,7 @@ export default function CounterRepairInfoPage() {
         open={uploadOpen}
         onClose={() => setUploadOpen(false)}
         title="Upload Shop-Authored Wiring SVG"
-        description="Validated against the strict tag/attribute SVG allowlist (422 UNSAFE_SVG_CONTENT blocks script, foreignObject, on*, and external URIs)."
+        description="Upload a clean wiring diagram image (.svg); unsafe scripts or external links are automatically blocked."
         size="lg"
       >
         <form

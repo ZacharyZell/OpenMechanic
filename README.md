@@ -2,7 +2,7 @@
 
 An all-in-one, self-hostable and cloud-ready open-source **Shop Management System (SMS)**, **Bay Digital Vehicle Inspection (DVI) PWA**, **Customer Approval & Payment Portal**, and **Parts Procurement & Core-Return Ledger** for independent automotive repair shops.
 
-> **Release V1.28 (`v0.28.0`) — Zero-Config Mobile Access, Permanent HTTPS & iOS Standalone PWA (`Z73`)** — Makes iPhone, iPad, Android PWA, and Native Android APK onboarding effortless across both local HTTP and permanent HTTPS tunnels ([Section 28](docs/CROSS-PLATFORM.md#28-zero-config-mobile-access-permanent-https--ios-standalone-pwa-v0280)) with `60` Vitest files / `326` tests, `29` Playwright E2E specs / `77` tests, and `28/28` Android unit tests (`12800` / `1.28.0`): adds **Zero-External-Call Offline QR Generation** (`QrCodeSvg`) inside the **`Install on iPhone or Android`** modal on `/` and **Shop Settings -> Mobile Access** (`/counter/settings`, generating QR codes for **Staff & Phone Login**, **Shop Bay Tablet / Phone**, and **Customer Online Booking**), automatic **iOS Safari Home-Screen Hint** (`viewportFit: 'cover'`, safe-area header padding, persistent dismiss), **Reverse-Proxy-Aware `Secure` Cookie & CORS Handling** (`x-forwarded-proto` / `cf-visitor` detection so permanent `https://shop.example.com` tunnels and local `http://localhost:3100` work seamlessly side by side), and **Android Zero-Config Launch & Stale-URL Migration** (`DeviceSetupState` auto-skips the 3-step setup wizard when configured with a permanent HTTPS/LAN `DEFAULT_SERVER_URL` and migrates stale cached origins on APK upgrades) — building on V1.27 Team & Bay PIN, V1.26 Bookkeeper Closeout & CDTFA Tax, V1.25 UX Hardening, V1.24 Go-Live Hardening, and V1.23 Multi-Location Rollup.
+> **Release V1.29 (`v0.29.0`) — Multi-Persona UX Audit, Concise Front & Meta Back-Office (`Z74`)** — Overhauls front-door clarity, mobile ergonomics, and bookkeeper back-office workflows across 4 real-shop personas ([Section 29](docs/CROSS-PLATFORM.md#29-multi-persona-ux-audit-concise-front--meta-back-office-v0290); `9/9` typecheck + build, `60/60` Vitest files / `326/326` tests, `30/30` Playwright E2E specs / `80/80` tests): delivers a **Zero-401 Logged-Out Gate** & clean **Role-Aware Launchpad** on `/` (with above-the-fold `390px` iOS Safari sign-in, strict `/?mode=driver` isolation, and a 1-click **Sales Tax & Payments** launch tile to `/counter/reports?section=sales-tax`), **Grouped `FRONT DESK` / `BOOKS & OFFICE` Sidebar** + **`BackOfficeNavStrip`** cross-links, `/counter/closeout` **3-Step Guide + Inline Order Inspector** (`ACH / Bank Transfer` & `Extended Warranty` labels), **`ADP RUN + PTO (.csv)` vs `Full Payroll Spreadsheet (.csv)`** export clarity on `/counter/payroll`, clean `/invite/[token]` onboarding chrome (`Staff Account Setup`), **`>= 44px` Wrapped `/bay` Toolbar** (`344px`/`390px`/`720px`), and a complete plain-English jargon scrub — building on V1.28 Zero-Config Mobile & HTTPS, V1.27 Team & Bay PIN, V1.26 Bookkeeper Closeout & CDTFA Tax, V1.25 UX Hardening, and V1.24 Go-Live Hardening.
 
 ---
 
@@ -322,6 +322,32 @@ An all-in-one, self-hostable and cloud-ready open-source **Shop Management Syste
 | --- | --- |
 | ![Mobile QR Closeup](docs/screenshots/Z73-mobile-qr-closeup.png) | ![iOS Topbar Closeup 390](docs/screenshots/Z73-ios-topbar-closeup-390.png) |
 
+### Multi-Persona UX Audit, Concise Front & Meta Back-Office (Z74)
+
+| Logged-Out Zero-401 Home (`Daylight Light`, `1440px`) | Logged-Out Home (`Under-Lift Dark`, `1440px`) |
+| --- | --- |
+| ![Home Logged Out 1440](docs/screenshots/Z74-home-loggedout-1440.png) | ![Home Logged Out Dark 1440](docs/screenshots/Z74-home-loggedout-dark-1440.png) |
+
+| Above-the-Fold iPhone Sign-In (`390px`) | Live iPhone 17 Simulator Safari (`Z74`) |
+| --- | --- |
+| ![Home iOS 390](docs/screenshots/Z74-home-ios-390.png) | ![iOS Simulator V1.29](docs/screenshots/Z74-ios-simulator-v129.png) |
+
+| Signed-In Role-Aware Launchpad (`Owner`, `1440px`) | Quick Launch Tiles Close-Up |
+| --- | --- |
+| ![Home Owner Launchpad 1440](docs/screenshots/Z74-home-owner-launchpad-1440.png) | ![Launchpad Closeup](docs/screenshots/Z74-launchpad-closeup.png) |
+
+| Grouped `FRONT DESK` / `BOOKS & OFFICE` Sidebar (`1280px`) | Back-Office `BackOfficeNavStrip` -> Monthly Sales Tax |
+| --- | --- |
+| ![Counter Grouped Sidebar 1280](docs/screenshots/Z74-counter-grouped-sidebar-1280.png) | ![Reports Sales Tax 1440](docs/screenshots/Z74-reports-sales-tax-1440.png) |
+
+| Closeout 3-Step Guide & Inline RO Inspector (`1440px`) | Closeout Mobile Strip (`390px`) |
+| --- | --- |
+| ![Closeout Guide ACH 1440](docs/screenshots/Z74-closeout-guide-ach-1440.png) | ![Closeout Mobile 390](docs/screenshots/Z74-closeout-mobile-390.png) |
+
+| Wrapped Bay Toolbar (`344px` Foldable) | Shop Bay Tablet View (`720px` Under-Lift Dark) |
+| --- | --- |
+| ![Bay Toolbar 344](docs/screenshots/Z74-bay-toolbar-344.png) | ![Bay Tablet 720](docs/screenshots/Z74-bay-tablet-720.png) |
+
 ---
 
 ## Quick Start
@@ -345,6 +371,7 @@ Prerequisites for native builds: **Node.js >= 22**, **pnpm >= 10** (`pnpm@12.23.
 | **Bookkeeper Closeout, CDTFA & PTO (`v0.26.0`)** | Open `/counter/closeout`, `/counter/reports` (CDTFA-401-A), `/counter/payroll` (Mon–Fri Grid & PTO) & `/bay` Time Off (`Z71`) | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#26-bookkeeper-daily-closeout-ca-cdtfa-sales-tax--weekly-mon-fri-adp--pto-workbench-v0260) |
 | **Team, Permissions & Bay PIN (`v0.27.0`)** | Open **Shop Settings -> Team & Access**, `/invite/[token]`, or `Quick Bay PIN` on `/` & `/bay` (`Z72`) | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#27-team-employee-profiles-staff-login--granular-permissions-v0270) |
 | **Zero-Config Mobile, HTTPS & iOS (`v0.28.0`)** | Open **Install on iPhone or Android** on `/`, **Shop Settings -> Mobile Access** offline QRs, or permanent `https://shop.example.com` (`Z73`) | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#28-zero-config-mobile-access-permanent-https--ios-standalone-pwa-v0280) |
+| **Concise Front & Meta Back-Office (`v0.29.0`)** | Zero-401 role-aware `/` Launchpad, grouped `FRONT DESK` / `BOOKS & OFFICE` nav, `BackOfficeNavStrip` & plain-English audit (`Z74`) | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#29-multi-persona-ux-audit-concise-front--meta-back-office-v0290) |
 
 ### Manual Local Development
 

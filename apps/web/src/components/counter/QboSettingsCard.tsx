@@ -407,7 +407,7 @@ export function QboSettingsCard({
       <CardHeader className="flex-wrap gap-2 mb-0">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
-            <CardTitle>QuickBooks Online (QBO) — 1-Click OAuth &amp; COA Mapper</CardTitle>
+            <CardTitle>QuickBooks Online — 1-Click Connect &amp; Account Mapping</CardTitle>
             <Badge
               variant={
                 oauthConfig?.connected
@@ -440,7 +440,7 @@ export function QboSettingsCard({
             </Badge>
           </div>
           <p className="text-xs text-[var(--text-secondary)] mt-0.5">
-            Connect via Intuit OAuth 2.0 with automatic 60-minute rolling refresh, 8-slot Chart-of-Accounts mapping, and live post-finalize/daily auto-sync.
+            Connect with 1 click, map your 8 QuickBooks income &amp; bank accounts, and turn on automatic daily syncing.
           </p>
         </div>
 
@@ -612,7 +612,7 @@ export function QboSettingsCard({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <div className="text-xs font-bold text-[var(--text-primary)]">
-              Chart-of-Accounts (COA) 8-Slot Mapper
+              QuickBooks Account Mapping (8 Slots)
             </div>
             <div className="text-[11px] text-[var(--text-secondary)]">
               Routes parts, labor, sublets, fees, sales tax, cores, discounts, and tender deposits to exact QBO accounts.

@@ -18,8 +18,10 @@ import {
   Settings,
   ShieldAlert,
   Wallet,
+  X,
 } from 'lucide-react';
 import { Badge, Button, Card, Input } from '@/components/ui';
+import { BackOfficeNavStrip } from '@/components/counter/BackOfficeNavStrip';
 import { useCounterShell } from '@/components/counter/CounterShell';
 import {
   CloseDayModal,
@@ -38,8 +40,10 @@ import {
 import {
   AUDIT_STATUS_LABELS,
   CLOSEOUT_BATCH_STATUS_LABELS,
+  ROLE_DISPLAY_LABELS,
   TENDER_TYPE_LABELS,
   formatEnumDisplayLabel,
+  formatShopTimezoneLabel,
 } from '@/lib/display-labels';
 import { formatCentsBigInt } from '@/lib/payroll-format';
 
@@ -87,6 +91,7 @@ export default function CounterCloseoutPage() {
   const [resolvingRo, setResolvingRo] = useState<CloseoutRoEntryDto | null>(null);
   const [closeDayOpen, setCloseDayOpen] = useState(false);
   const [previewSheet, setPreviewSheet] = useState(false);
+  const [inspectingRo, setInspectingRo] = useState<CloseoutRoEntryDto | null>(null);
 
   const loadCloseout = useCallback(
     async (targetDate?: string) => {
@@ -179,7 +184,7 @@ export default function CounterCloseoutPage() {
   async function handleSaveSettings(body: UpdateShopCloseoutSettingsBody) {
     await closeoutApi.updateSettings(body);
     await loadCloseout(data?.batch.batch_date || selectedDate || undefined);
-    setNoticeMsg('QuickBooks Desktop GL account mappings saved.');
+    setNoticeMsg('QuickBooks Desktop account mappings saved.');
   }
 
   async function handleDownload(kind: 'iif' | 'csv') {
@@ -217,7 +222,10 @@ export default function CounterCloseoutPage() {
     );
   }
 
-  if (roleCode && !canAccessCloseout) {
+  if (authChecked && !canAccessCloseout) {
+    const roleDisplay = roleCode
+      ? formatEnumDisplayLabel(ROLE_DISPLAY_LABELS, roleCode)
+      : 'Signed Out';
     return (
       <div
         data-testid="z71-closeout-forbidden"
@@ -230,7 +238,7 @@ export default function CounterCloseoutPage() {
               Daily Closeout &amp; Bank Deposits Require Bookkeeper, Manager, or Owner Access
             </div>
             <p className="mt-1">
-              Your current role (<strong>{roleCode}</strong>) cannot audit daily bank deposit batches or export QuickBooks Desktop deposit files.
+              Your current role (<strong>{roleDisplay}</strong>) cannot audit daily bank deposit batches or export QuickBooks Desktop deposit files.
             </p>
           </div>
         </div>
@@ -260,6 +268,8 @@ export default function CounterCloseoutPage() {
       data-testid="z71-closeout-page"
       className="flex flex-col gap-4 min-w-0 w-full max-w-full overflow-x-clip"
     >
+      <BackOfficeNavStrip activeItem="closeout" />
+
       {/* Top Header & Actions Bar */}
       <section className="no-print rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3.5 sm:p-4 flex flex-col gap-3 min-w-0">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
@@ -276,12 +286,12 @@ export default function CounterCloseoutPage() {
               )}
               {data?.timezone && (
                 <Badge variant="outline" size="sm">
-                  {data.timezone}
+                  {formatShopTimezoneLabel(data.timezone)}
                 </Badge>
               )}
             </div>
             <p className="text-xs sm:text-sm text-[var(--text-secondary)]">
-              Match daily settled Credit Card batches, Checks, and Cash against invoiced ROs, verify GL splits, flag issues for the owner, and export balanced QuickBooks Desktop deposits.
+              Match daily settled Credit Card batches, Checks, and Cash against finalized invoices, review income categories, flag issues for the owner, and export QuickBooks Desktop deposits.
             </p>
           </div>
 
@@ -303,7 +313,7 @@ export default function CounterCloseoutPage() {
               leftIcon={<Settings className="h-3.5 w-3.5" aria-hidden="true" />}
               data-testid="closeout-settings-btn"
             >
-              QBD GL Accounts
+              QuickBooks Account Mapping
             </Button>
             <Button
               type="button"
@@ -332,7 +342,7 @@ export default function CounterCloseoutPage() {
               leftIcon={<FileDown className="h-3.5 w-3.5" aria-hidden="true" />}
               data-testid="closeout-download-iif-btn"
             >
-              Download QBD Deposit (.iif)
+              Export QuickBooks Desktop (.iif)
             </Button>
             <Button
               type="button"
@@ -372,10 +382,10 @@ export default function CounterCloseoutPage() {
 
           <div className="flex flex-wrap items-center gap-2">
             <Link
-              href="/counter/reports"
+              href="/counter/reports?section=sales-tax"
               className="min-h-[34px] px-3 py-1 rounded-md border border-[var(--border-strong)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-surface-alt)] text-xs font-semibold text-[var(--text-primary)] inline-flex items-center"
             >
-              CDTFA Monthly Tax →
+              Monthly Sales Tax →
             </Link>
             {batch && batch.status !== 'CLOSED' && (
               <Button
@@ -582,8 +592,257 @@ export default function CounterCloseoutPage() {
             </div>
           </div>
 
-          {/* Daily RO Audit & GL Split Table */}
-          <Card density="compact" padding="none" className="no-print overflow-hidden min-w-0 w-full max-w-full">
+          {/* 3-Step Daily Closeout Guide */}
+          <div
+            data-testid="z74-closeout-guide"
+            className="no-print grid grid-cols-1 md:grid-cols-3 gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 text-xs"
+          >
+            <div className="flex flex-col gap-0.5">
+              <div className="font-bold text-[var(--text-primary)]">
+                Step 1 · Match Totals
+              </div>
+              <p className="text-[var(--text-secondary)]">
+                Compare Credit Card Batch, Checks, and Cash above against your card terminal and cash drawer.
+              </p>
+            </div>
+            <div className="flex flex-col gap-0.5">
+              <div className="font-bold text-[var(--text-primary)]">
+                Step 2 · Check Today&apos;s Orders
+              </div>
+              <p className="text-[var(--text-secondary)]">
+                Click <strong>Inspect</strong> on any order to check parts, labor, and tenders, then tap <strong>Verify OK</strong> or <strong>Flag for Owner</strong>.
+              </p>
+            </div>
+            <div className="flex flex-col gap-0.5">
+              <div className="font-bold text-[var(--text-primary)]">
+                Step 3 · Export &amp; Close Day
+              </div>
+              <p className="text-[var(--text-secondary)]">
+                Print the <strong>1-Page Deposit Sheet</strong>, export <strong>QuickBooks Desktop (.iif)</strong>, and click <strong>Close Day</strong>.
+              </p>
+            </div>
+          </div>
+
+          {/* Inline RO Inspector */}
+          {inspectingRo && (
+            <Card
+              density="compact"
+              padding="md"
+              data-testid="z74-closeout-ro-inspector"
+              className="no-print border-2 border-[var(--accent-primary)] flex flex-col gap-3 text-xs tabular-nums"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge variant="accent" size="sm">
+                    Order Inspector
+                  </Badge>
+                  <span className="text-sm font-extrabold text-[var(--text-primary)]">
+                    RO #{inspectingRo.ro_number} · Inv #{inspectingRo.invoice_number}
+                  </span>
+                  <span className="text-[var(--text-secondary)] font-semibold">
+                    {inspectingRo.customer_name}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Link
+                    href={`/counter/ro/${inspectingRo.ro_id}`}
+                    data-testid="closeout-inspector-open-ro-link"
+                    className="min-h-[34px] px-3 py-1 rounded-md border border-[var(--accent-primary)] text-[var(--accent-primary)] font-bold inline-flex items-center hover:bg-[var(--bg-surface-alt)]"
+                  >
+                    Open Full Repair Order →
+                  </Link>
+                  <Button
+                    type="button"
+                    size="compact"
+                    variant="secondary"
+                    onClick={() => setInspectingRo(null)}
+                    leftIcon={<X className="h-3.5 w-3.5" aria-hidden="true" />}
+                    data-testid="closeout-inspector-close-btn"
+                  >
+                    Close
+                  </Button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2">
+                <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2">
+                  <div className="text-[var(--text-muted)]">Invoice Total</div>
+                  <div className="font-bold">{formatCentsBigInt(inspectingRo.grand_total_cents)}</div>
+                </div>
+                <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2">
+                  <div className="text-[var(--text-muted)]">Paid</div>
+                  <div className="font-bold">{formatCentsBigInt(inspectingRo.paid_total_cents)}</div>
+                </div>
+                <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2">
+                  <div className="text-[var(--text-muted)]">Parts / Cost</div>
+                  <div className="font-bold">
+                    {formatCentsBigInt(inspectingRo.parts_cents)} / {formatCentsBigInt(inspectingRo.parts_cogs_cents)}
+                  </div>
+                </div>
+                <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2">
+                  <div className="text-[var(--text-muted)]">Labor</div>
+                  <div className="font-bold">{formatCentsBigInt(inspectingRo.labor_cents)}</div>
+                </div>
+                <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2">
+                  <div className="text-[var(--text-muted)]">Sublet</div>
+                  <div className="font-bold">{formatCentsBigInt(inspectingRo.sublet_cents)}</div>
+                </div>
+                <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2">
+                  <div className="text-[var(--text-muted)]">Supplies / Hazmat</div>
+                  <div className="font-bold">
+                    {formatCentsBigInt(inspectingRo.shop_supplies_cents)} / {formatCentsBigInt(inspectingRo.hazmat_cents)}
+                  </div>
+                </div>
+                <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2">
+                  <div className="text-[var(--text-muted)]">Sales Tax</div>
+                  <div className="font-bold">{formatCentsBigInt(inspectingRo.tax_cents)}</div>
+                </div>
+                <div className="rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2">
+                  <div className="text-[var(--text-muted)]">Discounts</div>
+                  <div className="font-bold">{formatCentsBigInt(inspectingRo.discount_cents)}</div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-bold text-[var(--text-secondary)]">Tenders:</span>
+                {inspectingRo.payments.length > 0 ? (
+                  inspectingRo.payments.map((p) => (
+                    <Badge key={p.payment_id} variant="neutral" size="sm">
+                      {formatEnumDisplayLabel(TENDER_TYPE_LABELS, p.tender_type)} · {formatCentsBigInt(p.amount_cents)}
+                    </Badge>
+                  ))
+                ) : (
+                  <Badge variant="accent" size="sm">On Account / Fleet A/R</Badge>
+                )}
+              </div>
+            </Card>
+          )}
+
+          {/* Mobile Daily RO Audit Cards (< 768px) */}
+          <div
+            data-testid="z74-mobile-closeout-cards"
+            className="no-print flex flex-col gap-2.5 md:hidden"
+          >
+            {ros.length === 0 ? (
+              <Card density="compact" padding="md" className="text-center text-xs text-[var(--text-muted)]">
+                No finalized invoices or settled payments recorded on {batch.batch_date}.
+              </Card>
+            ) : (
+              ros.map((ro) => {
+                const auditVariant =
+                  ro.audit_status === 'AUDITED'
+                    ? 'pass'
+                    : ro.audit_status === 'FLAGGED_FOR_OWNER'
+                      ? 'urgent'
+                      : 'monitor';
+                return (
+                  <Card
+                    key={ro.ro_id}
+                    density="compact"
+                    padding="md"
+                    data-testid={`mobile-closeout-ro-card-${ro.ro_number}`}
+                    className="flex flex-col gap-2.5 text-xs tabular-nums"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Link
+                            href={`/counter/ro/${ro.ro_id}`}
+                            className="mono-code font-bold text-[var(--accent-primary)] hover:underline"
+                          >
+                            RO #{ro.ro_number}
+                          </Link>
+                          <span className="text-[var(--text-muted)]">Inv #{ro.invoice_number}</span>
+                        </div>
+                        <div className="font-bold text-sm text-[var(--text-primary)] mt-0.5">
+                          {ro.customer_name}
+                        </div>
+                      </div>
+                      <Badge
+                        variant={auditVariant}
+                        solid={ro.audit_status === 'FLAGGED_FOR_OWNER'}
+                        size="sm"
+                      >
+                        {formatEnumDisplayLabel(AUDIT_STATUS_LABELS, ro.audit_status)}
+                      </Badge>
+                    </div>
+
+                    <div className="flex flex-wrap gap-1">
+                      {ro.payments.length > 0 ? (
+                        ro.payments.map((p) => (
+                          <Badge key={p.payment_id} variant="neutral" size="sm">
+                            {formatEnumDisplayLabel(TENDER_TYPE_LABELS, p.tender_type)}
+                            {p.card_last4 ? ` ••${p.card_last4}` : ''}
+                          </Badge>
+                        ))
+                      ) : (
+                        <Badge variant="accent" size="sm">On Account / Fleet A/R</Badge>
+                      )}
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1.5">
+                      <span>Total: <strong>{formatCentsBigInt(ro.grand_total_cents)}</strong></span>
+                      <span>Paid: <strong>{formatCentsBigInt(ro.paid_total_cents)}</strong></span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <Button
+                        type="button"
+                        size="compact"
+                        variant="secondary"
+                        className="min-h-[44px]"
+                        onClick={() => setInspectingRo(ro)}
+                        leftIcon={<Eye className="h-3.5 w-3.5" aria-hidden="true" />}
+                        data-testid={`mobile-closeout-inspect-ro-${ro.ro_number}`}
+                      >
+                        Inspect
+                      </Button>
+                      {ro.audit_status !== 'AUDITED' && (
+                        <Button
+                          type="button"
+                          size="compact"
+                          variant="pass"
+                          className="min-h-[44px]"
+                          loading={busyKey === `audit:${ro.ro_id}`}
+                          onClick={() => void handleVerifyRo(ro)}
+                          leftIcon={<CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />}
+                          data-testid={`mobile-closeout-verify-ro-${ro.ro_number}`}
+                        >
+                          Verify OK
+                        </Button>
+                      )}
+                      <Button
+                        type="button"
+                        size="compact"
+                        variant="secondary"
+                        className="min-h-[44px]"
+                        onClick={() => setFlaggingRo(ro)}
+                        leftIcon={<Flag className="h-3.5 w-3.5" aria-hidden="true" />}
+                        data-testid={`mobile-closeout-flag-ro-${ro.ro_number}`}
+                      >
+                        Flag for Owner
+                      </Button>
+                      {canResolveFlag && ro.audit_status === 'FLAGGED_FOR_OWNER' && (
+                        <Button
+                          type="button"
+                          size="compact"
+                          variant="primary"
+                          className="min-h-[44px]"
+                          onClick={() => setResolvingRo(ro)}
+                          data-testid={`mobile-closeout-resolve-ro-${ro.ro_number}`}
+                        >
+                          Resolve Flag
+                        </Button>
+                      )}
+                    </div>
+                  </Card>
+                );
+              })
+            )}
+          </div>
+
+          {/* Desktop Daily RO Audit & Income Table */}
+          <Card density="compact" padding="none" className="no-print hidden md:block overflow-hidden min-w-0 w-full max-w-full">
             <div className="relative w-full max-w-full min-w-0 overflow-x-auto">
               <table
                 data-testid="z71-closeout-ro-table"
@@ -745,6 +1004,20 @@ export default function CounterCloseoutPage() {
 
                           <td className="py-2.5 px-3 text-right align-top whitespace-nowrap">
                             <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                              <Button
+                                type="button"
+                                size="compact"
+                                variant="ghost"
+                                onClick={() =>
+                                  setInspectingRo((prev) =>
+                                    prev?.ro_id === ro.ro_id ? null : ro,
+                                  )
+                                }
+                                leftIcon={<Eye className="h-3.5 w-3.5" aria-hidden="true" />}
+                                data-testid={`closeout-inspect-ro-${ro.ro_number}`}
+                              >
+                                Inspect
+                              </Button>
                               {ro.audit_status !== 'AUDITED' && (
                                 <Button
                                   type="button"

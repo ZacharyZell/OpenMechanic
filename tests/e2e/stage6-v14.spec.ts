@@ -467,7 +467,7 @@ describe('V1.4 Revenue, Retention & Shop-Floor Ops (Z18–Z21)', () => {
       await advPage.getByTestId('settings-tab-backups').click();
       await advPage.getByTestId('z21-backups').waitFor({ state: 'visible' });
       expect(await advPage.getByTestId('z21-backups').innerText()).toContain(
-        'Owner or Manager role required',
+        'Shop Owner or Manager access is required',
       );
     } finally {
       await advCtx.close();

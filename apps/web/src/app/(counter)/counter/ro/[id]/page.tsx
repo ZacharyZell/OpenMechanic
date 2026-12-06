@@ -352,7 +352,7 @@ export default function RoBuilderPage() {
     } catch (err) {
       if (err instanceof ApiConflictError) {
         setConflictBanner(
-          'Optimistic lock conflict (409): Another user or bay tablet modified this RO. Reloaded latest server state.',
+          'This order was just updated on another screen—we loaded the latest version.',
         );
         await loadRo(true);
       } else if (err instanceof ApiError) {
@@ -1085,7 +1085,7 @@ export default function RoBuilderPage() {
         open={promoModalOpen}
         onClose={() => setPromoModalOpen(false)}
         title={`Apply Promo Coupon · RO #${ro.ro_number}`}
-        description="Applies one trackable shop special discount line (BigInt tax-scoped) and logs campaign ROI attribution."
+        description="Applies a shop special discount and tracks promotion results."
         size="sm"
       >
         <div data-testid="apply-promo-modal" className="flex flex-col gap-3">

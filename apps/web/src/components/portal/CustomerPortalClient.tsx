@@ -561,6 +561,18 @@ export function CustomerPortalClient({
 
   return (
     <div className="flex flex-col gap-4 pb-28 w-full max-w-full min-w-0">
+      {!isAlreadyAuthorized && (
+        <div
+          data-testid="z74-portal-steps"
+          className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs sm:text-[13px] font-medium text-[var(--text-secondary)]"
+        >
+          <span className="font-semibold text-[var(--text-primary)]">1. Review inspection</span>
+          <span aria-hidden="true">→</span>
+          <span>2. Choose recommended work</span>
+          <span aria-hidden="true">→</span>
+          <span>3. Approve below</span>
+        </div>
+      )}
       {/* Shop Header with 1-Tap Call & Cross-Platform SMS */}
       <Card density="portal" padding="md" className="flex flex-col gap-3 min-w-0">
         <div className="flex flex-col gap-1 min-w-0">
@@ -839,7 +851,7 @@ export function CustomerPortalClient({
                           </div>
                           {dtc.freeze_frame_note && (
                             <div>
-                              <strong>Freeze-frame telemetry:</strong> {dtc.freeze_frame_note}
+                              <strong>Diagnostic data:</strong> {dtc.freeze_frame_note}
                             </div>
                           )}
                           {dtc.scan_tool_source && (
@@ -1181,7 +1193,7 @@ export function CustomerPortalClient({
                           ? ` · ${formatEnumDisplayLabel(PART_CONDITION_LABELS, li.part_condition)}`
                           : ''}
                         {li.core_price_cents > 0
-                          ? ` · Refundable Core ${formatCents(Math.round(li.core_price_cents * li.qty))}`
+                          ? ` · Refundable Part Deposit ${formatCents(Math.round(li.core_price_cents * li.qty))}`
                           : ''}
                       </div>
                     </div>

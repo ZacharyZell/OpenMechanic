@@ -50,10 +50,10 @@ export const LANE_META: Record<
   }
 > = {
   INTAKE: { label: 'Intake / Drop-Off', shortLabel: 'Intake', badgeVariant: 'neutral' },
-  INSPECTION: { label: 'Inspection (DVI)', shortLabel: 'DVI Insp', badgeVariant: 'accent' },
-  AWAITING_AUTH: { label: 'Awaiting Auth', shortLabel: 'Await Auth', badgeVariant: 'monitor' },
+  INSPECTION: { label: 'Inspecting', shortLabel: 'Inspecting', badgeVariant: 'accent' },
+  AWAITING_AUTH: { label: 'Waiting Approval', shortLabel: 'Wait Approval', badgeVariant: 'monitor' },
   WAITING_PARTS: { label: 'Waiting Parts', shortLabel: 'Wait Parts', badgeVariant: 'urgent' },
-  IN_BAY: { label: 'In Bay (WIP)', shortLabel: 'In Bay', badgeVariant: 'accent' },
+  IN_BAY: { label: 'In Bay', shortLabel: 'In Bay', badgeVariant: 'accent' },
   QC_ROAD_TEST: { label: 'QC & Road Test', shortLabel: 'QC / Road', badgeVariant: 'monitor' },
   READY_PICKUP: { label: 'Ready for Pickup', shortLabel: 'Ready', badgeVariant: 'pass' },
   INVOICED: { label: 'Invoiced', shortLabel: 'Invoiced', badgeVariant: 'pass' },

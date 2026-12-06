@@ -895,7 +895,7 @@ export function ReturnLoanerModal({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[var(--accent-primary)]">
                   <Calculator className="h-4 w-4" aria-hidden="true" />
-                  Live Return Charge Breakdown (BigInt)
+                  Live Return Charge Breakdown
                 </span>
                 <span className="text-xs font-semibold text-[var(--text-secondary)]">
                   {preview.daysOut} day(s) out • {preview.milesDriven.toLocaleString()} mi driven (

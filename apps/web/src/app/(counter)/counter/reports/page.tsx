@@ -1,7 +1,8 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -39,7 +40,9 @@ import {
   type SalesTaxReportResponse,
   type TechEfficiencyReportResponse,
 } from '@/lib/api-client';
+import { BackOfficeNavStrip } from '@/components/counter/BackOfficeNavStrip';
 import { evaluateTechEfficiencyStatus } from '@/lib/display-labels';
+import { sanitizePayrollDisclaimer } from '@/lib/payroll-format';
 import { QboSyncPanel } from '@/components/counter/QboSyncPanel';
 import { CdtfaSalesTaxCard } from '@/components/counter/reports/CdtfaSalesTaxCard';
 
@@ -141,8 +144,37 @@ interface NormalizedArAccount {
   invoice_count: number;
 }
 
-export default function ReportsPage() {
+type ReportSectionKey =
+  | 'all'
+  | 'sales-tax'
+  | 'financials'
+  | 'ar'
+  | 'team'
+  | 'quickbooks';
+
+function resolveReportSection(raw: string | null): ReportSectionKey {
+  switch (raw) {
+    case 'sales-tax':
+    case 'financials':
+    case 'ar':
+    case 'team':
+    case 'quickbooks':
+      return raw;
+    default:
+      return 'all';
+  }
+}
+
+function ReportsPageContent() {
+  const searchParams = useSearchParams();
+  const [activeSection, setActiveSection] = useState<ReportSectionKey>(() =>
+    resolveReportSection(searchParams.get('section')),
+  );
   const [rangeDays, setRangeDays] = useState<30 | 90 | 365>(90);
+
+  useEffect(() => {
+    setActiveSection(resolveReportSection(searchParams.get('section')));
+  }, [searchParams]);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -216,7 +248,9 @@ export default function ReportsPage() {
         }),
       );
       setPayrollDisclaimer(
-        String(payRes.payroll_disclaimer ?? payRes.payrollDisclaimer ?? ''),
+        sanitizePayrollDisclaimer(
+          String(payRes.payroll_disclaimer ?? payRes.payrollDisclaimer ?? ''),
+        ),
       );
 
       setTotalArCents(Number(arRes.total_ar_cents ?? 0));
@@ -352,8 +386,15 @@ export default function ReportsPage() {
     }
   }
 
+  const showSection = (key: Exclude<ReportSectionKey, 'all'>) =>
+    activeSection === 'all' || activeSection === key;
+
   return (
     <div data-testid="z12-reports" className="flex flex-col gap-4 min-w-0">
+      <BackOfficeNavStrip
+        activeItem={activeSection === 'sales-tax' ? 'sales-tax' : 'reports'}
+      />
+
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
@@ -362,7 +403,7 @@ export default function ReportsPage() {
             <span>Money &amp; Shop Reports</span>
           </h1>
           <p className="text-xs sm:text-sm text-[var(--text-secondary)]">
-            Closed invoiced revenue, open estimates on the floor, technician hours, and unpaid customer balances.
+            Closed invoiced revenue, monthly sales tax, open work on the floor, team hours, and unpaid customer balances.
           </p>
         </div>
 
@@ -399,6 +440,56 @@ export default function ReportsPage() {
         </div>
       </div>
 
+      {/* Section Filter Tabs */}
+      <div
+        role="tablist"
+        aria-label="Report Sections"
+        data-testid="z74-reports-section-tabs"
+        className="no-print flex flex-wrap items-center gap-1.5 border-b border-[var(--border-subtle)] pb-2"
+      >
+        {[
+          { key: 'all' as const, label: 'All Reports', testId: 'reports-tab-all' },
+          {
+            key: 'sales-tax' as const,
+            label: 'Monthly Sales Tax',
+            testId: 'reports-tab-sales-tax',
+          },
+          {
+            key: 'financials' as const,
+            label: 'Sales & Profit',
+            testId: 'reports-tab-financials',
+          },
+          {
+            key: 'ar' as const,
+            label: 'Unpaid Invoices',
+            testId: 'reports-tab-ar',
+          },
+          {
+            key: 'team' as const,
+            label: 'Team Hours & Pay',
+            testId: 'reports-tab-team',
+          },
+          {
+            key: 'quickbooks' as const,
+            label: 'QuickBooks Sync',
+            testId: 'reports-tab-quickbooks',
+          },
+        ].map(({ key, label, testId }) => (
+          <Button
+            key={key}
+            type="button"
+            role="tab"
+            aria-selected={activeSection === key}
+            variant={activeSection === key ? 'primary' : 'secondary'}
+            size="compact"
+            onClick={() => setActiveSection(key)}
+            data-testid={testId}
+          >
+            {label}
+          </Button>
+        ))}
+      </div>
+
       {errorMsg && (
         <div
           role="alert"
@@ -408,8 +499,18 @@ export default function ReportsPage() {
         </div>
       )}
 
+      {/* Surfaced Monthly Sales Tax at the very top when focused (?section=sales-tax) */}
+      {activeSection === 'sales-tax' && (
+        <CdtfaSalesTaxCard
+          salesTax={salesTax}
+          selectedMonth={salesTaxMonth}
+          onMonthChange={setSalesTaxMonth}
+          onExportCsv={() => void handleExportSalesTaxCsv()}
+        />
+      )}
+
       {/* Executive KPI Cards */}
-      {kpi && (
+      {showSection('financials') && kpi && (
         <section
           aria-label="Shop Executive KPIs"
           className="grid grid-cols-2 md:grid-cols-4 gap-3"
@@ -463,7 +564,7 @@ export default function ReportsPage() {
 
           <Card density="compact" padding="md">
             <div className="text-xs font-semibold uppercase text-[var(--text-muted)]">
-              Open Estimates / WIP on Floor
+              Open Estimates / Work on Floor
             </div>
             <div
               data-testid="z70-open-estimates-wip"
@@ -479,6 +580,7 @@ export default function ReportsPage() {
       )}
 
       {/* Who Owes Me Money (Unpaid Invoices / A/R) Prominent Summary Card */}
+      {showSection('ar') && (
       <Card
         density="compact"
         padding="md"
@@ -542,11 +644,13 @@ export default function ReportsPage() {
           </div>
         )}
       </Card>
+      )}
 
       {/* Owner Report Visual Trend Charts (V1.6) */}
-      <ReportCharts trends={trends} />
+      {showSection('financials') && <ReportCharts trends={trends} />}
 
       {/* Live Bay Timeclock & Tech Efficiency Board (V1.4) */}
+      {showSection('team') && (
       <Card
         density="compact"
         padding="md"
@@ -668,8 +772,10 @@ export default function ReportsPage() {
           </div>
         )}
       </Card>
+      )}
 
       {/* Tech Flat-Rate vs Clocked Payroll Table */}
+      {showSection('team') && (
       <Card density="compact" padding="md" className="flex flex-col gap-3">
         <CardHeader className="mb-0">
           <div className="flex items-center gap-2">
@@ -793,8 +899,10 @@ export default function ReportsPage() {
           </table>
         </div>
       </Card>
+      )}
 
       {/* Fleet Net-30 & Customer A/R Aging Table */}
+      {showSection('ar') && (
       <Card density="compact" padding="md" className="flex flex-col gap-3">
         <CardHeader className="mb-0">
           <div className="flex items-center gap-2">
@@ -938,14 +1046,16 @@ export default function ReportsPage() {
           </table>
         </div>
       </Card>
+      )}
 
       {/* V1.8 Z40: Multi-Shop Central Office Rollup, Sales Tax Summary & Advisor Leaderboard */}
+      {(showSection('financials') || showSection('team') || activeSection === 'all') && (
       <section
         data-testid="z40-owner-reports"
         aria-label="Owner Multi-Shop Rollup, Sales Tax & Advisor Performance"
         className="flex flex-col gap-4"
       >
-        {orgRollup && (
+        {showSection('financials') && orgRollup && (
           <Card
             density="compact"
             padding="md"
@@ -969,7 +1079,7 @@ export default function ReportsPage() {
                   Org Revenue: {formatCents(orgRollup.totals.revenue_cents)}
                 </Badge>
                 <Badge variant="outline" size="sm">
-                  {orgRollup.totals.ro_count} ROs · ARO{' '}
+                  {orgRollup.totals.ro_count} ROs · Avg Ticket{' '}
                   {formatCents(orgRollup.totals.avg_ticket_cents)}
                 </Badge>
                 <Badge
@@ -1027,15 +1137,18 @@ export default function ReportsPage() {
         )}
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-          {/* CA CDTFA-401-A Monthly Sales Tax Workbench */}
-          <CdtfaSalesTaxCard
-            salesTax={salesTax}
-            selectedMonth={salesTaxMonth}
-            onMonthChange={setSalesTaxMonth}
-            onExportCsv={() => void handleExportSalesTaxCsv()}
-          />
+          {/* CA CDTFA-401-A Monthly Sales Tax Workbench (rendered in 'all' view; 'sales-tax' view lifts it to top) */}
+          {activeSection === 'all' && (
+            <CdtfaSalesTaxCard
+              salesTax={salesTax}
+              selectedMonth={salesTaxMonth}
+              onMonthChange={setSalesTaxMonth}
+              onExportCsv={() => void handleExportSalesTaxCsv()}
+            />
+          )}
 
           {/* Service Advisor Performance Leaderboard */}
+          {showSection('team') && (
           <Card
             density="compact"
             padding="md"
@@ -1063,7 +1176,7 @@ export default function ReportsPage() {
                     <th className="py-2 px-3">Advisor</th>
                     <th className="py-2 px-3 text-right">ROs</th>
                     <th className="py-2 px-3 text-right">Billed Hrs</th>
-                    <th className="py-2 px-3 text-right">ELR</th>
+                    <th className="py-2 px-3 text-right">Eff. Rate ($/hr)</th>
                     <th className="py-2 px-3 text-right">Auth %</th>
                     <th className="py-2 px-3 text-right">Revenue</th>
                   </tr>
@@ -1110,12 +1223,30 @@ export default function ReportsPage() {
               </table>
             </div>
           </Card>
+          )}
         </div>
       </section>
+      )}
 
-      <section aria-label="Accounting Integration" className="min-w-0">
-        <QboSyncPanel />
-      </section>
+      {showSection('quickbooks') && (
+        <section aria-label="Accounting Integration" className="min-w-0">
+          <QboSyncPanel />
+        </section>
+      )}
     </div>
+  );
+}
+
+export default function ReportsPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="p-6 text-xs text-[var(--text-muted)]">
+          Loading shop reports...
+        </div>
+      }
+    >
+      <ReportsPageContent />
+    </Suspense>
   );
 }

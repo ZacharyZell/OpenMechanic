@@ -83,7 +83,7 @@ function BayLayoutShell({ children }: { children: React.ReactNode }) {
           <Card density="touch" padding="lg">
             <div className="flex items-center gap-3 text-base font-semibold text-[var(--text-secondary)]">
               <Wrench className="h-5 w-5 animate-pulse" aria-hidden="true" />
-              <span>Loading Shop Bay PWA...</span>
+              <span>Loading Shop Bay...</span>
             </div>
           </Card>
         </main>

@@ -100,17 +100,14 @@ export function OnboardingBanner({
             Shop Setup: {ownerState.progress_done} of{' '}
             {ownerState.progress_total} steps ready ({ownerState.progress_pct}%)
           </span>
-          <Badge variant="accent" size="sm" mono className="tabular-nums">
-            {ownerState.progress_pct}% READY
-          </Badge>
           {expanded && (
             <span className="text-xs text-[var(--text-secondary)]">
-              Configure shop rates, canned jobs, QuickBooks, and bays in minutes.
+              Set shop rates, standard jobs, QuickBooks, and bays in minutes.
             </span>
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
+        <div className="w-full sm:w-auto flex flex-wrap items-center gap-2">
           {collapsible && (
             <button
               type="button"
@@ -179,12 +176,9 @@ export function OnboardingBanner({
             {roleBannerLabel(roleCode)}: {roleState.progress_done} of{' '}
             {roleState.progress_total} steps ready ({roleState.progress_pct}%)
           </span>
-          <Badge variant="accent" size="sm" mono className="tabular-nums">
-            {roleState.progress_pct}% READY
-          </Badge>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
+        <div className="w-full sm:w-auto flex flex-wrap items-center gap-2">
           <Link
             href="/counter/onboarding"
             data-testid="role-onboarding-banner-continue"

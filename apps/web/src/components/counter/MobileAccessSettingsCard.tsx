@@ -129,16 +129,16 @@ export function MobileAccessSettingsCard({
           <Badge variant={isHttpsActive ? 'pass' : 'monitor'} size="sm">
             <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
             <span>
-              {isHttpsActive ? 'Permanent HTTPS Active' : 'Local HTTP Mode'}
+              {isHttpsActive ? 'Secure Web Link Active' : 'Shop Wi-Fi Mode (Local)'}
             </span>
           </Badge>
         </CardHeader>
 
-        {/* Active Origin & Optional Wi-Fi LAN Fallback Selector */}
+        {/* Active Origin & Optional Same-Wi-Fi Backup Link Selector */}
         <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 flex flex-col gap-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-bold uppercase tracking-wide text-[var(--text-secondary)]">
-              Active Shop Origin
+              Active Shop Web Address
             </span>
             <span className="mono-code text-xs font-bold text-[var(--text-primary)] break-all">
               {activeOrigin}
@@ -154,7 +154,7 @@ export function MobileAccessSettingsCard({
                 className="min-h-[44px]"
                 onClick={() => setSelectedOrigin(primaryDefaultOrigin)}
               >
-                {configuredHttpsOrigin ? 'Permanent HTTPS' : 'Current Origin'}
+                {configuredHttpsOrigin ? 'Secure Web Link' : 'Current Web Address'}
               </Button>
               {lanOrigins.map((origin) => (
                 <Button
@@ -165,7 +165,7 @@ export function MobileAccessSettingsCard({
                   className="min-h-[44px]"
                   onClick={() => setSelectedOrigin(origin)}
                 >
-                  LAN Fallback ({origin})
+                  Same-Wi-Fi Backup Link ({origin})
                 </Button>
               ))}
             </div>
@@ -173,7 +173,7 @@ export function MobileAccessSettingsCard({
 
           {!isHttpsActive && (
             <p className="text-xs text-[var(--text-secondary)]">
-              Tip: Permanent HTTPS enables camera VIN/DVI capture and iPhone Home Screen standalone persistence everywhere.
+              Tip: Your secure web link lets phones use the camera for VIN/inspection photos and stay signed in.
             </p>
           )}
         </div>

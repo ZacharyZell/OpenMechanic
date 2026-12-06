@@ -146,9 +146,9 @@ export default function DriversDirectoryPage() {
               Find Trusted Independent Shops &amp; Get Transparent Repair Ranges
             </h1>
             <p className="text-sm text-[var(--text-secondary)]">
-              Compare RO-verified ratings, choose your ASE-certified technician,
+              Compare verified customer ratings, choose a certified technician,
               or preview non-binding Good / Better / Best ballpark pricing
-              before booking a bay slot.
+              before booking an appointment.
             </p>
           </div>
 

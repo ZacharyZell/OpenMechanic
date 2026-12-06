@@ -41,6 +41,7 @@ import {
   SHOP_AMENITY_VALUES,
 } from '@/components/drivers/driver-constants';
 import { MechanicProfilesSettingsSection } from '@/components/drivers/MechanicProfilesSettingsSection';
+import { BackOfficeNavStrip } from '@/components/counter/BackOfficeNavStrip';
 import { QboSettingsCard } from '@/components/counter/QboSettingsCard';
 import { useCounterShell } from '@/components/counter/CounterShell';
 import { TeamAccessSection } from '@/components/counter/team/TeamAccessSection';
@@ -119,7 +120,7 @@ const BYO_PROVIDER_SPECS: Array<{
         secret: true,
         placeholder: 'Enter Twilio Auth Token',
       },
-      { key: 'from_phone', label: 'From Phone (E.164)', placeholder: '+15551234567' },
+      { key: 'from_phone', label: 'Shop SMS Phone (+1...)', placeholder: '+15551234567' },
     ],
   },
   {
@@ -197,7 +198,7 @@ const BYO_PROVIDER_SPECS: Array<{
     title: 'Plate-to-VIN Commercial Lookup',
     category: 'Vehicle History',
     description:
-      'US License Plate-to-VIN decode via CARFAX QuickVIN, VinAudit, VehicleDatabases, AutoCheck, or SSRF-hardened custom HTTPS.',
+      'US License Plate-to-VIN decode via CARFAX QuickVIN, VinAudit, VehicleDatabases, AutoCheck, or a verified secure web address (HTTPS).',
     fields: [
       {
         key: 'vendor_driver',
@@ -229,7 +230,7 @@ const BYO_PROVIDER_SPECS: Array<{
     provider: 'motor_daas',
     title: 'MOTOR DaaS (Estimated Work Times)',
     category: 'Labor & Repair Data',
-    description: 'Licensed MOTOR DaaS API key & partner ID (428-gated; zero cached redistribution).',
+    description: 'Licensed MOTOR DaaS API key & partner ID (requires your own account).',
     fields: [
       { key: 'api_key', label: 'MOTOR API Key', secret: true, placeholder: 'Enter MOTOR API Key' },
       { key: 'partner_id', label: 'MOTOR Partner ID', placeholder: 'Enter MOTOR Partner ID' },
@@ -239,7 +240,7 @@ const BYO_PROVIDER_SPECS: Array<{
     provider: 'autodata',
     title: 'Autodata Repair Times & Specs',
     category: 'Labor & Repair Data',
-    description: 'Licensed Autodata BYO subscription API credentials.',
+    description: 'Licensed Autodata account API credentials.',
     fields: [
       { key: 'api_key', label: 'Autodata API Key', secret: true, placeholder: 'Enter Autodata API Key' },
       { key: 'client_id', label: 'Client ID (optional)', placeholder: 'OAuth client ID' },
@@ -261,7 +262,7 @@ const BYO_PROVIDER_SPECS: Array<{
     title: 'QuickBooks Online (QBO)',
     category: 'Accounting Sync',
     description:
-      'Two-way Invoice, Payment, and PO Bill sync via Intuit QBO v3 API (428-gated).',
+      'Two-way Invoice, Payment, and PO Bill sync via QuickBooks Online (requires your own account).',
     fields: [
       { key: 'client_id', label: 'Client ID', placeholder: 'Intuit OAuth Client ID' },
       {
@@ -1052,13 +1053,14 @@ export default function ShopSettingsPage() {
 
   return (
     <div data-testid="z9-settings" className="flex flex-col gap-4 min-w-0">
+      <BackOfficeNavStrip activeItem="settings" />
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-lg sm:text-xl font-bold text-[var(--text-primary)]">
-            Shop Settings, BAR Disclosures &amp; Pricing Matrices
+            Shop Settings
           </h1>
           <p className="text-xs text-[var(--text-secondary)]">
-            Configure statutory compliance disclosures, tax rates, labor/parts markup matrices, canned jobs, and BYO adapters.
+            Set your shop info, state disclosures, tax rates, labor &amp; parts pricing, standard jobs, team permissions, and backups.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -1068,7 +1070,7 @@ export default function ShopSettingsPage() {
             className="min-h-[32px] px-2.5 py-1 rounded-md border-2 border-[var(--border-strong)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-alt)] text-xs font-semibold text-[var(--text-primary)] inline-flex items-center gap-1.5"
           >
             <ShieldCheck className="h-3.5 w-3.5 text-[var(--accent-primary)]" aria-hidden="true" />
-            <span>Go-Live Readiness</span>
+            <span>Launch Checklist</span>
           </Link>
           <Button
             type="button"
@@ -1135,18 +1137,18 @@ export default function ShopSettingsPage() {
         className="flex flex-wrap gap-2 border-b border-[var(--border-subtle)] pb-2"
       >
         {[
-          { key: 'profile' as const, label: 'Shop Profile & BAR', Icon: ShieldCheck },
-          { key: 'tax_matrices' as const, label: 'Tax & Matrices', Icon: Wrench },
+          { key: 'profile' as const, label: 'Shop Profile & Hours', Icon: ShieldCheck },
+          { key: 'tax_matrices' as const, label: 'Tax & Pricing', Icon: Wrench },
           {
             key: 'canned_jobs' as const,
-            label: `Canned Jobs (${cannedJobs.length})`,
+            label: `Standard Jobs (${cannedJobs.length})`,
             Icon: Sparkles,
           },
-          { key: 'team' as const, label: 'Team & Access', Icon: Users },
-          { key: 'integrations' as const, label: 'Team & Adapters', Icon: Cpu },
+          { key: 'team' as const, label: 'Team & Permissions', Icon: Users },
+          { key: 'integrations' as const, label: 'Team Bios & Status', Icon: Cpu },
           {
             key: 'byo_integrations' as const,
-            label: 'BYO Integrations',
+            label: 'Connected Apps',
             Icon: KeyRound,
           },
           {
@@ -1909,7 +1911,7 @@ export default function ShopSettingsPage() {
 
           <Card density="compact" padding="md">
             <CardHeader>
-              <CardTitle>Built-In Free Tools &amp; BYO Ecosystem Adapters</CardTitle>
+              <CardTitle>Built-In Tools &amp; Connected App Status</CardTitle>
             </CardHeader>
 
             <div className="flex flex-col gap-2">
@@ -1925,7 +1927,7 @@ export default function ShopSettingsPage() {
                     </div>
                   </div>
                   <Badge variant={ad.configured ? 'pass' : 'neutral'}>
-                    {ad.configured ? 'Active' : 'BYO Env Key'}
+                    {ad.configured ? 'Active' : 'Server Key Needed'}
                   </Badge>
                 </div>
               ))}
@@ -2144,7 +2146,7 @@ export default function ShopSettingsPage() {
               <div className="flex items-start gap-2 text-xs sm:text-sm font-semibold text-[var(--monitor-fg)]">
                 <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
                 <span>
-                  Owner or Manager role required to create, verify, or restore encrypted-free shop backup bundles.
+                  Shop Owner or Manager access is required to create, check, or test backup files.
                 </span>
               </div>
             </Card>
@@ -2339,11 +2341,11 @@ export default function ShopSettingsPage() {
 
                 <Card density="compact" padding="md" className="lg:col-span-5 flex flex-col gap-3">
                   <CardHeader className="mb-0">
-                    <CardTitle>Dry-Run Restore Verification</CardTitle>
+                    <CardTitle>Test Backup File Before Importing</CardTitle>
                   </CardHeader>
 
                   <p className="text-xs text-[var(--text-secondary)]">
-                    Validate an exported backup bundle before importing. Zero database rows are mutated during Dry-Run Restore Check.
+                    Test a backup file before importing. Nothing in your live shop data will be changed.
                   </p>
 
                   <input
@@ -2358,14 +2360,19 @@ export default function ShopSettingsPage() {
                     className="text-xs text-[var(--text-secondary)] file:mr-3 file:py-1.5 file:px-3 file:rounded-md file:border file:border-[var(--border-strong)] file:bg-[var(--bg-surface-alt)] file:text-xs file:font-semibold file:text-[var(--text-primary)]"
                   />
 
-                  <textarea
-                    rows={5}
-                    value={restoreJsonText}
-                    onChange={(e) => setRestoreJsonText(e.target.value)}
-                    placeholder="Paste backup JSON bundle here or click Dry-Run Restore Check to inspect the latest snapshot..."
-                    data-testid="restore-json-textarea"
-                    className="w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2.5 py-2 text-xs mono-code text-[var(--text-primary)]"
-                  />
+                  <details className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2 text-xs">
+                    <summary className="cursor-pointer font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]">
+                      Advanced: Paste Backup File Text
+                    </summary>
+                    <textarea
+                      rows={5}
+                      value={restoreJsonText}
+                      onChange={(e) => setRestoreJsonText(e.target.value)}
+                      placeholder="Paste backup file text here, or leave blank and click Test Backup File to inspect your latest backup..."
+                      data-testid="restore-json-textarea"
+                      className="mt-2 w-full rounded-md border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2.5 py-2 text-xs mono-code text-[var(--text-primary)]"
+                    />
+                  </details>
 
                   <Button
                     type="button"
@@ -2375,7 +2382,7 @@ export default function ShopSettingsPage() {
                     onClick={() => void handleDryRunRestoreCheck()}
                     data-testid="dry-run-restore-btn"
                   >
-                    Dry-Run Restore Check
+                    Test Backup File (No Changes)
                   </Button>
 
                   {restoreSummary && (

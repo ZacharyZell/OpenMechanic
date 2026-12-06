@@ -140,8 +140,8 @@ export function CommandPalette({
         {
           id: 'ro-send-approval',
           group: 'Scoped RO',
-          title: 'Send Customer Approval Link (BAR Lock)',
-          subtitle: 'Generate /approve/:token magic link & SMS',
+          title: 'Send Customer Approval Link',
+          subtitle: 'Create a customer approval link and text message',
           icon: <Send className="h-4 w-4 text-[var(--monitor-fg)]" />,
           onSelect: () => {
             onClose();

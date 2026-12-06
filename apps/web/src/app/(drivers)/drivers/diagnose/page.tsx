@@ -23,9 +23,8 @@ export default function DriversDiagnosePage() {
               Virtual Pre-Diagnosis &amp; Good / Better / Best Estimator
             </h1>
             <p className="text-xs sm:text-sm text-[var(--text-secondary)]">
-              Transparent ballpark ranges built directly from shop pricing
-              matrices and state tax rules — never wholesale cost leaks or
-              automated hype.
+              Transparent ballpark ranges using local shop labor rates and
+              state tax rules — clear upfront guidance before you book.
             </p>
           </div>
         </div>

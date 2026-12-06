@@ -571,7 +571,7 @@ export default function PartsHubPage() {
             Parts Procurement, Receiving &amp; Core Returns Hub
           </h1>
           <p className="text-xs text-[var(--text-secondary)]">
-            Idempotent PO ordering, multi-outcome receiving (Exact / Short-Ship / Backorder / RMA), and decoupled per-unit Core Ledger.
+            Create purchase orders, check in part deliveries (complete, partial, backordered, or damaged), and track core deposits &amp; returns.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">

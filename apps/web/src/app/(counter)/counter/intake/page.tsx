@@ -151,7 +151,7 @@ export default function VehicleIntakePage() {
       setDecodeNotice(
         err instanceof ApiError
           ? err.message
-          : 'NHTSA vPIC unavailable — enter Year/Make/Model manually below.',
+          : 'Vehicle lookup unavailable — enter Year/Make/Model manually below.',
       );
     } finally {
       setDecodingVin(false);
@@ -346,7 +346,7 @@ export default function VehicleIntakePage() {
             30-Second Vehicle Intake
           </h1>
           <p className="text-xs text-[var(--text-secondary)]">
-            17-char ISO 3779 check-digit validation, live NHTSA vPIC decode &amp; recall check, and BAR old-parts disclosure.
+            VIN verification, instant vehicle lookup &amp; safety recall check, and customer old-parts preference.
           </p>
         </div>
         <Button
@@ -587,10 +587,10 @@ export default function VehicleIntakePage() {
             <CardHeader>
               <div className="flex items-center gap-2">
                 <Car className="h-4 w-4 text-[var(--accent-primary)]" aria-hidden="true" />
-                <CardTitle>Vehicle Details (vPIC Decoded or Manual YMM)</CardTitle>
+                <CardTitle>Vehicle Details (Auto-Filled or Manual)</CardTitle>
               </div>
               {decodeResponse?.decode.decoded && (
-                <Badge variant="pass">NHTSA vPIC Decoded</Badge>
+                <Badge variant="pass">Vehicle Info Found</Badge>
               )}
             </CardHeader>
 

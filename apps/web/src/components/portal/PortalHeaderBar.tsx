@@ -8,6 +8,9 @@ export function getPortalHeaderTitle(pathname: string | null): string {
   if (!pathname) return 'Digital Estimate & Inspection';
   if (pathname.startsWith('/book')) return 'Book Service Online';
   if (pathname.startsWith('/kiosk')) return 'After-Hours Key Drop';
+  if (pathname.startsWith('/invite')) return 'Staff Account Setup';
+  if (pathname.startsWith('/setup')) return 'Shop Setup';
+  if (pathname.startsWith('/unsubscribe')) return 'Notification Preferences';
   return 'Digital Estimate & Inspection';
 }
 

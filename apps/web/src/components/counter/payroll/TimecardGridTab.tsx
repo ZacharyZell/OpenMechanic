@@ -19,6 +19,7 @@ import {
   type TimecardGridPunch,
   type WeeklyTimecardGridResponse,
 } from '@/lib/api-client';
+import { formatEnumDisplayLabel, ROLE_DISPLAY_LABELS } from '@/lib/display-labels';
 import { formatMinutesAsHoursBigInt } from '@/lib/payroll-format';
 
 function shiftIsoYmd(ymd: string, deltaDays: number): string {
@@ -303,7 +304,7 @@ export function TimecardGridTab({ onError, onNotice }: TimecardGridTabProps) {
                         {emp.employee_name}
                       </div>
                       <div className="text-xs text-[var(--text-secondary)]">
-                        {emp.role_code}
+                        {formatEnumDisplayLabel(ROLE_DISPLAY_LABELS, emp.role_code)}
                       </div>
                       {emp.open_punch_count > 0 && (
                         <Badge variant="urgent" solid size="sm">

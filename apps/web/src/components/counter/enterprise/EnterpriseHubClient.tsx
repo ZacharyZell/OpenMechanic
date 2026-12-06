@@ -252,7 +252,7 @@ export function EnterpriseHubClient() {
             )}
           </div>
           <p className="text-xs text-[var(--text-secondary)]">
-            Compare location revenue, ARO, GP%, effective labor rate, and manage atomic inter-shop stock transfers.
+            Compare location revenue, average ticket, gross profit, effective labor rate, and manage instant inter-shop parts transfers.
           </p>
         </div>
 

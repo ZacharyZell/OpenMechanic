@@ -134,14 +134,14 @@ export function GoLiveHubClient() {
       setReadiness(updatedReady);
       setNoticeMsg(
         res.tamper_detected
-          ? 'Tamper simulation caught corrupted ciphertext (FAILED as expected).'
-          : `AES-256-GCM verification drill PASSED in ${res.drill.restore_duration_ms} ms.`,
+          ? 'Tamper check caught corrupted backup data (passed as expected).'
+          : `Backup security test passed in ${res.drill.restore_duration_ms} ms.`,
       );
     } catch (err) {
       setErrorMsg(
         err instanceof ApiError
           ? err.message
-          : 'Unable to execute AES-256-GCM backup verification drill.',
+          : 'Unable to run backup security test.',
       );
     } finally {
       setDrillBusy(null);
@@ -164,7 +164,7 @@ export function GoLiveHubClient() {
       });
       setDryRunResult(res);
       setNoticeMsg(
-        `Zero-write dry-run complete: ${res.valid_rows} valid, ${res.warning_rows} warning, ${res.error_rows} error, ${res.duplicate_count} duplicate(s).`,
+        `Import test complete (no changes saved): ${res.valid_rows} valid, ${res.warning_rows} warning, ${res.error_rows} error, ${res.duplicate_count} duplicate(s).`,
       );
     } catch (err) {
       setErrorMsg(
@@ -267,7 +267,7 @@ export function GoLiveHubClient() {
               aria-hidden="true"
             />
             <h1 className="text-base sm:text-lg font-extrabold text-[var(--text-primary)]">
-              Go-Live Readiness &amp; Production Hardening
+              Launch Checklist &amp; System Health
             </h1>
             {readiness && (
               <Badge
@@ -472,7 +472,7 @@ export function GoLiveHubClient() {
                 aria-hidden="true"
               />
               <h2 className="text-sm font-extrabold text-[var(--text-primary)]">
-                Encrypted Backup Verification Drill
+                Backup Security Test
               </h2>
             </div>
             <p className="text-xs sm:text-sm text-[var(--text-secondary)] mt-0.5">
@@ -679,15 +679,15 @@ export function GoLiveHubClient() {
                 aria-hidden="true"
               />
               <h2 className="text-sm font-extrabold text-[var(--text-primary)]">
-                Zero-Write CSV Migration Dry-Run Validator
+                Test Import File (No Changes Saved)
               </h2>
             </div>
             <p className="text-xs text-[var(--text-secondary)] mt-0.5">
-              Validate Tekmetric, Shopmonkey, Mitchell 1, Shop-Ware, or AutoLeap CSV exports against ISO 3779 VIN check-digits and existing DB records with zero writes.
+              Check Tekmetric, Shopmonkey, Mitchell 1, Shop-Ware, or AutoLeap CSV files with the Standard 17-Character VIN Check and your existing Shop Records without saving any changes.
             </p>
           </div>
           <Badge variant="accent" size="sm">
-            Read-Only / Zero DB Writes
+            Test Only · Zero Changes Saved
           </Badge>
         </div>
 

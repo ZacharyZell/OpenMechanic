@@ -459,7 +459,7 @@ export default function BayOnboardingPage() {
                       </div>
                       <div className="rounded-xl border-2 border-[var(--border-strong)] bg-[var(--bg-canvas)] p-3">
                         <div className="text-xs text-[var(--text-muted)]">
-                          Job Timer Mutex
+                          Active Job Timer
                         </div>
                         <div className="text-lg font-bold">
                           {techSignals?.active_timer_running ? 'Clocked In' : 'Idle'}
@@ -468,7 +468,7 @@ export default function BayOnboardingPage() {
                     </div>
 
                     <div className="rounded-xl border-2 border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5 text-xs sm:text-sm text-[var(--text-secondary)]">
-                      Use <strong>Switch Timer Here</strong> inside your Bay Queue to clock onto a single active job (mutex-enforced) and check{' '}
+                      Tap <strong>Start Job</strong> inside your Bay Queue to clock onto one active job at a time and check{' '}
                       <span className="font-bold text-[var(--pass-fg)]">At Counter</span> /{' '}
                       <span className="font-bold text-[var(--monitor-fg)]">Ordered · ETA</span> /{' '}
                       <span className="font-bold text-[var(--urgent-fg)]">Backordered</span> parts readiness before lifting. Flagged flat-rate hours and CA Labor Code § 226.2 pay-period entries appear in Timecard &amp; Flags.
@@ -487,7 +487,7 @@ export default function BayOnboardingPage() {
                       <strong className="text-[var(--pass-fg)]">PASS</strong> /{' '}
                       <strong className="text-[var(--monitor-fg)]">MONITOR</strong> /{' '}
                       <strong className="text-[var(--urgent-fg)]">URGENT</strong>{' '}
-                      buttons, photo markup annotations, and OBD-II DTC capture automatically queue offline in the top Outbox Bar when deep under a lift and sync seamlessly once Wi-Fi returns.
+                      buttons, photo markup annotations, and trouble code captures automatically save on your device when deep under a lift and upload as soon as Wi-Fi returns.
                     </div>
                   </div>
                 )}

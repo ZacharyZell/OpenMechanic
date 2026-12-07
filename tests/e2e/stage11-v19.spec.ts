@@ -359,6 +359,47 @@ describe('V1.9 Customer Companion App (/drivers), Virtual Pre-Diagnosis, Mechani
     }
     expect(shopDetailText).not.toContain('casey@shopa.local');
     expect(shopDetailText).not.toContain('marcus@shopa.local');
+    expect(shopDetailText).not.toContain('Casey C.');
+    expect(shopDetailText).not.toContain('Marcus R.');
+    expect(shopDetailText).not.toContain(seed.techAId);
+
+    const shopDetailJson = JSON.parse(shopDetailText) as {
+      shop: {
+        mechanic_count: number;
+        tech_assignment_policy: string;
+        shop_certifications: string[];
+        shop_specialties: string[];
+      };
+      mechanics: unknown[];
+      slots: Array<{ available_tech_user_ids: string[] }>;
+      reviews: Array<{
+        tech_user_id: string | null;
+        tech_display_name: string | null;
+        comment?: string | null;
+      }>;
+    };
+    expect(shopDetailJson.mechanics).toEqual([]);
+    expect(shopDetailJson.shop.mechanic_count).toBe(0);
+    expect(shopDetailJson.shop.tech_assignment_policy).toBe('SHOP_DISCRETION');
+    expect(shopDetailJson.shop.shop_certifications.length).toBeGreaterThanOrEqual(1);
+    expect(shopDetailJson.shop.shop_specialties.length).toBeGreaterThanOrEqual(1);
+    expect(shopDetailJson.slots.length).toBeGreaterThan(0);
+    for (const slot of shopDetailJson.slots) {
+      expect(slot.available_tech_user_ids).toEqual([]);
+    }
+    expect(shopDetailJson.reviews.length).toBeGreaterThan(0);
+    for (const rev of shopDetailJson.reviews) {
+      expect(rev.tech_user_id).toBeNull();
+      expect(rev.tech_display_name).toBeNull();
+    }
+    // Verify non-comment metadata contains zero technician names, emails, or UUIDs
+    const nonCommentDetailText = JSON.stringify({
+      ...shopDetailJson,
+      reviews: shopDetailJson.reviews.map((r) => ({ ...r, comment: null })),
+    });
+    expect(nonCommentDetailText).not.toContain('Casey');
+    expect(nonCommentDetailText).not.toContain('Marcus');
+    expect(nonCommentDetailText).not.toContain(seed.techAId);
 
     const ctx: BrowserContext = await browser.newContext({
       viewport: { width: 1440, height: 900 },
@@ -439,7 +480,7 @@ describe('V1.9 Customer Companion App (/drivers), Virtual Pre-Diagnosis, Mechani
       }
       await sweepViewportsAndThemes(page, '/drivers/diagnose (Z44)');
 
-      // Carry diagnosis into Shop Storefront & book with specific ASE mechanic
+      // Carry diagnosis into Shop Storefront & book under Shop-Discretion Dispatch (Z45)
       await page.setViewportSize({ width: 1440, height: 900 });
       await page.getByTestId('diagnosis-book-cta').click();
       await page.waitForURL('**/drivers/genuine-motors**');
@@ -447,18 +488,13 @@ describe('V1.9 Customer Companion App (/drivers), Virtual Pre-Diagnosis, Mechani
       const storefront = page.getByTestId('z45-shop-storefront');
       await storefront.waitFor({ state: 'visible' });
       await page.getByTestId('attached-diagnosis-banner').waitFor({ state: 'visible' });
-      await page.getByTestId('driver-mechanics-list').waitFor({ state: 'visible' });
+      await page.getByTestId('driver-shop-credentials').waitFor({ state: 'visible' });
+      expect(await page.getByTestId('driver-mechanics-list').count()).toBe(0);
+      expect(await storefront.locator('[data-testid^="mechanic-card-"]').count()).toBe(0);
       await page.getByTestId('driver-reviews-list').waitFor({ state: 'visible' });
 
       // DO_NOT_DRIVE diagnosis enforces cannot wait in shop (waiter checkbox disabled)
       expect(await page.getByTestId('driver-booking-waiter').isDisabled()).toBe(true);
-
-      // Select specific mechanic card & available time slot
-      const specificMech = storefront
-        .locator('[data-testid^="mechanic-card-"]:not([data-testid="mechanic-card-any"])')
-        .first();
-      await specificMech.waitFor({ state: 'visible' });
-      await specificMech.click();
 
       const slotBtn = page.getByTestId('driver-slot-0');
       await slotBtn.waitFor({ state: 'visible' });
@@ -482,6 +518,11 @@ describe('V1.9 Customer Companion App (/drivers), Virtual Pre-Diagnosis, Mechani
       expect(bookText).not.toContain('vehicle_id');
       expect(bookText).not.toContain('customer_phone');
       expect(bookText).not.toContain('jordan.miller@driver.example');
+      const bookJson = JSON.parse(bookText) as {
+        appointment: { preferred_tech_user_id: string | null; tech_user_id: string | null };
+      };
+      expect(bookJson.appointment.preferred_tech_user_id).toBeNull();
+      expect(bookJson.appointment.tech_user_id).toBeNull();
 
       await page.getByTestId('driver-booking-confirmation').waitFor({ state: 'visible' });
       await page.getByTestId('driver-booking-ref').waitFor({ state: 'visible' });
@@ -577,12 +618,19 @@ describe('V1.9 Customer Companion App (/drivers), Virtual Pre-Diagnosis, Mechani
       await loginOwner(ownerPage, webUrl);
       await ownerPage.goto(`${webUrl}/counter/settings`, { waitUntil: 'networkidle' });
       await ownerPage.getByTestId('settings-tab-integrations').click();
-      await ownerPage.getByTestId('settings-mechanic-profiles').waitFor({ state: 'visible' });
+      const profilesSection = ownerPage.getByTestId('settings-mechanic-profiles');
+      await profilesSection.waitFor({ state: 'visible' });
       const reviewsMod = ownerPage.getByTestId('settings-customer-reviews');
       await reviewsMod.waitFor({ state: 'visible' });
-      expect(await reviewsMod.innerText()).toContain(
-        'Clear photos, zero surprise charges, and ready right on schedule.',
-      );
+      await reviewsMod
+        .getByText('Clear photos, zero surprise charges, and ready right on schedule.')
+        .waitFor({ state: 'visible' });
+      const reviewsBox = await reviewsMod.boundingBox();
+      const profilesBox = await profilesSection.boundingBox();
+      expect(reviewsBox).not.toBeNull();
+      expect(profilesBox).not.toBeNull();
+      expect(reviewsBox!.y).toBeLessThan(profilesBox!.y);
+      expect(await ownerPage.locator('[data-testid^="mechanic-is-public-"]').count()).toBe(0);
       await sweepViewportsAndThemes(ownerPage, '/counter/settings#integrations (V1.9)');
     } finally {
       await ownerCtx.close();

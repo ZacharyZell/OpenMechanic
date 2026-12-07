@@ -5,7 +5,7 @@ export function GET() {
     name: 'OpenMechanic Drivers — Estimates & Service Booking',
     short_name: 'Drivers',
     description:
-      'Discover independent repair shops, run virtual pre-diagnoses with Good / Better / Best estimates, browse certified mechanics, and book open bay slots.',
+      'Discover independent repair shops, run virtual pre-diagnoses with Good / Better / Best estimates, compare shop certifications, and book open service windows.',
     start_url: '/drivers',
     scope: '/drivers',
     display: 'standalone',

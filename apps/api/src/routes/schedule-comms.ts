@@ -526,7 +526,7 @@ export function registerScheduleCommsRoutes(app: FastifyInstance, ctx: AppContex
         `UPDATE appointments
          SET status = 'CONFIRMED',
              bay_label = COALESCE($1, bay_label, 'Bay 1'),
-             tech_user_id = COALESCE($2, tech_user_id, preferred_tech_user_id),
+             tech_user_id = COALESCE($2, tech_user_id),
              advisor_user_id = COALESCE($3, advisor_user_id, $4),
              scheduled_start = COALESCE($5::timestamptz, scheduled_start),
              scheduled_end = COALESCE($6::timestamptz, scheduled_end),

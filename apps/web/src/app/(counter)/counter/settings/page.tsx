@@ -1145,7 +1145,7 @@ export default function ShopSettingsPage() {
             Icon: Sparkles,
           },
           { key: 'team' as const, label: 'Team & Permissions', Icon: Users },
-          { key: 'integrations' as const, label: 'Team Bios & Status', Icon: Cpu },
+          { key: 'integrations' as const, label: 'Reviews & Team Skills', Icon: Cpu },
           {
             key: 'byo_integrations' as const,
             label: 'Connected Apps',

@@ -799,8 +799,8 @@ export function VirtualDiagnosisWidget({
                   Ready for a hands-on inspection and exact written estimate?
                 </div>
                 <div className="text-[var(--text-secondary)]">
-                  Carry this triage summary directly to a certified technician&apos;s
-                  schedule.
+                  Carry this triage summary directly into your appointment
+                  request.
                 </div>
               </div>
             </div>

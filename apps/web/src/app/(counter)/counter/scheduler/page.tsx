@@ -405,9 +405,9 @@ export default function BusinessSchedulerPage() {
             <span>Shop Hours, Shifts, Holidays &amp; Bay Capacity</span>
           </h1>
           <p className="text-xs text-[var(--text-secondary)]">
-            Configure Mon–Sun operating hours, holiday closures, technician
-            shifts &amp; lunches, and PTO approvals — automatically enforced on
-            live `/drivers/[slug]` booking slots.
+            Configure Mon–Sun operating hours and holiday closures synced to
+            public online booking windows, plus internal technician shifts,
+            lunches, and PTO for shop capacity planning.
           </p>
         </div>
 
@@ -750,8 +750,9 @@ export default function BusinessSchedulerPage() {
             </CardTitle>
             <p className="text-xs text-[var(--text-secondary)] mt-0.5">
               Employees without explicit shifts default cleanly to Shop
-              Operating Hours. Configured lunch blocks remove only that
-              technician from overlapping `/drivers/[slug]` booking slots.
+              Operating Hours. Configured shifts and lunch blocks adjust internal
+              bay capacity and team scheduling without exposing individual
+              technician schedules publicly.
             </p>
           </div>
 

@@ -252,6 +252,7 @@ describe('V1.10 Business Scheduler App, Lifecycle Retention, Promo Attribution &
       new Set(beforeDetail.slots.map((s) => toLaDateKey(s.start_iso))),
     );
     expect(distinctDates.length).toBeGreaterThanOrEqual(4);
+    expect(beforeDetail.slots.every((s) => s.available_tech_user_ids.length === 0)).toBe(true);
     const targetClosedDate = distinctDates[2]!;
     const targetClosedSlot = beforeDetail.slots.find(
       (s) => toLaDateKey(s.start_iso) === targetClosedDate,
@@ -353,7 +354,7 @@ describe('V1.10 Business Scheduler App, Lifecycle Retention, Promo Attribution &
       await approveBtn.click();
       await page.getByText('Marked time-off request as APPROVED').waitFor({ state: 'visible' });
 
-      // Verify approved PTO removes techA from ptoDate slots on /drivers/genuine-motors
+      // Verify public slots emit zero tech IDs (zero public PTO/schedule leak) while /counter/scheduler tracks approved PTO internally
       const afterPtoRes = await fetch(`${webUrl}/api/v1/public/drivers/shops/genuine-motors`);
       const afterPtoDetail = (await afterPtoRes.json()) as {
         slots: Array<{ start_iso: string; available_tech_user_ids: string[] }>;
@@ -361,8 +362,11 @@ describe('V1.10 Business Scheduler App, Lifecycle Retention, Promo Attribution &
       const ptoDateSlots = afterPtoDetail.slots.filter((s) => toLaDateKey(s.start_iso) === ptoDate);
       expect(ptoDateSlots.length).toBeGreaterThan(0);
       expect(
-        ptoDateSlots.every((s) => !s.available_tech_user_ids.includes(seed.techAId)),
+        afterPtoDetail.slots.every((s) => s.available_tech_user_ids.length === 0),
       ).toBe(true);
+      const ptoQueueText = await ptoQueue.innerText();
+      expect(ptoQueueText).toContain('APPROVED');
+      expect(ptoQueueText).toContain(ptoDate);
 
       // Capture Daylight & Under-Lift screenshots cleanly below sticky CounterShell bar
       await page.setViewportSize({ width: 1440, height: 1100 });

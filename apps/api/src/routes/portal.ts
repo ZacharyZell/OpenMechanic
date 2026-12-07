@@ -787,18 +787,13 @@ export function registerPortalRoutes(app: FastifyInstance, ctx: AppContext): voi
         id: string;
         ro_number: number;
         lane_status: string;
-        lead_tech_user_id: string | null;
         year: number | null;
         make: string | null;
         model: string | null;
-        tech_display_name: string | null;
       }>(
-        `SELECT ro.id, ro.ro_number, ro.lane_status, ro.lead_tech_user_id,
-                v.year, v.make, v.model, mp.display_name AS tech_display_name
+        `SELECT ro.id, ro.ro_number, ro.lane_status, v.year, v.make, v.model
          FROM repair_orders ro
          JOIN vehicles v ON v.id = ro.vehicle_id
-         LEFT JOIN mechanic_profiles mp
-           ON mp.shop_id = ro.shop_id AND mp.user_id = ro.lead_tech_user_id AND mp.is_public = true
          WHERE ro.id = $1`,
         [resolved.ro_id],
       );
@@ -809,8 +804,6 @@ export function registerPortalRoutes(app: FastifyInstance, ctx: AppContext): voi
 
       const revRes = await client.query<{
         id: string;
-        tech_user_id: string | null;
-        tech_display_name: string | null;
         overall_rating: number;
         communication_rating: number;
         transparency_rating: number;
@@ -824,10 +817,12 @@ export function registerPortalRoutes(app: FastifyInstance, ctx: AppContext): voi
         shop_responded_at: string | null;
         created_at: string;
       }>(
-        `SELECT cr.*, mp.display_name AS tech_display_name
+        `SELECT cr.id,
+                cr.overall_rating, cr.communication_rating, cr.transparency_rating,
+                cr.workmanship_rating, cr.timeliness_rating,
+                cr.reviewer_display_name, cr.vehicle_summary, cr.service_summary,
+                cr.comment, cr.shop_response_text, cr.shop_responded_at, cr.created_at
          FROM customer_reviews cr
-         LEFT JOIN mechanic_profiles mp
-           ON mp.shop_id = cr.shop_id AND mp.user_id = cr.tech_user_id
          WHERE cr.ro_id = $1
          LIMIT 1`,
         [ro.id],
@@ -837,8 +832,8 @@ export function registerPortalRoutes(app: FastifyInstance, ctx: AppContext): voi
       const existingReview = existingRow
         ? PublicCustomerReviewDTOSchema.parse({
             id: existingRow.id,
-            tech_user_id: existingRow.tech_user_id,
-            tech_display_name: existingRow.tech_display_name,
+            tech_user_id: null,
+            tech_display_name: null,
             overall_rating: Number(existingRow.overall_rating),
             communication_rating: Number(existingRow.communication_rating),
             transparency_rating: Number(existingRow.transparency_rating),
@@ -867,8 +862,8 @@ export function registerPortalRoutes(app: FastifyInstance, ctx: AppContext): voi
             : null,
         ro_number: ro.ro_number,
         lane_status: ro.lane_status,
-        tech_user_id: ro.lead_tech_user_id,
-        tech_display_name: ro.tech_display_name,
+        tech_user_id: null,
+        tech_display_name: null,
         vehicle_summary: [ro.year, ro.make, ro.model].filter(Boolean).join(' ') || 'Vehicle',
         existing_review: existingReview,
       };
@@ -988,13 +983,6 @@ export function registerPortalRoutes(app: FastifyInstance, ctx: AppContext): voi
         throw err;
       }
 
-      const techRes = ro.lead_tech_user_id
-        ? await client.query<{ display_name: string }>(
-            'SELECT display_name FROM mechanic_profiles WHERE user_id = $1 AND is_public = true LIMIT 1',
-            [ro.lead_tech_user_id],
-          )
-        : null;
-
       await appendAuditLog(client, {
         shopId: resolved.shop_id,
         actorUserId: null,
@@ -1012,8 +1000,8 @@ export function registerPortalRoutes(app: FastifyInstance, ctx: AppContext): voi
 
       return PublicCustomerReviewDTOSchema.parse({
         id: insertedRow.id,
-        tech_user_id: insertedRow.tech_user_id ?? null,
-        tech_display_name: techRes?.rows[0]?.display_name ?? null,
+        tech_user_id: null,
+        tech_display_name: null,
         overall_rating: Number(insertedRow.overall_rating),
         communication_rating: Number(insertedRow.communication_rating),
         transparency_rating: Number(insertedRow.transparency_rating),

@@ -2,7 +2,7 @@
 
 An all-in-one, self-hostable and cloud-ready open-source **Shop Management System (SMS)**, **Bay Digital Vehicle Inspection (DVI) PWA**, **Customer Approval & Payment Portal**, and **Parts Procurement & Core-Return Ledger** for independent automotive repair shops.
 
-> **Release V1.29 (`v0.29.0`) — Multi-Persona UX Audit, Concise Front & Meta Back-Office (`Z74`)** — Overhauls front-door clarity, mobile ergonomics, and bookkeeper back-office workflows across 4 real-shop personas ([Section 29](docs/CROSS-PLATFORM.md#29-multi-persona-ux-audit-concise-front--meta-back-office-v0290); `9/9` typecheck + build, `60/60` Vitest files / `326/326` tests, `30/30` Playwright E2E specs / `80/80` tests): delivers a **Zero-401 Logged-Out Gate** & clean **Role-Aware Launchpad** on `/` (with above-the-fold `390px` iOS Safari sign-in, strict `/?mode=driver` isolation, and a 1-click **Sales Tax & Payments** launch tile to `/counter/reports?section=sales-tax`), **Grouped `FRONT DESK` / `BOOKS & OFFICE` Sidebar** + **`BackOfficeNavStrip`** cross-links, `/counter/closeout` **3-Step Guide + Inline Order Inspector** (`ACH / Bank Transfer` & `Extended Warranty` labels), **`ADP RUN + PTO (.csv)` vs `Full Payroll Spreadsheet (.csv)`** export clarity on `/counter/payroll`, clean `/invite/[token]` onboarding chrome (`Staff Account Setup`), **`>= 44px` Wrapped `/bay` Toolbar** (`344px`/`390px`/`720px`), and a complete plain-English jargon scrub — building on V1.28 Zero-Config Mobile & HTTPS, V1.27 Team & Bay PIN, V1.26 Bookkeeper Closeout & CDTFA Tax, V1.25 UX Hardening, and V1.24 Go-Live Hardening.
+> **Release V1.30 (`v0.30.0`) — Shop-Discretion Dispatch & Private Team Profiles (`Z75`)** — Enforces end-to-end technician privacy across public directories, booking storefronts, and review cards while keeping internal skills and bay dispatch at shop discretion ([Section 30](docs/CROSS-PLATFORM.md#30-shop-discretion-dispatch--private-team-profiles-v0300); `9/9` typecheck + build, `11/11` workspace test tasks incl. `29` API files / `111` tests & `4` RLS files / `51` tests, `31/31` Playwright E2E specs = `82/82` tests): aggregates active team credentials into anonymous **Shop Certifications & Specialties** (`shop_certifications`, `shop_specialties`, `tech_assignment_policy: 'SHOP_DISCRETION'`) in `packages/contracts/src/drivers.ts` with `mechanics: []`, `mechanic_count: 0`, `available_tech_user_ids: []`, and `tech_user_id: null` / `tech_display_name: null` across `/v1/public/drivers/*`, `/v1/public/book/*`, and `/v1/portal/*`; fails closed with **`422 TECH_ASSIGNMENT_SHOP_ONLY`** if `preferred_tech_user_id` is supplied on public bookings (`apps/api/src/routes/booking.ts`); forces `is_public = false, accepting_requests = false` server-side (`apps/api/src/routes/settings.ts`); surfaces **`Verified Customer Reviews`** above **`Internal Technician Skills & Certifications (Private)`** under **Shop Settings -> `Reviews & Team Skills`**; and preserves internal-only technician assignment on `/counter/schedule` — building on V1.29 Multi-Persona UX Overhaul, V1.28 Zero-Config Mobile & HTTPS, V1.27 Team & Bay PIN, V1.26 Bookkeeper Closeout & CDTFA Tax, and V1.25 UX Hardening.
 
 ---
 
@@ -348,6 +348,28 @@ An all-in-one, self-hostable and cloud-ready open-source **Shop Management Syste
 | --- | --- |
 | ![Bay Toolbar 344](docs/screenshots/Z74-bay-toolbar-344.png) | ![Bay Tablet 720](docs/screenshots/Z74-bay-tablet-720.png) |
 
+### Shop-Discretion Dispatch & Private Team Profiles (Z75)
+
+| Driver Mode Onboarding (`1440px`) | Public Shops Directory (Anonymous ASE Count) |
+| --- | --- |
+| ![Driver Mode 1440](docs/screenshots/Z75-driver-mode-1440.png) | ![Drivers Directory 1440](docs/screenshots/Z75-drivers-directory-1440.png) |
+
+| Storefront Shop Credentials (`Daylight Light`, `1440px`) | Storefront Shop Credentials (`Under-Lift Dark`, `1440px`) |
+| --- | --- |
+| ![Storefront Credentials 1440](docs/screenshots/Z75-storefront-credentials-1440.png) | ![Storefront Dark 1440](docs/screenshots/Z75-storefront-dark-1440.png) |
+
+| Anonymous Credentials & Specialties Close-Up | Storefront Mobile (`390px` Light) |
+| --- | --- |
+| ![Credentials Closeup](docs/screenshots/Z75-credentials-closeup.png) | ![Storefront Mobile 390](docs/screenshots/Z75-storefront-mobile-390.png) |
+
+| Storefront Mobile (`344px` Dark) | Live iPhone 17 Simulator Safari (`Z75`) |
+| --- | --- |
+| ![Storefront Mobile 344](docs/screenshots/Z75-storefront-mobile-344.png) | ![iOS Simulator V1.30](docs/screenshots/Z75-ios-simulator-v130.png) |
+
+| Settings `Reviews & Team Skills` Order (`1440px`) | Schedule Internal Shop-Discretion Dispatch (`1440px`) |
+| --- | --- |
+| ![Settings Reviews Skills 1440](docs/screenshots/Z75-settings-reviews-skills-1440.png) | ![Schedule Discretion 1440](docs/screenshots/Z75-schedule-discretion-1440.png) |
+
 ---
 
 ## Quick Start
@@ -372,6 +394,7 @@ Prerequisites for native builds: **Node.js >= 22**, **pnpm >= 10** (`pnpm@12.23.
 | **Team, Permissions & Bay PIN (`v0.27.0`)** | Open **Shop Settings -> Team & Access**, `/invite/[token]`, or `Quick Bay PIN` on `/` & `/bay` (`Z72`) | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#27-team-employee-profiles-staff-login--granular-permissions-v0270) |
 | **Zero-Config Mobile, HTTPS & iOS (`v0.28.0`)** | Open **Install on iPhone or Android** on `/`, **Shop Settings -> Mobile Access** offline QRs, or permanent `https://shop.example.com` (`Z73`) | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#28-zero-config-mobile-access-permanent-https--ios-standalone-pwa-v0280) |
 | **Concise Front & Meta Back-Office (`v0.29.0`)** | Zero-401 role-aware `/` Launchpad, grouped `FRONT DESK` / `BOOKS & OFFICE` nav, `BackOfficeNavStrip` & plain-English audit (`Z74`) | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#29-multi-persona-ux-audit-concise-front--meta-back-office-v0290) |
+| **Shop-Discretion Dispatch (`v0.30.0`)** | Anonymous `Shop Certifications & Specialties` on `/drivers*`, `422 TECH_ASSIGNMENT_SHOP_ONLY`, & private `Reviews & Team Skills` (`Z75`) | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#30-shop-discretion-dispatch--private-team-profiles-v0300) |
 
 ### Manual Local Development
 

@@ -395,7 +395,7 @@ function HomePageContent() {
           <div className="flex flex-wrap items-center justify-between gap-2.5 sm:gap-3">
             <p className="text-xs sm:text-base text-[var(--text-secondary)] max-w-2xl">
               {isDriverMode
-                ? 'Find trusted local mechanics, run a free symptom & price check, book online, or approve an estimate sent by your shop.'
+                ? 'Find trusted local repair shops, run a free symptom & price check, book online, or approve an estimate sent by your shop.'
                 : 'Estimates, digital inspections, parts ordering, fleet billing, and text-message customer approvals—all in one place.'}
             </p>
             {!isDriverMode && !isInitialized ? (
@@ -473,7 +473,7 @@ function HomePageContent() {
                     No Account Needed for Drivers
                   </h2>
                   <p className="text-xs sm:text-sm text-[var(--text-secondary)] mt-1">
-                    Pick a service below to find nearby mechanics, get a free
+                    Pick a service below to find nearby repair shops, get a free
                     ballpark estimate range, or view an estimate sent by your
                     shop.
                   </p>
@@ -489,7 +489,7 @@ function HomePageContent() {
                       leftIcon={<Compass className="h-4 w-4" />}
                       rightIcon={<ArrowRight className="h-4 w-4" />}
                     >
-                      Find Mechanics
+                      Find Local Shops
                     </Button>
                   </Link>
 
@@ -1063,10 +1063,10 @@ function HomePageContent() {
                       />
                       <div>
                         <strong className="text-[var(--text-primary)]">
-                          2. Pick Verified Mechanics:
+                          2. Compare Verified Shops:
                         </strong>{' '}
-                        Compare ASE certifications, verified customer reviews,
-                        warranty coverage, and live appointment times.
+                        Compare shop ASE certifications, verified customer
+                        reviews, warranty coverage, and open appointment times.
                       </div>
                     </li>
                     <li className="flex items-start gap-2.5">

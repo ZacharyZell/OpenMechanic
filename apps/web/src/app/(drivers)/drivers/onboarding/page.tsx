@@ -64,7 +64,7 @@ const DRIVER_STEPS: Array<{
     id: 'book_and_approve',
     title: 'Book Appointments & Approve Digital Inspections',
     description:
-      'Pick an appointment window and review mechanic inspection photos, measurements, and line-item totals straight from text-message links.',
+      'Pick an appointment window and review digital inspection photos, measurements, and line-item totals straight from text-message links.',
   },
   {
     id: 'pwa_install',

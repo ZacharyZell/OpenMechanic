@@ -1900,6 +1900,77 @@ Re-read updated [21-v127-team-access-permissions-plan.md](file:///Users/zacharyz
 ### 2. Gate 2 Pre-Ship Decision
 **`[V1.29 SHIP: APPROVED]`** — Zero P0/P1 blockers remain; OpenMechanic V1.29 (`v0.29.0` / `Z74`) passes every persona UX, auth-gate, jargon-scrub, mobile clipping, visual, privacy, and regression check and is cleared for Stage 4 packaging and release.
 
+---
+
+## Part LVII — V1.30 Gate 1 Pre-Build Audit (`v0.30.0` / `Z75`: Shop-Discretion Dispatch & Private Team Profiles)
+
+**Reviewed Artifacts:**
+- [27-shop-discretion-dispatch-privacy.md](file:///Users/zacharyzell/OpenMechanic/docs/research/27-shop-discretion-dispatch-privacy.md) (`L1–211`)
+- [24-v130-shop-discretion-dispatch-plan.md](file:///Users/zacharyzell/OpenMechanic/docs/plan/24-v130-shop-discretion-dispatch-plan.md) (`L1–365`)
+- Cross-checked against [drivers.ts (contracts)](file:///Users/zacharyzell/OpenMechanic/packages/contracts/src/drivers.ts), [drivers.ts (API)](file:///Users/zacharyzell/OpenMechanic/apps/api/src/routes/drivers.ts), [booking.ts](file:///Users/zacharyzell/OpenMechanic/apps/api/src/routes/booking.ts), [portal.ts](file:///Users/zacharyzell/OpenMechanic/apps/api/src/routes/portal.ts), [settings.ts](file:///Users/zacharyzell/OpenMechanic/apps/api/src/routes/settings.ts), [apps/api/tests/v19.test.ts](file:///Users/zacharyzell/OpenMechanic/apps/api/tests/v19.test.ts), [apps/api/tests/v110.test.ts](file:///Users/zacharyzell/OpenMechanic/apps/api/tests/v110.test.ts), [tests/e2e/stage11-v19.spec.ts](file:///Users/zacharyzell/OpenMechanic/tests/e2e/stage11-v19.spec.ts), [tests/e2e/stage12-v110.spec.ts](file:///Users/zacharyzell/OpenMechanic/tests/e2e/stage12-v110.spec.ts), and [tests/e2e/stage31-v129.spec.ts](file:///Users/zacharyzell/OpenMechanic/tests/e2e/stage31-v129.spec.ts).
+
+### 1. Audit Summary
+- **Exhaustive Public/Portal Tech-Identity Coverage:** Verified all public & portal tech identity and scheduling vectors identified in `27-...md` are addressed in `24-...md`:
+  - `packages/contracts/src/drivers.ts`: `shop_certifications`, `shop_specialties`, and `tech_assignment_policy: 'SHOP_DISCRETION'` added with backward-compatible `.optional().default(...)`, preserving `enums.ts` (`0` diff) and `seed.ts` (`0` diff).
+  - `apps/api/src/routes/drivers.ts`: anonymous active-team cert/specialty rollup inside `runTenantTx`, `techAggRes` removed, `mechanics: []`, `mechanic_count: 0`, `reviews` scrubbed (`tech_user_id: null`, `tech_display_name: null`), and `buildDriverSlotsForShop` strictly driven by `bayCount`, `businessHours`, `scheduleExceptionsByDate`, and shop `appointments` (`available_tech_user_ids: []`).
+  - `apps/api/src/routes/booking.ts` & `portal.ts`: `POST /v1/public/book/:slug/requests` fails closed with `422 TECH_ASSIGNMENT_SHOP_ONLY` **before** any DB/schedule lookup whenever `preferred_tech_user_id != null` (preventing lunch/PTO schedule-probing oracles), always writes `preferred_tech_user_id = null, tech_user_id = null`, and `portal.ts` review endpoints scrub `tech_user_id: null` and `tech_display_name: null`.
+  - `apps/api/src/routes/settings.ts`: `PATCH /v1/shop/mechanics/:userId` continues saving internal skills/certs/specialties/bio/title while forcing `is_public = false` and `accepting_requests = false` server-side.
+- **Disjoint Frontend Ownership Verified:** `design-system-owner` (`api-client.ts`, `page.tsx`, `(drivers)/**`, `drivers/manifest.webmanifest/route.ts`, `VirtualDiagnosisWidget.tsx`, `VerifiedReviewCard.tsx`) and `counter-ui-builder` (`MechanicProfilesSettingsSection.tsx`, `counter/settings/page.tsx`, `counter/schedule/page.tsx`, `counter/scheduler/page.tsx`) have **0 overlapping files**.
+
+### 2. Non-Negotiable Stage 2 Engineering Guardrails
+
+1. **Contracts & Backend Privacy Hardening (`api-builder` — `packages/contracts/**`, `apps/api/**`):**
+   - Maintain **`0` diff lines** in `packages/contracts/src/enums.ts`, `packages/db/src/schema.ts`, `packages/db/migrations/**`, and `packages/db/src/seed.ts`.
+   - In `POST /v1/public/book/:slug/requests`, execute the `422 TECH_ASSIGNMENT_SHOP_ONLY` check strictly **before** `resolvePublicShop` or any DB/schedule lookup (`preferred_tech_user_id: z.string().nullable().optional()` so non-UUID non-null strings also fail closed with `422 TECH_ASSIGNMENT_SHOP_ONLY`).
+   - Decouple `GET /v1/public/drivers/shops/:slug` and `GET /v1/public/book/:slug` from `mechanic_profiles.accepting_requests`, `employee_weekly_schedules`, and `employee_time_off_requests` completely (do not query individual tech shifts or PTO on public booking endpoints).
+   - In `PATCH /v1/shop/mechanics/:userId` (`settings.ts`), enforce `is_public = false, accepting_requests = false` server-side even if `true` is passed; also consider normalizing `GET /v1/shop/mechanics` booleans so legacy seeded rows never surface stale `is_public: true` flags in Counter UI.
+   - Ensure `v130.test.ts` proves zero tech UUID/name/bio/schedule leak across all 5 public/portal endpoints, anonymous cert/specialty rollup, bay-only slot capacity when all `accepting_requests = false`, and `422 TECH_ASSIGNMENT_SHOP_ONLY`.
+2. **Disjoint Frontend, Driver Isolation & E2E Compatibility (`design-system-owner` & `counter-ui-builder`):**
+   - Enforce **`import type` only** from `@openmechanic/contracts` inside all `'use client'` files (`ALL_CLIENT_CONTRACTS_IMPORT_TYPE_ONLY_OK`).
+   - Preserve all `stage13-v111` (`driver-mode-directory-btn`, `driver-mode-diagnose-btn`, `driver-mode-book-btn`, `driver-app-card`, `driver-app-cta`, `book-service-online-cta`, zero `Open Counter`/`Open Bay PWA`/`Service Counter` in Driver mode) and `stage31-v129` zero-jargon invariants (`0` `"bay slot"` / `"RO-verified"` / `"PWA"` copy on `/` or `(drivers)/**`).
+   - On `/counter/settings`, keep `data-testid="settings-tab-integrations"` (relabeled **`Reviews & Team Skills`**), render `settings-customer-reviews` visually **above** `settings-mechanic-profiles`, and remove all public-listing/slot-request checkboxes (`mechanic-is-public-*`).
+   - On `/counter/schedule`, remove public `Tech Req:` customer-request badges while preserving internal bay/tech dispatch controls for shop staff.
+3. **Privacy, Secrets & Debrand Hygiene:**
+   - Enforce `DEBRAND_CLEAN`, `NO_SECRET_LITERALS`, and zero personal shop names, domains, tunnel IDs/tokens, or host LAN IPs in code, docs, or tests.
+4. **Stage 3 Verification, 1:1 Close-Up & Live Simulator (`v130-qa-verifier`):**
+   - Update `stage11-v19.spec.ts`, `stage12-v110.spec.ts`, and `stage31-v129.spec.ts` (`'Reviews & Team Skills'`) cleanly without relaxing unrelated assertions, add `stage32-v130.spec.ts`, verify Light/Dark `@axe-core/playwright` (`0` violations) + `0px` horizontal overflow (`1440/720/390/344px`), capture all `7` `docs/screenshots/Z75-*.png` views **plus** at least 1 **1:1 cropped close-up** (e.g. `Z75-credentials-closeup.png` on `driver-shop-credentials`) and a **live iPhone Simulator capture** (`Z75-ios-simulator-v130.png` in brain screenshots dir), and verify full `pnpm typecheck`, `pnpm build`, `pnpm test`, and `stage1`–`stage32` E2E regression (`0` failed, `0` skipped).
+
+### 3. Gate 1 Decision
+**`[V1.30 GATE 1: APPROVED]`** — Stage 2 builders (`api-builder`, `design-system-owner`, `counter-ui-builder`) are cleared to implement OpenMechanic V1.30 (`v0.30.0` / `Z75`) under [24-v130-shop-discretion-dispatch-plan.md](file:///Users/zacharyzell/OpenMechanic/docs/plan/24-v130-shop-discretion-dispatch-plan.md) and these non-negotiable Stage 2 guardrails.
+
+---
+
+## Part LVIII — V1.30 Gate 2 Pre-Ship Audit (`v0.30.0` / `Z75`: Shop-Discretion Dispatch & Private Team Profiles)
+
+### 1. Audit Scope & Inspected Artifacts
+- **Contracts & DB Invariants:** [drivers.ts](file:///Users/zacharyzell/OpenMechanic/packages/contracts/src/drivers.ts), `enums.ts`, `packages/db/src/schema.ts`, `packages/db/migrations/**`, `packages/db/src/seed.ts`.
+- **API Routes & Tests:** [drivers.ts](file:///Users/zacharyzell/OpenMechanic/apps/api/src/routes/drivers.ts), [booking.ts](file:///Users/zacharyzell/OpenMechanic/apps/api/src/routes/booking.ts), [portal.ts](file:///Users/zacharyzell/OpenMechanic/apps/api/src/routes/portal.ts), [settings.ts](file:///Users/zacharyzell/OpenMechanic/apps/api/src/routes/settings.ts), [schedule-comms.ts](file:///Users/zacharyzell/OpenMechanic/apps/api/src/routes/schedule-comms.ts), and [v130.test.ts](file:///Users/zacharyzell/OpenMechanic/apps/api/tests/v130.test.ts).
+- **Web UI & Client Boundary:** [api-client.ts](file:///Users/zacharyzell/OpenMechanic/apps/web/src/lib/api-client.ts), [page.tsx](file:///Users/zacharyzell/OpenMechanic/apps/web/src/app/page.tsx), [drivers/page.tsx](file:///Users/zacharyzell/OpenMechanic/apps/web/src/app/(drivers)/drivers/page.tsx), [drivers/[slug]/page.tsx](file:///Users/zacharyzell/OpenMechanic/apps/web/src/app/(drivers)/drivers/[slug]/page.tsx), [MechanicProfilesSettingsSection.tsx](file:///Users/zacharyzell/OpenMechanic/apps/web/src/components/drivers/MechanicProfilesSettingsSection.tsx), [counter/settings/page.tsx](file:///Users/zacharyzell/OpenMechanic/apps/web/src/app/(counter)/counter/settings/page.tsx), [counter/schedule/page.tsx](file:///Users/zacharyzell/OpenMechanic/apps/web/src/app/(counter)/counter/schedule/page.tsx), [counter/scheduler/page.tsx](file:///Users/zacharyzell/OpenMechanic/apps/web/src/app/(counter)/counter/scheduler/page.tsx), [VerifiedReviewCard.tsx](file:///Users/zacharyzell/OpenMechanic/apps/web/src/components/drivers/VerifiedReviewCard.tsx), [VirtualDiagnosisWidget.tsx](file:///Users/zacharyzell/OpenMechanic/apps/web/src/components/drivers/VirtualDiagnosisWidget.tsx).
+- **E2E & Visual Captures:** [stage32-v130.spec.ts](file:///Users/zacharyzell/OpenMechanic/tests/e2e/stage32-v130.spec.ts) plus all 10 `docs/screenshots/Z75-*.png` captures (`Z75-driver-mode-1440.png`, `Z75-drivers-directory-1440.png`, `Z75-storefront-credentials-1440.png`, `Z75-storefront-dark-1440.png`, `Z75-credentials-closeup.png`, `Z75-storefront-mobile-390.png`, `Z75-storefront-mobile-344.png`, `Z75-settings-reviews-skills-1440.png`, `Z75-schedule-discretion-1440.png`, `Z75-ios-simulator-v130.png`).
+
+### 2. Guardrail & Invariant Verification
+1. **Schema / Seed / Contracts Zero-Diff Guardrail:** Verified `git diff -- packages/contracts/src/enums.ts packages/db/src/schema.ts packages/db/migrations packages/db/src/seed.ts | wc -l` = **`0`** lines. `packages/contracts/src/drivers.ts` adds `TechAssignmentPolicySchema = z.literal('SHOP_DISCRETION')`, `shop_certifications`, `shop_specialties`, and `tech_assignment_policy`, with `is_public` / `accepting_requests` defaulting to `false` on `UpsertMechanicProfileBodySchema`.
+2. **Zero Public Mechanic PII, UUIDs, Bios, Ratings, or Shift/PTO Leaks:**
+   - `GET /v1/public/drivers/shops` and `GET /v1/public/drivers/shops/:slug` emit `mechanics: []`, `mechanic_count: 0`, `tech_assignment_policy: 'SHOP_DISCRETION'`, `available_tech_user_ids: []`, and `tech_user_id: null` / `tech_display_name: null` on every review, while `aggregateAnonymousShopCredentials` rolls up distinct active-staff ASE codes (`AseCertificationCodeValues`) and sorted deduplicated specialties anonymously.
+   - `loadShopExceptionsForPublicSlots` + `buildDriverSlotsForShop` decouple `GET /v1/public/drivers/shops/:slug` and `GET /v1/public/book/:slug` from `mechanic_profiles.accepting_requests`, `employee_weekly_schedules`, and `employee_time_off_requests`.
+   - `GET /v1/portal/:token/review-eligibility` and `POST /v1/portal/:token/review` omit `mechanic_profiles` joins and always emit `tech_user_id: null, tech_display_name: null`.
+3. **Fail-Closed Dispatch & Forced Private Team Profiles:**
+   - `POST /v1/public/book/:slug/requests` parses `preferred_tech_user_id: z.string().nullable().optional()` and rejects any non-null `preferred_tech_user_id` with **`422 TECH_ASSIGNMENT_SHOP_ONLY`** strictly before DB/slug/schedule lookups, storing `preferred_tech_user_id: null, tech_user_id: null`.
+   - `GET /v1/shop/mechanics` and `PATCH /v1/shop/mechanics/:userId` enforce `ENFORCED_IS_PUBLIC = false` and `ENFORCED_ACCEPTING_REQUESTS = false` server-side regardless of request payload.
+   - `POST /v1/appointments/:id/confirm` assigns `tech_user_id = COALESCE($2, tech_user_id)` strictly from staff discretion (never from `preferred_tech_user_id`).
+4. **Shop-First UI, Reviews-Above-Skills Order & Client Import Hygiene:**
+   - Verified `ALL_CLIENT_CONTRACTS_IMPORT_TYPE_ONLY_OK` across `apps/web/src`, `DEBRAND_CLEAN`, and `V130_HYGIENE_CLEAN` (zero personal domains, tunnel tokens, secrets, or leaked LAN IPs in V1.30 artifacts).
+   - Verified `/?mode=driver` (`Find Local Shops`, `Compare Verified Shops`), `/drivers` (`{shop.shop_certifications.length} ASE Cert(s)` + `{shop.bay_count} Bay(s)`, zero `X Technicians`), `/drivers/[slug]` (`driver-shop-credentials` anonymous rollup + `Shop-Discretion Dispatch`, zero mechanic cards/selection/review tech attribution), `/counter/settings#integrations` (`Reviews & Team Skills` tab with `settings-customer-reviews` rendered above `settings-mechanic-profiles` and zero `mechanic-is-public-*` checkboxes), and `/counter/schedule` (shop-discretion guidance without `Tech Req:` badges while retaining internal `Assigned: ...` display).
+5. **1:1 Visual Screenshot Inspection (`Z75-*.png`):**
+   - Inspected all 10 PNGs directly via `read_file`: crisp Light (`Daylight`) and Dark (`Underlift`) contrast, clean `1440px` / `390px` / `344px` wrapping with zero clipping or horizontal overflow, sharp 1:1 close-up (`Z75-credentials-closeup.png`) of `Shop Certifications & Specialties`, clean Counter Reviews-above-Skills layout (`Z75-settings-reviews-skills-1440.png`), clean Shop-Discretion Schedule (`Z75-schedule-discretion-1440.png`), and clean live iPhone Simulator render (`Z75-ios-simulator-v130.png`).
+6. **Build & Test Gates (proxy env vars unset):**
+   - `pnpm typecheck`: **`9/9`** packages passed.
+   - `pnpm build`: **`9/9`** packages passed.
+   - `pnpm test`: **`11/11`** workspace tasks passed (`apps/api` `v130.test.ts` `4/4`, `v19.test.ts` `4/4`, `v110.test.ts` `3/3` independently verified).
+   - E2E (`@openmechanic/e2e`): Stage 3 reported `31/31` files (`82/82` tests, `0` failed, `0` skipped); `critic-gate` independently verified all 4 V1.30-affected E2E suites (`stage32-v130.spec.ts` `2/2`, `stage11-v19.spec.ts` + `stage12-v110.spec.ts` + `stage31-v129.spec.ts` `9/9` — total `4/4` files, `11/11` tests, `0` failed, `0` skipped, Light & Dark `@axe-core/playwright` `0` violations, `0px` horizontal overflow across `1440/720/390/344px`).
+
+### 3. Gate 2 Pre-Ship Decision
+**`[V1.30 SHIP: APPROVED]`** — OpenMechanic **V1.30 (`v0.30.0` / `Z75`)** passes every Gate 1 invariant, privacy boundary, visual verification, and test check with zero blockers. Cleared for Stage 4 documentation sync & release tagging.
 
 
 

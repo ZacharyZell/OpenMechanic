@@ -3,7 +3,6 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import {
   PublicVirtualDiagnosisDTOSchema,
-  isTechScheduledForWindow,
   normalizeUsPhoneToE164,
   parseTimeToMinutes,
   toPublicVirtualDiagnosisDTO,
@@ -14,10 +13,10 @@ import {
   WEEKDAY_KEYS,
   buildDriverSlotsForShop,
   getLocalDateParts,
+  loadShopExceptionsForPublicSlots,
   parseHoursWindow,
   sanitizeBusinessHours,
 } from './drivers.js';
-import { loadSchedulerContextForShop } from './scheduler.js';
 import { resolveShopLogoViaRpc } from './settings.js';
 
 const PublicBookingRequestBodySchema = z
@@ -42,7 +41,7 @@ const PublicBookingRequestBodySchema = z
     preferred_end: z.string().datetime({ offset: true }).optional(),
     is_waiter: z.boolean().optional().default(false),
     notes: z.string().trim().nullable().optional(),
-    preferred_tech_user_id: z.string().uuid().nullable().optional(),
+    preferred_tech_user_id: z.string().nullable().optional(),
     promo_code: z.string().trim().max(32).nullable().optional(),
     marketing_sms_opt_in: z.boolean().optional().default(false),
     marketing_email_opt_in: z.boolean().optional().default(false),
@@ -108,30 +107,19 @@ export function registerPublicBookingRoutes(app: FastifyInstance, ctx: AppContex
         scheduled_start: string;
         scheduled_end: string;
         status: string;
-        tech_user_id: string | null;
-        preferred_tech_user_id: string | null;
       }>(
-        `SELECT scheduled_start, scheduled_end, status, tech_user_id, preferred_tech_user_id
+        `SELECT scheduled_start, scheduled_end, status
          FROM appointments
          WHERE scheduled_end >= now()
            AND scheduled_start <= now() + interval '21 days'`,
       );
-      const mechRes = await client.query<{ user_id: string }>(
-        `SELECT mp.user_id
-         FROM mechanic_profiles mp
-         JOIN users u ON u.id = mp.user_id
-         WHERE mp.is_public = true AND mp.accepting_requests = true AND u.is_active = true`,
-      );
-      const schedulerCtx = await loadSchedulerContextForShop(client);
+      const schedulerCtx = await loadShopExceptionsForPublicSlots(client);
       return buildDriverSlotsForShop({
         timezone: shop.timezone,
         bayCount,
         businessHours,
         existingAppointments: res.rows,
-        acceptingTechIds: mechRes.rows.map((m) => m.user_id),
         scheduleExceptionsByDate: schedulerCtx.exceptionsByDate,
-        shiftsByUser: schedulerCtx.shiftsByUser,
-        approvedTimeOffByUser: schedulerCtx.approvedTimeOffByUser,
       });
     });
 
@@ -149,6 +137,7 @@ export function registerPublicBookingRoutes(app: FastifyInstance, ctx: AppContex
         warranty_terms_text: shop.warranty_terms_text,
         logo_url: logoUrl,
         business_hours: businessHours,
+        tech_assignment_policy: 'SHOP_DISCRETION' as const,
       },
       open_slot_count: slots.filter((s) => s.available).length,
       slots,
@@ -158,6 +147,13 @@ export function registerPublicBookingRoutes(app: FastifyInstance, ctx: AppContex
   app.post('/v1/public/book/:slug/requests', async (request, reply) => {
     const { slug } = request.params as { slug: string };
     const body = PublicBookingRequestBodySchema.parse(request.body ?? {});
+    if (body.preferred_tech_user_id !== undefined && body.preferred_tech_user_id !== null) {
+      throw new ApiError(
+        422,
+        'TECH_ASSIGNMENT_SHOP_ONLY',
+        'Technician assignment is managed internally by the shop.',
+      );
+    }
     const shop = await resolvePublicShop(ctx, slug);
 
     const validatedDiagnosis = body.virtual_diagnosis_jsonb
@@ -198,7 +194,7 @@ export function registerPublicBookingRoutes(app: FastifyInstance, ctx: AppContex
         [shop.shop_id, preferredStart.toISOString()],
       );
 
-      const schedulerCtx = await loadSchedulerContextForShop(client);
+      const schedulerCtx = await loadShopExceptionsForPublicSlots(client);
       const businessHours = sanitizeBusinessHours(shop.business_hours_jsonb);
       const startParts = getLocalDateParts(preferredStart, shop.timezone);
       const dateKey = `${startParts.year}-${String(startParts.month).padStart(2, '0')}-${String(startParts.day).padStart(2, '0')}`;
@@ -245,12 +241,8 @@ export function registerPublicBookingRoutes(app: FastifyInstance, ctx: AppContex
         }
       }
 
-      const overlapRes = await client.query<{
-        id: string;
-        tech_user_id: string | null;
-        preferred_tech_user_id: string | null;
-      }>(
-        `SELECT id, tech_user_id, preferred_tech_user_id
+      const overlapRes = await client.query<{ id: string }>(
+        `SELECT id
          FROM appointments
          WHERE status NOT IN ('CANCELLED', 'NO_SHOW')
            AND scheduled_start < $2::timestamptz
@@ -259,60 +251,6 @@ export function registerPublicBookingRoutes(app: FastifyInstance, ctx: AppContex
       );
       if (overlapRes.rows.length >= bayCount) {
         throw new ApiError(409, 'SLOT_UNAVAILABLE', 'Selected appointment slot is full');
-      }
-
-      if (body.preferred_tech_user_id) {
-        const techCheck = await client.query<{ user_id: string }>(
-          `SELECT mp.user_id
-           FROM mechanic_profiles mp
-           JOIN users u ON u.id = mp.user_id
-           WHERE mp.user_id = $1
-             AND mp.is_public = true
-             AND mp.accepting_requests = true
-             AND u.is_active = true
-           LIMIT 1`,
-          [body.preferred_tech_user_id],
-        );
-        if (!techCheck.rows[0]) {
-          throw new ApiError(
-            422,
-            'INVALID_PREFERRED_TECH',
-            'Requested technician profile is not available for booking requests',
-          );
-        }
-
-        const userShifts = schedulerCtx.shiftsByUser.get(body.preferred_tech_user_id);
-        const userTimeOff = schedulerCtx.approvedTimeOffByUser.get(body.preferred_tech_user_id) ?? [];
-        const onPto = userTimeOff.some(
-          (pto) => dateKey >= pto.start_date && dateKey <= pto.end_date,
-        );
-        const techScheduled = isTechScheduledForWindow({
-          hasExplicitSchedule: Boolean(userShifts && userShifts.size > 0),
-          daySchedule: userShifts?.get(startParts.dow) ?? null,
-          slotStartMin,
-          slotEndMin,
-          onApprovedTimeOff: onPto,
-        });
-        if (!techScheduled) {
-          throw new ApiError(
-            409,
-            'TECH_SLOT_UNAVAILABLE',
-            'Requested mechanic is unavailable or off duty for the selected slot',
-          );
-        }
-
-        const techBusy = overlapRes.rows.some(
-          (a) =>
-            a.tech_user_id === body.preferred_tech_user_id ||
-            a.preferred_tech_user_id === body.preferred_tech_user_id,
-        );
-        if (techBusy) {
-          throw new ApiError(
-            409,
-            'TECH_SLOT_UNAVAILABLE',
-            'Requested mechanic is already booked for that slot',
-          );
-        }
       }
       let customerId: string | null = null;
       if (digits.length >= 7) {
@@ -413,9 +351,9 @@ export function registerPublicBookingRoutes(app: FastifyInstance, ctx: AppContex
            scheduled_start, scheduled_end, estimated_hours, is_waiter, status, source,
            request_ref, concern_summary, notes, promo_code, virtual_diagnosis_jsonb, safety_triage_level
          ) VALUES (
-           $1, $2, $3, $4, $4,
-           $5::timestamptz, $6::timestamptz, '1.50', $7, 'REQUESTED', 'ONLINE_BOOKING',
-           $8, $9, $10, $11, $12::jsonb, $13
+           $1, $2, $3, NULL, NULL,
+           $4::timestamptz, $5::timestamptz, '1.50', $6, 'REQUESTED', 'ONLINE_BOOKING',
+           $7, $8, $9, $10, $11::jsonb, $12
          )
          RETURNING id, shop_id, ro_id, advisor_user_id, tech_user_id, preferred_tech_user_id,
                    bay_label, scheduled_start, scheduled_end, estimated_hours, is_waiter,
@@ -425,7 +363,6 @@ export function registerPublicBookingRoutes(app: FastifyInstance, ctx: AppContex
           shop.shop_id,
           customerId,
           vehicleId,
-          body.preferred_tech_user_id ?? null,
           preferredStart.toISOString(),
           preferredEnd.toISOString(),
           effectiveIsWaiter,
@@ -449,7 +386,8 @@ export function registerPublicBookingRoutes(app: FastifyInstance, ctx: AppContex
         after: {
           request_ref: requestRef,
           scheduled_start: preferredStart.toISOString(),
-          preferred_tech_user_id: body.preferred_tech_user_id ?? null,
+          preferred_tech_user_id: null,
+          tech_assignment_policy: 'SHOP_DISCRETION',
           safety_triage_level: safetyTriageLevel,
           source: 'ONLINE_BOOKING',
         },

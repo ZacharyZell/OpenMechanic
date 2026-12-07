@@ -53,8 +53,8 @@ function buildDraft(row: ShopMechanicProfileRow): MechanicDraft {
     ase_certifications: p?.ase_certifications ?? [],
     specialtiesCsv: (p?.specialties ?? []).join(', '),
     avatar_color: p?.avatar_color ?? '#1D4ED8',
-    is_public: p?.is_public ?? false,
-    accepting_requests: p?.accepting_requests ?? true,
+    is_public: false,
+    accepting_requests: false,
   };
 }
 
@@ -149,20 +149,20 @@ export function MechanicProfilesSettingsSection() {
         avatar_color: /^#[0-9A-Fa-f]{6}$/.test(draft.avatar_color)
           ? draft.avatar_color
           : '#1D4ED8',
-        is_public: draft.is_public,
-        accepting_requests: draft.accepting_requests,
+        is_public: false,
+        accepting_requests: false,
       });
       setMechanics((prev) =>
         prev.map((m) => (m.user_id === userId ? res.mechanic : m)),
       );
       setSuccessMsg(
-        `Saved public profile for ${res.mechanic.profile?.display_name ?? res.mechanic.full_name}.`,
+        `Saved internal skills & certifications for ${res.mechanic.profile?.display_name ?? res.mechanic.full_name}.`,
       );
     } catch (err) {
       setErrorMsg(
         err instanceof ApiError
           ? err.message
-          : 'Failed to save mechanic profile.',
+          : 'Failed to save internal team skills.',
       );
     } finally {
       setBusyId(null);
@@ -195,7 +195,7 @@ export function MechanicProfilesSettingsSection() {
 
   return (
     <div
-      data-testid="settings-mechanic-profiles"
+      data-testid="settings-team-reviews-wrapper"
       className="flex flex-col gap-4 mt-4"
     >
       {errorMsg && (
@@ -213,8 +213,146 @@ export function MechanicProfilesSettingsSection() {
         </Badge>
       )}
 
-      {/* Public Driver App Mechanic Profiles */}
-      <Card density="compact" padding="md" className="flex flex-col gap-3">
+      {/* Verified Customer Reviews Moderation (Rendered FIRST) */}
+      <Card
+        density="compact"
+        padding="md"
+        data-testid="settings-customer-reviews"
+        className="flex flex-col gap-3"
+      >
+        <CardHeader>
+          <div>
+            <CardTitle className="flex items-center gap-2">
+              <Star
+                className="h-4 w-4 text-[var(--accent-primary)]"
+                aria-hidden="true"
+              />
+              <span>
+                Verified Customer Reviews ({reviewsData?.reviews.length ?? 0})
+              </span>
+            </CardTitle>
+            <p className="text-xs text-[var(--text-secondary)] mt-0.5">
+              Respond publicly to verified customer reviews or toggle
+              visibility (delete disabled for audit integrity).
+            </p>
+          </div>
+          {reviewsData && (
+            <StarRatingBadge
+              rating={reviewsData.breakdown.overall_avg}
+              reviewCount={reviewsData.breakdown.total_reviews}
+              size="sm"
+            />
+          )}
+        </CardHeader>
+
+        {loading && !reviewsData ? (
+          <p className="text-xs text-[var(--text-muted)]">
+            Loading verified customer reviews...
+          </p>
+        ) : !reviewsData || reviewsData.reviews.length === 0 ? (
+          <p className="text-xs text-[var(--text-muted)]">
+            No verified customer reviews yet.
+          </p>
+        ) : (
+          <div className="flex flex-col gap-2.5">
+            {reviewsData.reviews.map((rev) => (
+              <div
+                key={rev.id}
+                className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 flex flex-col gap-2 text-xs"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <StarRatingBadge rating={rev.overall_rating} size="sm" />
+                    <span className="font-bold">
+                      {rev.reviewer_display_name}
+                    </span>
+                    <span className="text-[var(--text-secondary)]">
+                      {rev.vehicle_summary}
+                    </span>
+                    {rev.ro_number && (
+                      <Badge variant="outline" mono size="sm">
+                        RO #{rev.ro_number}
+                      </Badge>
+                    )}
+                  </div>
+                  <Badge
+                    variant={rev.is_published ? 'pass' : 'neutral'}
+                    size="sm"
+                  >
+                    {rev.is_published ? 'Published' : 'Hidden'}
+                  </Badge>
+                </div>
+
+                {rev.comment && (
+                  <p className="text-[var(--text-primary)]">{rev.comment}</p>
+                )}
+
+                <div className="flex flex-col sm:flex-row gap-2 items-stretch sm:items-end">
+                  <div className="flex-1">
+                    <Input
+                      label="Shop Public Response"
+                      value={replyDrafts[rev.id] ?? ''}
+                      onChange={(e) =>
+                        setReplyDrafts((prev) => ({
+                          ...prev,
+                          [rev.id]: e.target.value,
+                        }))
+                      }
+                      placeholder="Thank the driver or share follow-up context..."
+                    />
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="compact"
+                      loading={busyId === rev.id}
+                      onClick={() =>
+                        void handleSaveReviewModeration(
+                          rev.id,
+                          !rev.is_published,
+                        )
+                      }
+                      leftIcon={
+                        rev.is_published ? (
+                          <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+                        ) : (
+                          <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                        )
+                      }
+                    >
+                      {rev.is_published ? 'Hide' : 'Publish'}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="compact"
+                      loading={busyId === rev.id}
+                      onClick={() => void handleSaveReviewModeration(rev.id)}
+                      leftIcon={
+                        <MessageSquare
+                          className="h-3.5 w-3.5"
+                          aria-hidden="true"
+                        />
+                      }
+                    >
+                      Save Reply
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </Card>
+
+      {/* Internal Technician Skills & Certifications (Private — Rendered SECOND) */}
+      <Card
+        density="compact"
+        padding="md"
+        data-testid="settings-mechanic-profiles"
+        className="flex flex-col gap-3"
+      >
         <CardHeader>
           <div>
             <CardTitle className="flex items-center gap-2">
@@ -222,15 +360,14 @@ export function MechanicProfilesSettingsSection() {
                 className="h-4 w-4 text-[var(--accent-primary)]"
                 aria-hidden="true"
               />
-              <span>Public Mechanic Profiles (`/drivers/[slug]`)</span>
+              <span>Internal Technician Skills &amp; Certifications (Private)</span>
             </CardTitle>
             <p className="text-xs text-[var(--text-secondary)] mt-0.5">
-              Opt-in technician cards shown to drivers on your public
-              storefront. Never exposes email, phone, or pay rates.
+              Individual technician names, bios, and profiles are always private and never shown to drivers. Active team ASE certifications and specialties roll up anonymously onto your public shop profile, and all technician dispatch stays under shop discretion.
             </p>
           </div>
           <Badge variant="outline" size="sm">
-            {mechanics.filter((m) => m.profile?.is_public).length} Published
+            Private · Shop Discretion
           </Badge>
         </CardHeader>
 
@@ -254,7 +391,7 @@ export function MechanicProfilesSettingsSection() {
                       <div className="text-sm font-bold text-[var(--text-primary)]">
                         {m.full_name}
                       </div>
-                      <div className="text-[11px] text-[var(--text-muted)]">
+                      <div className="text-xs text-[var(--text-muted)]">
                         Role: {m.role_code}
                       </div>
                     </div>
@@ -267,7 +404,7 @@ export function MechanicProfilesSettingsSection() {
 
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                     <Input
-                      label="Public Display Name"
+                      label="Internal Name / Label"
                       value={draft.display_name}
                       onChange={(e) =>
                         updateDraft(m.user_id, (d) => ({
@@ -278,7 +415,7 @@ export function MechanicProfilesSettingsSection() {
                       data-testid={`mechanic-display-name-${m.user_id}`}
                     />
                     <Input
-                      label="Public Title"
+                      label="Internal Role Title"
                       value={draft.title}
                       onChange={(e) =>
                         updateDraft(m.user_id, (d) => ({
@@ -315,7 +452,7 @@ export function MechanicProfilesSettingsSection() {
                   />
 
                   <Input
-                    label="Short Driver Bio (max 400 chars)"
+                    label="Internal Skill Notes (Private, max 400 chars)"
                     maxLength={400}
                     value={draft.bio}
                     onChange={(e) =>
@@ -327,8 +464,8 @@ export function MechanicProfilesSettingsSection() {
                   />
 
                   <div className="flex flex-col gap-1">
-                    <span className="text-[11px] font-semibold text-[var(--text-secondary)]">
-                      ASE Certifications
+                    <span className="text-xs font-semibold text-[var(--text-secondary)]">
+                      ASE Certifications (Rolled up anonymously on shop profile)
                     </span>
                     <div className="flex flex-wrap gap-1.5">
                       {ASE_CERT_CODES.map((code) => {
@@ -341,7 +478,7 @@ export function MechanicProfilesSettingsSection() {
                             aria-pressed={active}
                             onClick={() => toggleCert(m.user_id, code)}
                             className={[
-                              'min-h-[28px] px-2 rounded border text-[11px] font-bold mono-code cursor-pointer',
+                              'min-h-[28px] px-2 rounded border text-xs font-bold mono-code cursor-pointer',
                               active
                                 ? 'border-[var(--pass-solid)] bg-[var(--pass-bg)] text-[var(--pass-fg)]'
                                 : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)]',
@@ -355,35 +492,9 @@ export function MechanicProfilesSettingsSection() {
                   </div>
 
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[var(--border-subtle)] text-xs">
-                    <div className="flex flex-wrap items-center gap-3">
-                      <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={draft.is_public}
-                          onChange={(e) =>
-                            updateDraft(m.user_id, (d) => ({
-                              ...d,
-                              is_public: e.target.checked,
-                            }))
-                          }
-                          data-testid={`mechanic-is-public-${m.user_id}`}
-                        />
-                        <span>Published on /drivers</span>
-                      </label>
-                      <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={draft.accepting_requests}
-                          onChange={(e) =>
-                            updateDraft(m.user_id, (d) => ({
-                              ...d,
-                              accepting_requests: e.target.checked,
-                            }))
-                          }
-                        />
-                        <span>Accepting Slot Requests</span>
-                      </label>
-                    </div>
+                    <span className="text-[var(--text-muted)]">
+                      Private team skill record · never published individually
+                    </span>
 
                     <Button
                       type="button"
@@ -394,7 +505,7 @@ export function MechanicProfilesSettingsSection() {
                       leftIcon={<Save className="h-3.5 w-3.5" aria-hidden="true" />}
                       data-testid={`save-mechanic-profile-${m.user_id}`}
                     >
-                      Save Public Profile
+                      Save Team Skills
                     </Button>
                   </div>
                 </div>
@@ -403,135 +514,6 @@ export function MechanicProfilesSettingsSection() {
           </div>
         )}
       </Card>
-
-      {/* RO-Verified Customer Reviews Moderation */}
-      {reviewsData && (
-        <Card
-          density="compact"
-          padding="md"
-          data-testid="settings-customer-reviews"
-          className="flex flex-col gap-3"
-        >
-          <CardHeader>
-            <div>
-              <CardTitle className="flex items-center gap-2">
-                <Star
-                  className="h-4 w-4 text-[var(--accent-primary)]"
-                  aria-hidden="true"
-                />
-                <span>
-                  Verified Customer Reviews ({reviewsData.reviews.length})
-                </span>
-              </CardTitle>
-              <p className="text-xs text-[var(--text-secondary)] mt-0.5">
-                Respond publicly to verified RO reviews or toggle visibility
-                (delete disabled for audit integrity).
-              </p>
-            </div>
-            <StarRatingBadge
-              rating={reviewsData.breakdown.overall_avg}
-              reviewCount={reviewsData.breakdown.total_reviews}
-              size="sm"
-            />
-          </CardHeader>
-
-          {reviewsData.reviews.length === 0 ? (
-            <p className="text-xs text-[var(--text-muted)]">
-              No verified customer reviews yet.
-            </p>
-          ) : (
-            <div className="flex flex-col gap-2.5">
-              {reviewsData.reviews.map((rev) => (
-                <div
-                  key={rev.id}
-                  className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 flex flex-col gap-2 text-xs"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <StarRatingBadge rating={rev.overall_rating} size="sm" />
-                      <span className="font-bold">
-                        {rev.reviewer_display_name}
-                      </span>
-                      <span className="text-[var(--text-secondary)]">
-                        {rev.vehicle_summary}
-                      </span>
-                      {rev.ro_number && (
-                        <Badge variant="outline" mono size="sm">
-                          RO #{rev.ro_number}
-                        </Badge>
-                      )}
-                    </div>
-                    <Badge
-                      variant={rev.is_published ? 'pass' : 'neutral'}
-                      size="sm"
-                    >
-                      {rev.is_published ? 'Published' : 'Hidden'}
-                    </Badge>
-                  </div>
-
-                  {rev.comment && (
-                    <p className="text-[var(--text-primary)]">{rev.comment}</p>
-                  )}
-
-                  <div className="flex flex-col sm:flex-row gap-2 items-stretch sm:items-end">
-                    <div className="flex-1">
-                      <Input
-                        label="Shop Public Response"
-                        value={replyDrafts[rev.id] ?? ''}
-                        onChange={(e) =>
-                          setReplyDrafts((prev) => ({
-                            ...prev,
-                            [rev.id]: e.target.value,
-                          }))
-                        }
-                        placeholder="Thank the driver or share follow-up context..."
-                      />
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        size="compact"
-                        loading={busyId === rev.id}
-                        onClick={() =>
-                          void handleSaveReviewModeration(
-                            rev.id,
-                            !rev.is_published,
-                          )
-                        }
-                        leftIcon={
-                          rev.is_published ? (
-                            <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
-                          ) : (
-                            <Eye className="h-3.5 w-3.5" aria-hidden="true" />
-                          )
-                        }
-                      >
-                        {rev.is_published ? 'Hide' : 'Publish'}
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="primary"
-                        size="compact"
-                        loading={busyId === rev.id}
-                        onClick={() => void handleSaveReviewModeration(rev.id)}
-                        leftIcon={
-                          <MessageSquare
-                            className="h-3.5 w-3.5"
-                            aria-hidden="true"
-                          />
-                        }
-                      >
-                        Save Reply
-                      </Button>
-                    </div>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </Card>
-      )}
     </div>
   );
 }

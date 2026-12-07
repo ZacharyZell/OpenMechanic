@@ -241,7 +241,7 @@ describe('OpenMechanic V1.9 Customer Companion App (/drivers), Virtual Triage, M
     }
   }, 20_000);
 
-  it('serves zero-PII geo-ranked shop directory, storefront mechanics, 4-category reviews, and shop-timezone slots', async () => {
+  it('serves zero-PII geo-ranked shop directory, anonymous shop credentials, 4-category reviews, and bay-only slots', async () => {
     const dirRes = await app.inject({
       method: 'GET',
       url: '/v1/public/drivers/shops?lat=37.97&lng=-122.53&radius_miles=25&amenity=WIFI',
@@ -251,7 +251,10 @@ describe('OpenMechanic V1.9 Customer Companion App (/drivers), Virtual Triage, M
     expect(dirJson.shops.length).toBeGreaterThanOrEqual(1);
     const firstShop = PublicShopDirectoryItemDTOSchema.parse(dirJson.shops[0]);
     expect(firstShop.public_slug).toBe('genuine-motors');
-    expect(firstShop.mechanic_count).toBeGreaterThanOrEqual(2);
+    expect(firstShop.mechanic_count).toBe(0);
+    expect(firstShop.tech_assignment_policy).toBe('SHOP_DISCRETION');
+    expect(firstShop.shop_certifications.length).toBeGreaterThanOrEqual(1);
+    expect(firstShop.shop_specialties.length).toBeGreaterThanOrEqual(1);
     expect(firstShop.verified_review_count).toBeGreaterThanOrEqual(6);
 
     const detailRes = await app.inject({
@@ -260,10 +263,27 @@ describe('OpenMechanic V1.9 Customer Companion App (/drivers), Virtual Triage, M
     });
     expect(detailRes.statusCode).toBe(200);
     const detail = PublicShopDetailDTOSchema.parse(detailRes.json());
-    expect(detail.mechanics.length).toBeGreaterThanOrEqual(2);
+    expect(detail.mechanics).toEqual([]);
+    expect(detail.shop.mechanic_count).toBe(0);
+    expect(detail.shop.tech_assignment_policy).toBe('SHOP_DISCRETION');
+    expect(detail.shop.shop_certifications.length).toBeGreaterThanOrEqual(1);
+    expect(detail.shop.shop_specialties.length).toBeGreaterThanOrEqual(1);
     expect(detail.reviews.length).toBeGreaterThanOrEqual(6);
     expect(detail.slots.length).toBeGreaterThanOrEqual(4);
-    expect(detail.slots[0]!.available_tech_user_ids.length).toBeGreaterThanOrEqual(1);
+    for (const slot of detail.slots) {
+      expect(slot.available_tech_user_ids).toEqual([]);
+    }
+    for (const review of detail.reviews) {
+      expect(review.tech_user_id).toBeNull();
+      expect(review.tech_display_name).toBeNull();
+    }
+
+    const rawDetail = JSON.stringify(detail);
+    expect(rawDetail).not.toContain(seed.techAId);
+    expect(rawDetail).not.toContain('Casey C.');
+    expect(rawDetail).not.toContain('Marcus R.');
+    expect(rawDetail).not.toContain('Master Diagnostic & Brake Specialist');
+    expect(rawDetail).not.toContain('Hybrid & Underbody Specialist');
 
     // Zero forbidden wholesale or PII keys anywhere in public payloads
     const keys = collectObjectKeys(detail);
@@ -340,18 +360,15 @@ describe('OpenMechanic V1.9 Customer Companion App (/drivers), Virtual Triage, M
     expect(collectObjectKeys(vinDto).has('rawPayload')).toBe(false);
   });
 
-  it('enforces per-mechanic booking conflict (409), forces is_waiter=false on DO_NOT_DRIVE, strips PII, and persists preferred_tech_user_id through confirm', async () => {
+  it('enforces 422 TECH_ASSIGNMENT_SHOP_ONLY on preferred_tech_user_id, forces is_waiter=false on DO_NOT_DRIVE, strips PII, and dispatches via shop discretion on confirm', async () => {
     const detailRes = await app.inject({
       method: 'GET',
       url: '/v1/public/drivers/shops/genuine-motors',
     });
     const detail = detailRes.json();
-    const chosenSlot = detail.slots.find(
-      (s: { available: boolean; available_tech_user_ids: string[] }) =>
-        s.available && s.available_tech_user_ids.length > 0,
-    );
+    const chosenSlot = detail.slots.find((s: { available: boolean }) => s.available);
     expect(chosenSlot).toBeDefined();
-    const chosenTechId = chosenSlot.available_tech_user_ids[0] as string;
+    expect(chosenSlot.available_tech_user_ids).toEqual([]);
 
     const diagRes = await app.inject({
       method: 'POST',
@@ -367,7 +384,30 @@ describe('OpenMechanic V1.9 Customer Companion App (/drivers), Virtual Triage, M
     const diagnosis = diagRes.json();
     expect(diagnosis.safety_level).toBe('DO_NOT_DRIVE');
 
-    // Request slot with is_waiter: true -> must force is_waiter: false for DO_NOT_DRIVE and omit customer_id/phone/email
+    // Sending preferred_tech_user_id fails closed with 422 TECH_ASSIGNMENT_SHOP_ONLY
+    const rejectedPreferredTech = await app.inject({
+      method: 'POST',
+      url: '/v1/public/book/genuine-motors/requests',
+      payload: {
+        first_name: 'Nora',
+        last_name: 'Bell',
+        phone_e164: '(415) 555-0881',
+        email: 'nora.bell@example.com',
+        year: 2020,
+        make: 'Subaru',
+        model: 'Outback',
+        concern_summary: 'Brake grinding check from virtual diagnosis',
+        scheduled_start: chosenSlot.start_iso,
+        scheduled_end: chosenSlot.end_iso,
+        is_waiter: true,
+        preferred_tech_user_id: seed.techAId,
+        virtual_diagnosis_jsonb: diagnosis,
+      },
+    });
+    expect(rejectedPreferredTech.statusCode).toBe(422);
+    expect(rejectedPreferredTech.json().code).toBe('TECH_ASSIGNMENT_SHOP_ONLY');
+
+    // Request slot without preferred_tech_user_id -> 201, forces is_waiter: false for DO_NOT_DRIVE, preferred_tech_user_id=null, tech_user_id=null
     const book1 = await app.inject({
       method: 'POST',
       url: '/v1/public/book/genuine-motors/requests',
@@ -383,7 +423,6 @@ describe('OpenMechanic V1.9 Customer Companion App (/drivers), Virtual Triage, M
         scheduled_start: chosenSlot.start_iso,
         scheduled_end: chosenSlot.end_iso,
         is_waiter: true,
-        preferred_tech_user_id: chosenTechId,
         virtual_diagnosis_jsonb: diagnosis,
       },
     });
@@ -391,40 +430,22 @@ describe('OpenMechanic V1.9 Customer Companion App (/drivers), Virtual Triage, M
     const b1Json = book1.json();
     expect(b1Json.appointment.is_waiter).toBe(false);
     expect(b1Json.appointment.safety_triage_level).toBe('DO_NOT_DRIVE');
-    expect(b1Json.appointment.preferred_tech_user_id).toBe(chosenTechId);
+    expect(b1Json.appointment.preferred_tech_user_id).toBeNull();
+    expect(b1Json.appointment.tech_user_id).toBeNull();
     expect(b1Json.appointment.customer_id).toBeUndefined();
     expect(b1Json.appointment.vehicle_id).toBeUndefined();
     expect(b1Json.appointment.customer_phone).toBeUndefined();
 
-    // Competing booking for same preferred mechanic in overlapping slot -> 409 TECH_SLOT_UNAVAILABLE
-    const book2 = await app.inject({
-      method: 'POST',
-      url: '/v1/public/book/genuine-motors/requests',
-      payload: {
-        first_name: 'Sam',
-        last_name: 'Cole',
-        phone_e164: '(415) 555-0882',
-        year: 2021,
-        make: 'Honda',
-        model: 'CR-V',
-        concern_summary: 'Requested same tech overlapping slot',
-        scheduled_start: chosenSlot.start_iso,
-        scheduled_end: chosenSlot.end_iso,
-        preferred_tech_user_id: chosenTechId,
-      },
-    });
-    expect(book2.statusCode).toBe(409);
-    expect(book2.json().code).toBe('TECH_SLOT_UNAVAILABLE');
-
-    // Confirming appointment carries preferred_tech_user_id -> tech_user_id
+    // Confirming appointment allows shop staff to assign bay & technician at shop discretion
     const confirmRes = await app.inject({
       method: 'POST',
       url: `/v1/appointments/${b1Json.appointment.id}/confirm`,
       headers: { cookie: advisorCookie },
-      payload: { bay_label: 'Bay 1' },
+      payload: { bay_label: 'Bay 1', tech_user_id: seed.techAId },
     });
     expect(confirmRes.statusCode).toBe(200);
-    expect(confirmRes.json().appointment.tech_user_id).toBe(chosenTechId);
+    expect(confirmRes.json().appointment.tech_user_id).toBe(seed.techAId);
+    expect(confirmRes.json().appointment.preferred_tech_user_id).toBeNull();
   });
 
   it('enforces RO-verified anti-Sybil reviews (422 open RO, 201 completed, 409 concurrent duplicate), Counter mechanic moderation, and strict RLS', async () => {
@@ -469,6 +490,8 @@ describe('OpenMechanic V1.9 Customer Companion App (/drivers), Virtual Triage, M
     });
     expect(eligDone.statusCode).toBe(200);
     expect(eligDone.json().eligible).toBe(true);
+    expect(eligDone.json().tech_user_id).toBeNull();
+    expect(eligDone.json().tech_display_name).toBeNull();
 
     const reviewPayload = {
       overall_rating: 5,
@@ -494,6 +517,8 @@ describe('OpenMechanic V1.9 Customer Companion App (/drivers), Virtual Triage, M
     expect([rev1.statusCode, rev2.statusCode].sort()).toEqual([201, 409]);
     const createdReview = (rev1.statusCode === 201 ? rev1 : rev2).json().review;
     expect(createdReview.is_verified_ro).toBe(true);
+    expect(createdReview.tech_user_id).toBeNull();
+    expect(createdReview.tech_display_name).toBeNull();
 
     // 3. Shop review moderation & mechanic profile management RBAC
     const techPatchDenied = await app.inject({
@@ -530,7 +555,11 @@ describe('OpenMechanic V1.9 Customer Companion App (/drivers), Virtual Triage, M
     });
     expect(ownerPatchMech.statusCode).toBe(200);
     expect(ownerPatchMech.json().mechanic.years_experience).toBe(12);
+    expect(ownerPatchMech.json().mechanic.is_public).toBe(false);
+    expect(ownerPatchMech.json().mechanic.accepting_requests).toBe(false);
     expect(ownerPatchMech.json().mechanic.profile.years_experience).toBe(12);
+    expect(ownerPatchMech.json().mechanic.profile.is_public).toBe(false);
+    expect(ownerPatchMech.json().mechanic.profile.accepting_requests).toBe(false);
 
     const replyReview = await app.inject({
       method: 'PATCH',

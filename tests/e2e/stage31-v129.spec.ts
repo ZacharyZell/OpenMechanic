@@ -669,7 +669,7 @@ describe('V1.29 Multi-Persona UX Clarity, Concise Front & Meta Back-Office (Z74)
           'Team & Permissions',
         );
         expect(await ownerPage.getByTestId('settings-tab-integrations').innerText()).toContain(
-          'Team Bios & Status',
+          'Reviews & Team Skills',
         );
         expect(await ownerPage.getByTestId('settings-tab-byo_integrations').innerText()).toContain(
           'Connected Apps',

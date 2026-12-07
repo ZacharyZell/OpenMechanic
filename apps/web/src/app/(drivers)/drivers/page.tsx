@@ -11,7 +11,6 @@ import {
   ShieldCheck,
   Sparkles,
   Stethoscope,
-  Users,
 } from 'lucide-react';
 import {
   SHOP_AMENITY_LABELS,
@@ -146,9 +145,9 @@ export default function DriversDirectoryPage() {
               Find Trusted Independent Shops &amp; Get Transparent Repair Ranges
             </h1>
             <p className="text-sm text-[var(--text-secondary)]">
-              Compare verified customer ratings, choose a certified technician,
-              or preview non-binding Good / Better / Best ballpark pricing
-              before booking an appointment.
+              Compare verified customer ratings, shop certifications, and
+              transparent Good / Better / Best ballpark pricing before booking an
+              appointment.
             </p>
           </div>
 
@@ -370,14 +369,16 @@ export default function DriversDirectoryPage() {
                           {shop.state_reg_number}
                         </Badge>
                       )}
-                      <Badge variant="accent" size="sm">
-                        <Users
-                          className="h-3 w-3 mr-1 inline-block"
-                          aria-hidden="true"
-                        />
-                        {shop.mechanic_count} Technician
-                        {shop.mechanic_count === 1 ? '' : 's'}
-                      </Badge>
+                      {shop.shop_certifications.length > 0 && (
+                        <Badge variant="accent" size="sm">
+                          <ShieldCheck
+                            className="h-3 w-3 mr-1 inline-block"
+                            aria-hidden="true"
+                          />
+                          {shop.shop_certifications.length} ASE Cert
+                          {shop.shop_certifications.length === 1 ? '' : 's'}
+                        </Badge>
+                      )}
                       <Badge variant="outline" size="sm">
                         {shop.bay_count} Bay{shop.bay_count === 1 ? '' : 's'}
                       </Badge>

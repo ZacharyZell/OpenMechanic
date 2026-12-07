@@ -1875,7 +1875,6 @@ export interface PublicBookingRequestInput {
   is_waiter?: boolean;
   concern_summary: string;
   notes?: string | null;
-  preferred_tech_user_id?: string | null;
   virtual_diagnosis_jsonb?: PublicVirtualDiagnosisDTO | null;
   promo_code?: string | null;
   marketing_sms_opt_in?: boolean;

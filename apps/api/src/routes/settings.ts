@@ -1130,8 +1130,8 @@ export function registerSettingsRoutes(app: FastifyInstance, ctx: AppContext): v
         const aseCerts = Array.isArray(m.ase_certifications) ? m.ase_certifications : [];
         const specialties = Array.isArray(m.specialties) ? m.specialties : [];
         const avatarColor = m.avatar_color ?? '#1D4ED8';
-        const isPublic = Boolean(m.is_public ?? false);
-        const acceptingRequests = Boolean(m.accepting_requests ?? false);
+        const isPublic = false;
+        const acceptingRequests = false;
 
         return {
           user_id: m.user_id,
@@ -1205,6 +1205,9 @@ export function registerSettingsRoutes(app: FastifyInstance, ctx: AppContext): v
         throw new ApiError(404, 'TEAM_MEMBER_NOT_FOUND', 'Team member not found in active shop');
       }
 
+      const ENFORCED_IS_PUBLIC = false;
+      const ENFORCED_ACCEPTING_REQUESTS = false;
+
       const upsertRes = await client.query(
         `INSERT INTO mechanic_profiles (
            shop_id, user_id, display_name, title, bio, years_experience,
@@ -1235,8 +1238,8 @@ export function registerSettingsRoutes(app: FastifyInstance, ctx: AppContext): v
           JSON.stringify(body.ase_certifications),
           JSON.stringify(body.specialties),
           body.avatar_color ?? '#1D4ED8',
-          body.is_public,
-          body.accepting_requests,
+          ENFORCED_IS_PUBLIC,
+          ENFORCED_ACCEPTING_REQUESTS,
         ],
       );
       const mp = upsertRes.rows[0]!;
@@ -1271,8 +1274,8 @@ export function registerSettingsRoutes(app: FastifyInstance, ctx: AppContext): v
         after: {
           user_id: userId,
           display_name: body.display_name,
-          is_public: body.is_public,
-          accepting_requests: body.accepting_requests,
+          is_public: ENFORCED_IS_PUBLIC,
+          accepting_requests: ENFORCED_ACCEPTING_REQUESTS,
         },
         ipAddress: request.ip,
       });

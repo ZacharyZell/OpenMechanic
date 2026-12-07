@@ -322,7 +322,7 @@ describe('OpenMechanic V1.10 Scheduler, Promotions, Marketing Campaigns & TCPA C
     });
     expect(putShiftRes.statusCode).toBe(200);
 
-    // Attempt to book tech during 12:00-13:30 local PST/PDT (19:00-20:30 or 20:00-21:30 UTC covers lunch)
+    // Attempt to pass preferred_tech_user_id during lunch -> fail closed 422 TECH_ASSIGNMENT_SHOP_ONLY (no schedule oracle)
     const lunchBookRes = await app.inject({
       method: 'POST',
       url: '/v1/public/book/genuine-motors/requests',
@@ -339,8 +339,8 @@ describe('OpenMechanic V1.10 Scheduler, Promotions, Marketing Campaigns & TCPA C
         preferred_tech_user_id: seed.techAId,
       },
     });
-    expect(lunchBookRes.statusCode).toBe(409);
-    expect(lunchBookRes.json().code).toBe('TECH_SLOT_UNAVAILABLE');
+    expect(lunchBookRes.statusCode).toBe(422);
+    expect(lunchBookRes.json().code).toBe('TECH_ASSIGNMENT_SHOP_ONLY');
 
     // 4. Employee time-off request & approval workflow + PTO blocking
     const ptoDate = futureUtcDateKey(8);
@@ -378,7 +378,7 @@ describe('OpenMechanic V1.10 Scheduler, Promotions, Marketing Campaigns & TCPA C
     expect(ownerApproveRes.statusCode).toBe(200);
     expect(ownerApproveRes.json().time_off.status).toBe('APPROVED');
 
-    // Booking tech on approved PTO fails with 409 TECH_SLOT_UNAVAILABLE
+    // Public booking attempting to target tech on PTO fails closed 422 TECH_ASSIGNMENT_SHOP_ONLY (no PTO oracle)
     const ptoBookRes = await app.inject({
       method: 'POST',
       url: '/v1/public/book/genuine-motors/requests',
@@ -395,8 +395,30 @@ describe('OpenMechanic V1.10 Scheduler, Promotions, Marketing Campaigns & TCPA C
         preferred_tech_user_id: seed.techAId,
       },
     });
-    expect(ptoBookRes.statusCode).toBe(409);
-    expect(ptoBookRes.json().code).toBe('TECH_SLOT_UNAVAILABLE');
+    expect(ptoBookRes.statusCode).toBe(422);
+    expect(ptoBookRes.json().code).toBe('TECH_ASSIGNMENT_SHOP_ONLY');
+
+    // Public storefront emits empty available_tech_user_ids even with lunch/PTO configured
+    const afterPtoPublicRes = await app.inject({
+      method: 'GET',
+      url: '/v1/public/drivers/shops/genuine-motors',
+    });
+    expect(afterPtoPublicRes.statusCode).toBe(200);
+    const afterPtoDetail = PublicShopDetailDTOSchema.parse(afterPtoPublicRes.json());
+    expect(afterPtoDetail.slots.every((s) => s.available_tech_user_ids.length === 0)).toBe(true);
+
+    // Internal Counter scheduler workspace still reflects approved PTO
+    const wsAfterPto = await app.inject({
+      method: 'GET',
+      url: '/v1/scheduler/workspace?days=14',
+      headers: { cookie: ownerCookie },
+    });
+    expect(wsAfterPto.statusCode).toBe(200);
+    expect(
+      wsAfterPto.json().time_off_requests.some(
+        (t: { id: string; status: string }) => t.id === ptoId && t.status === 'APPROVED',
+      ),
+    ).toBe(true);
 
     // Restore standard Mon-Fri shift for techAId without holiday/lunch issues on other days
     await app.inject({

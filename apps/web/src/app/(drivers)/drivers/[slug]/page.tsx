@@ -63,7 +63,6 @@ export default function DriverShopStorefrontPage() {
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const [selectedTechId, setSelectedTechId] = useState<string | null>(null);
   const [selectedSlotStartIso, setSelectedSlotStartIso] = useState<string>('');
   const [attachedDiagnosis, setAttachedDiagnosis] =
     useState<PublicVirtualDiagnosisDTO | null>(null);
@@ -157,12 +156,8 @@ export default function DriverShopStorefrontPage() {
 
   const filteredSlots = useMemo(() => {
     if (!detail) return [];
-    const openSlots = detail.slots.filter((s) => s.available);
-    if (!selectedTechId) return openSlots;
-    return openSlots.filter((s) =>
-      s.available_tech_user_ids.includes(selectedTechId),
-    );
-  }, [detail, selectedTechId]);
+    return detail.slots.filter((s) => s.available);
+  }, [detail]);
 
   useEffect(() => {
     if (filteredSlots.length === 0) {
@@ -178,12 +173,6 @@ export default function DriverShopStorefrontPage() {
     () =>
       filteredSlots.find((s) => s.start_iso === selectedSlotStartIso) ?? null,
     [filteredSlots, selectedSlotStartIso],
-  );
-
-  const selectedMechanic = useMemo(
-    () =>
-      detail?.mechanics.find((m) => m.user_id === selectedTechId) ?? null,
-    [detail, selectedTechId],
   );
 
   const isDoNotDrive = attachedDiagnosis?.safety_level === 'DO_NOT_DRIVE';
@@ -222,7 +211,6 @@ export default function DriverShopStorefrontPage() {
         is_waiter: isDoNotDrive ? false : isWaiter,
         concern_summary: concernSummary.trim(),
         notes: notes.trim() || null,
-        preferred_tech_user_id: selectedTechId,
         virtual_diagnosis_jsonb: attachedDiagnosis,
         promo_code: promoCode.trim().toUpperCase() || null,
         marketing_sms_opt_in: marketingOptIn,
@@ -259,7 +247,7 @@ export default function DriverShopStorefrontPage() {
         {loading ? (
           <Card density="portal" padding="lg">
             <p className="text-sm text-center text-[var(--text-muted)] py-8">
-              Loading shop storefront, certified technicians, and open bays...
+              Loading shop storefront, certifications, and open service windows...
             </p>
           </Card>
         ) : !detail ? (
@@ -392,162 +380,75 @@ export default function DriverShopStorefrontPage() {
               </div>
             </Card>
 
-            {/* Certified Mechanics Roster */}
+            {/* Anonymous Shop Certifications & Specialties */}
             <Card
               density="portal"
               padding="md"
-              data-testid="driver-mechanics-list"
+              data-testid="driver-shop-credentials"
               className="flex flex-col gap-3.5 min-w-0"
             >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="flex flex-col gap-1 min-w-0">
                   <h2 className="text-base sm:text-lg font-bold text-[var(--text-primary)] flex items-center gap-2">
                     <Wrench
-                      className="h-4 w-4 text-[var(--accent-primary)]"
+                      className="h-4 w-4 text-[var(--accent-primary)] shrink-0"
                       aria-hidden="true"
                     />
-                    <span>Choose Your Certified Mechanic (Optional)</span>
+                    <span>Shop Certifications &amp; Specialties</span>
                   </h2>
-                  <p className="text-xs text-[var(--text-secondary)]">
-                    Select a technician to filter booking slots by their
-                    live availability, or pick Any Certified Mechanic.
+                  <p className="text-xs sm:text-[13px] text-[var(--text-secondary)]">
+                    Our service desk assigns your vehicle to the best-suited
+                    certified technician and open bay based on your concern and
+                    live shop workflow.
                   </p>
                 </div>
-                {selectedMechanic && (
-                  <Badge variant="accent" size="md">
-                    Requested: {selectedMechanic.display_name}
-                  </Badge>
+                <Badge variant="accent" size="md">
+                  Shop-Discretion Dispatch
+                </Badge>
+              </div>
+
+              <div className="flex flex-col gap-2">
+                <div className="text-xs font-semibold text-[var(--text-muted)] uppercase tracking-wide">
+                  Active Team ASE Certifications
+                </div>
+                {detail.shop.shop_certifications.length > 0 ? (
+                  <div className="flex flex-wrap gap-1.5">
+                    {detail.shop.shop_certifications.map((code) => (
+                      <span
+                        key={code}
+                        title={
+                          ASE_CERT_LABELS[code as AseCertificationCode] ?? code
+                        }
+                        className="rounded-md border border-[var(--pass-solid)] bg-[var(--pass-bg)] text-[var(--pass-fg)] px-2.5 py-1 text-xs font-bold mono-code"
+                      >
+                        ASE {code.replace('MASTER_A1_A8', 'MASTER')}
+                      </span>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-xs sm:text-sm text-[var(--text-secondary)]">
+                    Full-service independent diagnostic &amp; repair facility
+                  </p>
                 )}
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                <button
-                  type="button"
-                  aria-pressed={selectedTechId === null}
-                  onClick={() => setSelectedTechId(null)}
-                  data-testid="mechanic-card-any"
-                  className={[
-                    'min-h-[64px] rounded-xl border p-3.5 text-left cursor-pointer transition-colors flex items-center justify-between gap-3',
-                    selectedTechId === null
-                      ? 'border-2 border-[var(--accent-solid)] bg-[var(--bg-surface-alt)]'
-                      : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-surface)]',
-                  ].join(' ')}
-                >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <span className="h-11 w-11 rounded-full bg-[var(--accent-solid)] text-white flex items-center justify-center shrink-0 font-bold text-sm">
-                      ANY
-                    </span>
-                    <div className="min-w-0">
-                      <div className="text-sm font-bold text-[var(--text-primary)]">
-                        Any Certified Mechanic
-                      </div>
-                      <div className="text-xs text-[var(--text-secondary)]">
-                        Earliest open bay assignment across the shop team.
-                      </div>
-                    </div>
+              {detail.shop.shop_specialties.length > 0 && (
+                <div className="flex flex-col gap-2 pt-2 border-t border-[var(--border-subtle)]">
+                  <div className="text-xs font-semibold text-[var(--text-muted)] uppercase tracking-wide">
+                    Shop Specialties
                   </div>
-                  {selectedTechId === null && (
-                    <Badge variant="accent" size="sm">
-                      Selected
-                    </Badge>
-                  )}
-                </button>
-
-                {detail.mechanics.map((mech) => {
-                  const selected = selectedTechId === mech.user_id;
-                  const initials = mech.display_name
-                    .split(/\s+/)
-                    .slice(0, 2)
-                    .map((w) => w[0]?.toUpperCase() ?? '')
-                    .join('');
-                  return (
-                    <button
-                      key={mech.user_id}
-                      type="button"
-                      disabled={!mech.accepting_requests}
-                      aria-pressed={selected}
-                      onClick={() => setSelectedTechId(mech.user_id)}
-                      data-testid={`mechanic-card-${mech.user_id}`}
-                      className={[
-                        'rounded-xl border p-3.5 text-left transition-colors flex flex-col gap-2.5 min-w-0',
-                        !mech.accepting_requests
-                          ? 'opacity-60 cursor-not-allowed border-[var(--border-subtle)] bg-[var(--bg-canvas)]'
-                          : selected
-                            ? 'cursor-pointer border-2 border-[var(--accent-solid)] bg-[var(--bg-surface-alt)]'
-                            : 'cursor-pointer border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-surface)]',
-                      ].join(' ')}
-                    >
-                      <div className="flex items-start justify-between gap-2 min-w-0">
-                        <div className="flex items-center gap-3 min-w-0">
-                          <span
-                            style={{ backgroundColor: mech.avatar_color }}
-                            className="h-11 w-11 rounded-full text-white flex items-center justify-center shrink-0 font-bold text-sm"
-                          >
-                            {initials || 'MC'}
-                          </span>
-                          <div className="min-w-0">
-                            <div className="text-sm font-bold text-[var(--text-primary)] truncate">
-                              {mech.display_name}
-                            </div>
-                            <div className="text-xs text-[var(--text-secondary)] truncate">
-                              {mech.title} · {mech.years_experience} yrs exp
-                            </div>
-                          </div>
-                        </div>
-
-                        <div className="flex flex-col items-end gap-1 shrink-0">
-                          <StarRatingBadge
-                            rating={mech.rating_summary.avg_overall}
-                            reviewCount={mech.rating_summary.review_count}
-                            size="sm"
-                          />
-                          {selected && (
-                            <Badge variant="accent" size="sm">
-                              Selected
-                            </Badge>
-                          )}
-                        </div>
-                      </div>
-
-                      {mech.bio && (
-                        <p className="text-xs text-[var(--text-secondary)] line-clamp-2">
-                          {mech.bio}
-                        </p>
-                      )}
-
-                      {mech.ase_certifications.length > 0 && (
-                        <div className="flex flex-wrap gap-1">
-                          {mech.ase_certifications.map((code) => (
-                            <span
-                              key={code}
-                              title={
-                                ASE_CERT_LABELS[code as AseCertificationCode] ??
-                                code
-                              }
-                              className="rounded-md border border-[var(--pass-solid)] bg-[var(--pass-bg)] text-[var(--pass-fg)] px-2 py-0.5 text-[11px] font-bold mono-code"
-                            >
-                              ASE {code.replace('MASTER_A1_A8', 'MASTER')}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-
-                      {mech.specialties.length > 0 && (
-                        <div className="flex flex-wrap gap-1">
-                          {mech.specialties.map((sp) => (
-                            <span
-                              key={sp}
-                              className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)]"
-                            >
-                              {sp}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {detail.shop.shop_specialties.map((sp) => (
+                      <span
+                        key={sp}
+                        className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1 text-xs font-medium text-[var(--text-secondary)]"
+                      >
+                        {sp}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
             </Card>
 
             {/* Z49: Current Shop Specials & Upcoming Closures */}
@@ -686,12 +587,11 @@ export default function DriverShopStorefrontPage() {
                   </h2>
                 </div>
                 <p className="text-sm text-[var(--text-secondary)]">
-                  {confirmation.shop_name} has logged your request
-                  {selectedMechanic
-                    ? ` with preferred technician ${selectedMechanic.display_name}`
-                    : ''}
-                  . Any attached virtual range remains non-binding until a
-                  written shop estimate is inspected and authorized.
+                  {confirmation.shop_name} has logged your request. Our shop
+                  team will assign the right certified technician and service
+                  bay and confirm shortly. Any attached virtual range remains
+                  non-binding until a written shop estimate is inspected and
+                  authorized.
                 </p>
                 <div className="rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface-alt)] p-3.5 flex flex-wrap items-center justify-between gap-2">
                   <div>
@@ -727,8 +627,8 @@ export default function DriverShopStorefrontPage() {
                       <span>Book an Open Service Window</span>
                     </h2>
                     <p className="text-xs text-[var(--text-secondary)]">
-                      Live windows computed in {detail.shop.timezone} with
-                      advisory-locked bay &amp; technician capacity.
+                      Live service windows computed in {detail.shop.timezone}{' '}
+                      from shop hours and bay availability.
                     </p>
                   </div>
                   <Badge variant="outline" size="sm" mono>
@@ -777,8 +677,8 @@ export default function DriverShopStorefrontPage() {
 
                 {filteredSlots.length === 0 ? (
                   <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4 text-xs text-[var(--text-secondary)]">
-                    No open slots remain for the selected technician. Switch to{' '}
-                    <strong>Any Certified Mechanic</strong> or call the shop.
+                    No open online service windows are currently available.
+                    Please call the shop directly.
                   </div>
                 ) : (
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
@@ -1096,9 +996,6 @@ export default function DriverShopStorefrontPage() {
                       <div className="text-xs text-[var(--text-secondary)] flex flex-wrap gap-x-3 gap-y-0.5">
                         <span>{rev.vehicle_summary}</span>
                         {rev.service_summary && <span>· {rev.service_summary}</span>}
-                        {rev.tech_display_name && (
-                          <span>· Tech: {rev.tech_display_name}</span>
-                        )}
                       </div>
 
                       {rev.comment && (

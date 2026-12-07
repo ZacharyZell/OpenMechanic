@@ -112,11 +112,14 @@ export const UpsertMechanicProfileBodySchema = z
     ase_certifications: z.array(AseCertificationCodeSchema).max(14),
     specialties: z.array(z.string().trim().min(1).max(60)).max(10),
     avatar_color: z.string().regex(/^#[0-9A-Fa-f]{6}$/).optional(),
-    is_public: z.boolean(),
-    accepting_requests: z.boolean(),
+    is_public: z.boolean().optional().default(false),
+    accepting_requests: z.boolean().optional().default(false),
   })
   .strict();
 export type UpsertMechanicProfileBody = z.infer<typeof UpsertMechanicProfileBodySchema>;
+
+export const TechAssignmentPolicySchema = z.literal('SHOP_DISCRETION');
+export type TechAssignmentPolicy = z.infer<typeof TechAssignmentPolicySchema>;
 
 export const PublicCustomerReviewDTOSchema = z
   .object({
@@ -192,6 +195,9 @@ export const PublicShopDirectoryItemDTOSchema = z
     logo_url: z.string().nullable(),
     distance_miles: z.number().nonnegative().nullable(),
     mechanic_count: z.number().int().nonnegative(),
+    shop_certifications: z.array(AseCertificationCodeSchema).optional().default([]),
+    shop_specialties: z.array(z.string().min(1)).optional().default([]),
+    tech_assignment_policy: TechAssignmentPolicySchema.optional().default('SHOP_DISCRETION'),
     avg_overall_rating: z.number().min(1).max(5).nullable(),
     verified_review_count: z.number().int().nonnegative(),
   })

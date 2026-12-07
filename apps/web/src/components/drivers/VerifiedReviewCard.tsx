@@ -121,9 +121,6 @@ export function VerifiedReviewCard({ token }: VerifiedReviewCardProps) {
           </div>
           <p className="text-xs text-[var(--text-secondary)] mt-0.5">
             {eligibility.vehicle_summary}
-            {eligibility.tech_display_name
-              ? ` · Serviced by ${eligibility.tech_display_name}`
-              : ''}
           </p>
         </div>
       </div>

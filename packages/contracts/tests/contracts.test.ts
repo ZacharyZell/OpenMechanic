@@ -951,7 +951,10 @@ describe('@openmechanic/contracts', () => {
           business_hours: { mon: '08:00-17:30' },
           logo_url: null,
           distance_miles: null,
-          mechanic_count: 2,
+          mechanic_count: 0,
+          shop_certifications: ['A5', 'L1'],
+          shop_specialties: ['Brakes'],
+          tech_assignment_policy: 'SHOP_DISCRETION',
           avg_overall_rating: 4.9,
           verified_review_count: 10,
         },
@@ -977,8 +980,50 @@ describe('@openmechanic/contracts', () => {
           },
         ],
       });
+      expect(detail.shop.mechanic_count).toBe(0);
+      expect(detail.shop.shop_certifications).toEqual(['A5', 'L1']);
+      expect(detail.shop.shop_specialties).toEqual(['Brakes']);
+      expect(detail.shop.tech_assignment_policy).toBe('SHOP_DISCRETION');
       expect(detail.specials).toHaveLength(1);
       expect(detail.upcoming_closures).toHaveLength(1);
+
+      const defaultedDirectoryShop = PublicShopDetailDTOSchema.parse({
+        shop: {
+          shop_id: SHOP_ID,
+          public_slug: 'bayshore-service',
+          name: 'Bayshore Service',
+          phone: '+14085550100',
+          address: '101 Main St, San Jose, CA 95112',
+          state_code: 'CA',
+          compliance_profile: 'CA_BAR',
+          state_reg_label: 'BAR ARD #',
+          state_reg_number: 'ARD00123456',
+          warranty_terms_text: '24 months / 24,000 miles',
+          timezone: 'America/Los_Angeles',
+          bay_count: 4,
+          amenities: [],
+          business_hours: { mon: '08:00-17:30' },
+          logo_url: null,
+          distance_miles: null,
+          mechanic_count: 0,
+          avg_overall_rating: null,
+          verified_review_count: 0,
+        },
+        mechanics: [],
+        review_breakdown: {
+          overall_avg: null,
+          communication_avg: null,
+          transparency_avg: null,
+          workmanship_avg: null,
+          timeliness_avg: null,
+          total_reviews: 0,
+        },
+        reviews: [],
+        slots: [],
+      });
+      expect(defaultedDirectoryShop.shop.shop_certifications).toEqual([]);
+      expect(defaultedDirectoryShop.shop.shop_specialties).toEqual([]);
+      expect(defaultedDirectoryShop.shop.tech_assignment_policy).toBe('SHOP_DISCRETION');
 
       // 2026-11-27T05:30:00Z is 21:30 PT (quiet hours) and 2026-11-27T18:30:00Z is 10:30 PT (legal)
       const quietInstant = new Date('2026-11-27T05:30:00Z');

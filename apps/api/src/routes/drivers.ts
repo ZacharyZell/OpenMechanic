@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
+import type { PoolClient } from 'pg';
 import { z } from 'zod';
 import {
   AseCertificationCodeSchema,
+  AseCertificationCodeValues,
   ComplianceProfileSchema,
   NhtsaVehicleProvider,
   PublicCustomerReviewDTOSchema,
@@ -17,7 +19,6 @@ import {
   evaluateVirtualSymptomTriage,
   findDriverSymptomRule,
   formatPromoBadge,
-  isTechScheduledForWindow,
   normalizeVin,
   parseTimeToMinutes,
   toPublicVirtualDiagnosisDTO,
@@ -28,7 +29,6 @@ import {
   type PromoDiscountType,
   type PublicCustomerReviewDTO,
   type PublicDriverSlot,
-  type PublicMechanicProfileDTO,
   type PublicShopDirectoryItemDTO,
   type PublicShopSpecialDTO,
   type ShopAmenity,
@@ -41,12 +41,7 @@ import {
 import { ApiError } from '../auth.js';
 import { runTenantTx, type AppContext } from '../db.js';
 import { loadShopPricingContext, toSafeNumber } from '../financial-service.js';
-import {
-  loadSchedulerContextForShop,
-  type LoadedApprovedTimeOff,
-  type LoadedEmployeeWeeklyShift,
-  type LoadedSchedulerException,
-} from './scheduler.js';
+import type { LoadedSchedulerException } from './scheduler.js';
 import { buildShopLogoUrl } from './settings.js';
 
 const DEFAULT_BUSINESS_HOURS: Record<string, string | null> = {
@@ -128,6 +123,87 @@ function sanitizeAseCerts(raw: unknown): AseCertificationCode[] {
     }
   }
   return out;
+}
+
+/**
+ * Rolls up active staff ASE certifications and specialties into anonymous shop-level arrays.
+ */
+export function aggregateAnonymousShopCredentials(
+  rows: Array<{ ase_certifications?: unknown; specialties?: unknown }>,
+): {
+  shop_certifications: AseCertificationCode[];
+  shop_specialties: string[];
+} {
+  const certSet = new Set<AseCertificationCode>();
+  const specialtyMap = new Map<string, string>();
+
+  for (const row of rows) {
+    for (const cert of sanitizeAseCerts(row.ase_certifications)) {
+      certSet.add(cert);
+    }
+    if (Array.isArray(row.specialties)) {
+      for (const item of row.specialties) {
+        const trimmed = typeof item === 'string' ? item.trim() : '';
+        if (!trimmed) continue;
+        const key = trimmed.toLowerCase();
+        if (!specialtyMap.has(key)) {
+          specialtyMap.set(key, trimmed);
+        }
+      }
+    }
+  }
+
+  const shop_certifications = AseCertificationCodeValues.filter((c) => certSet.has(c));
+  const shop_specialties = Array.from(specialtyMap.values())
+    .sort((a, b) => a.localeCompare(b))
+    .slice(0, 24);
+
+  return { shop_certifications, shop_specialties };
+}
+
+function formatExceptionTimeHhMm(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  const match = /^(\d{2}:\d{2})/.exec(trimmed);
+  return match ? match[1]! : trimmed;
+}
+
+/**
+ * Loads shop-level holiday closures and modified hours without querying individual tech shifts or PTO.
+ */
+export async function loadShopExceptionsForPublicSlots(client: PoolClient): Promise<{
+  exceptions: LoadedSchedulerException[];
+  exceptionsByDate: Map<string, LoadedSchedulerException>;
+}> {
+  const excRes = await client.query<{
+    id: string;
+    shop_id: string;
+    exception_date: string;
+    exception_type: 'CLOSED' | 'MODIFIED_HOURS';
+    open_time: string | null;
+    close_time: string | null;
+    label: string;
+    notes: string | null;
+    created_by_user_id: string | null;
+    created_at: string;
+    updated_at: string;
+  }>(
+    `SELECT id, shop_id, exception_date::text AS exception_date, exception_type,
+            open_time::text AS open_time, close_time::text AS close_time,
+            label, notes, created_by_user_id, created_at, updated_at
+     FROM shop_schedule_exceptions
+     ORDER BY exception_date ASC`,
+  );
+
+  const exceptions: LoadedSchedulerException[] = excRes.rows.map((e) => ({
+    ...e,
+    open_time: formatExceptionTimeHhMm(e.open_time),
+    close_time: formatExceptionTimeHhMm(e.close_time),
+    created_at: new Date(e.created_at).toISOString(),
+    updated_at: new Date(e.updated_at).toISOString(),
+  }));
+  const exceptionsByDate = new Map(exceptions.map((e) => [e.exception_date, e]));
+  return { exceptions, exceptionsByDate };
 }
 
 function sanitizeComplianceProfile(raw: unknown): ComplianceProfile {
@@ -215,13 +291,8 @@ export function buildDriverSlotsForShop(input: {
     scheduled_start: string;
     scheduled_end: string;
     status: string;
-    tech_user_id?: string | null;
-    preferred_tech_user_id?: string | null;
   }>;
-  acceptingTechIds: string[];
   scheduleExceptionsByDate?: Map<string, LoadedSchedulerException>;
-  shiftsByUser?: Map<string, Map<number, LoadedEmployeeWeeklyShift>>;
-  approvedTimeOffByUser?: Map<string, LoadedApprovedTimeOff[]>;
   now?: Date;
 }): PublicDriverSlot[] {
   const now = input.now ?? new Date();
@@ -296,32 +367,6 @@ export function buildDriverSlotsForShop(input: {
       });
 
       const availableBays = Math.max(0, bayCap - overlapping.length);
-      const busyTechIds = new Set<string>();
-      for (const appt of overlapping) {
-        if (appt.tech_user_id) busyTechIds.add(appt.tech_user_id);
-        if (appt.preferred_tech_user_id) busyTechIds.add(appt.preferred_tech_user_id);
-      }
-
-      const availableTechIds =
-        availableBays > 0
-          ? input.acceptingTechIds.filter((id) => {
-              if (busyTechIds.has(id)) return false;
-              const userShifts = input.shiftsByUser?.get(id);
-              const userTimeOff = input.approvedTimeOffByUser?.get(id) ?? [];
-              const onPto = userTimeOff.some(
-                (pto) => dateKey >= pto.start_date && dateKey <= pto.end_date,
-              );
-              const hasExplicitSchedule = Boolean(userShifts && userShifts.size > 0);
-              const daySchedule = userShifts?.get(dayParts.dow) ?? null;
-              return isTechScheduledForWindow({
-                hasExplicitSchedule,
-                daySchedule,
-                slotStartMin: startMin,
-                slotEndMin: startMin + 90,
-                onApprovedTimeOff: onPto,
-              });
-            })
-          : [];
 
       const isoStart = startDate.toISOString();
       const isoEnd = endDate.toISOString();
@@ -348,7 +393,7 @@ export function buildDriverSlotsForShop(input: {
           day_label: dayLabel,
           available_bays: availableBays,
           available: availableBays > 0,
-          available_tech_user_ids: availableTechIds,
+          available_tech_user_ids: [],
         }),
       );
     }
@@ -451,6 +496,16 @@ export function registerDriverRoutes(
         continue;
       }
 
+      const credentials = await runTenantTx(ctx, row.shop_id, 'portal_guest', async (client) => {
+        const res = await client.query<{ ase_certifications: unknown; specialties: unknown }>(
+          `SELECT mp.ase_certifications, mp.specialties
+           FROM mechanic_profiles mp
+           JOIN users u ON u.id = mp.user_id
+           WHERE u.is_active = true`,
+        );
+        return aggregateAnonymousShopCredentials(res.rows);
+      });
+
       shops.push(
         PublicShopDirectoryItemDTOSchema.parse({
           shop_id: row.shop_id,
@@ -472,7 +527,10 @@ export function registerDriverRoutes(
             row.distance_miles !== null && row.distance_miles !== undefined
               ? Number(Number(row.distance_miles).toFixed(1))
               : null,
-          mechanic_count: Number(row.mechanic_count ?? 0),
+          mechanic_count: 0,
+          shop_certifications: credentials.shop_certifications,
+          shop_specialties: credentials.shop_specialties,
+          tech_assignment_policy: 'SHOP_DISCRETION',
           avg_overall_rating:
             row.avg_overall_rating !== null && row.avg_overall_rating !== undefined
               ? Number(row.avg_overall_rating)
@@ -522,24 +580,16 @@ export function registerDriverRoutes(
     const businessHours = sanitizeBusinessHours(shopRow.business_hours_jsonb);
 
     const detail = await runTenantTx(ctx, shopRow.shop_id, 'portal_guest', async (client) => {
-      const mechRes = await client.query<{
-        user_id: string;
-        display_name: string;
-        title: string;
-        bio: string | null;
-        years_experience: number;
+      const credRes = await client.query<{
         ase_certifications: unknown;
         specialties: unknown;
-        avatar_color: string;
-        accepting_requests: boolean;
       }>(
-        `SELECT mp.user_id, mp.display_name, mp.title, mp.bio, mp.years_experience,
-                mp.ase_certifications, mp.specialties, mp.avatar_color, mp.accepting_requests
+        `SELECT mp.ase_certifications, mp.specialties
          FROM mechanic_profiles mp
          JOIN users u ON u.id = mp.user_id
-         WHERE mp.is_public = true AND u.is_active = true
-         ORDER BY mp.years_experience DESC, mp.display_name ASC`,
+         WHERE u.is_active = true`,
       );
+      const credentials = aggregateAnonymousShopCredentials(credRes.rows);
 
       const shopAggRes = await client.query<{
         total_reviews: string;
@@ -560,58 +610,8 @@ export function registerDriverRoutes(
       );
       const sAgg = shopAggRes.rows[0];
 
-      const techAggRes = await client.query<{
-        tech_user_id: string;
-        review_count: string;
-        avg_overall: string | null;
-        avg_communication: string | null;
-        avg_transparency: string | null;
-        avg_workmanship: string | null;
-        avg_timeliness: string | null;
-      }>(
-        `SELECT tech_user_id,
-                count(*) AS review_count,
-                ROUND(AVG(overall_rating)::numeric, 2) AS avg_overall,
-                ROUND(AVG(communication_rating)::numeric, 2) AS avg_communication,
-                ROUND(AVG(transparency_rating)::numeric, 2) AS avg_transparency,
-                ROUND(AVG(workmanship_rating)::numeric, 2) AS avg_workmanship,
-                ROUND(AVG(timeliness_rating)::numeric, 2) AS avg_timeliness
-         FROM customer_reviews
-         WHERE is_published = true AND is_verified_ro = true AND tech_user_id IS NOT NULL
-         GROUP BY tech_user_id`,
-      );
-      const techAggMap = new Map(techAggRes.rows.map((r) => [r.tech_user_id, r]));
-
-      const mechanics: PublicMechanicProfileDTO[] = mechRes.rows.map((m) => {
-        const agg = techAggMap.get(m.user_id);
-        const specialties = Array.isArray(m.specialties)
-          ? m.specialties.map((s) => String(s).trim()).filter(Boolean)
-          : [];
-        return {
-          user_id: m.user_id,
-          display_name: m.display_name,
-          title: m.title,
-          bio: m.bio,
-          years_experience: Number(m.years_experience),
-          ase_certifications: sanitizeAseCerts(m.ase_certifications),
-          specialties,
-          avatar_color: m.avatar_color,
-          accepting_requests: Boolean(m.accepting_requests),
-          rating_summary: {
-            avg_overall: agg?.avg_overall ? Number(agg.avg_overall) : null,
-            avg_communication: agg?.avg_communication ? Number(agg.avg_communication) : null,
-            avg_transparency: agg?.avg_transparency ? Number(agg.avg_transparency) : null,
-            avg_workmanship: agg?.avg_workmanship ? Number(agg.avg_workmanship) : null,
-            avg_timeliness: agg?.avg_timeliness ? Number(agg.avg_timeliness) : null,
-            review_count: agg ? Number(agg.review_count) : 0,
-          },
-        };
-      });
-
       const reviewsRes = await client.query<{
         id: string;
-        tech_user_id: string | null;
-        tech_display_name: string | null;
         overall_rating: number;
         communication_rating: number;
         transparency_rating: number;
@@ -625,13 +625,12 @@ export function registerDriverRoutes(
         shop_responded_at: string | null;
         created_at: string;
       }>(
-        `SELECT cr.id, cr.tech_user_id, mp.display_name AS tech_display_name,
+        `SELECT cr.id,
                 cr.overall_rating, cr.communication_rating, cr.transparency_rating,
                 cr.workmanship_rating, cr.timeliness_rating,
                 cr.reviewer_display_name, cr.vehicle_summary, cr.service_summary,
                 cr.comment, cr.shop_response_text, cr.shop_responded_at, cr.created_at
          FROM customer_reviews cr
-         LEFT JOIN mechanic_profiles mp ON mp.shop_id = cr.shop_id AND mp.user_id = cr.tech_user_id
          WHERE cr.is_published = true AND cr.is_verified_ro = true
          ORDER BY cr.created_at DESC
          LIMIT 25`,
@@ -640,8 +639,8 @@ export function registerDriverRoutes(
       const reviews: PublicCustomerReviewDTO[] = reviewsRes.rows.map((r) =>
         PublicCustomerReviewDTOSchema.parse({
           id: r.id,
-          tech_user_id: r.tech_user_id,
-          tech_display_name: r.tech_display_name,
+          tech_user_id: null,
+          tech_display_name: null,
           overall_rating: Number(r.overall_rating),
           communication_rating: Number(r.communication_rating),
           transparency_rating: Number(r.transparency_rating),
@@ -664,29 +663,21 @@ export function registerDriverRoutes(
         scheduled_start: string;
         scheduled_end: string;
         status: string;
-        tech_user_id: string | null;
-        preferred_tech_user_id: string | null;
       }>(
-        `SELECT scheduled_start, scheduled_end, status, tech_user_id, preferred_tech_user_id
+        `SELECT scheduled_start, scheduled_end, status
          FROM appointments
          WHERE scheduled_end >= now()
            AND scheduled_start <= now() + interval '21 days'`,
       );
 
-      const schedulerCtx = await loadSchedulerContextForShop(client);
-      const acceptingTechIds = mechanics
-        .filter((m) => m.accepting_requests)
-        .map((m) => m.user_id);
+      const schedulerCtx = await loadShopExceptionsForPublicSlots(client);
 
       const slots = buildDriverSlotsForShop({
         timezone: shopRow.timezone,
         bayCount,
         businessHours,
         existingAppointments: apptRes.rows,
-        acceptingTechIds,
         scheduleExceptionsByDate: schedulerCtx.exceptionsByDate,
-        shiftsByUser: schedulerCtx.shiftsByUser,
-        approvedTimeOffByUser: schedulerCtx.approvedTimeOffByUser,
       });
 
       const promoRes = await client.query<{
@@ -775,11 +766,14 @@ export function registerDriverRoutes(
             shopRow.logo_updated_at,
           ),
           distance_miles: null,
-          mechanic_count: mechanics.length,
+          mechanic_count: 0,
+          shop_certifications: credentials.shop_certifications,
+          shop_specialties: credentials.shop_specialties,
+          tech_assignment_policy: 'SHOP_DISCRETION',
           avg_overall_rating: sAgg?.overall_avg ? Number(sAgg.overall_avg) : null,
           verified_review_count: totalReviews,
         },
-        mechanics,
+        mechanics: [],
         review_breakdown: {
           overall_avg: sAgg?.overall_avg ? Number(sAgg.overall_avg) : null,
           communication_avg: sAgg?.comm_avg ? Number(sAgg.comm_avg) : null,

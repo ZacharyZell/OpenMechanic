@@ -463,14 +463,19 @@ export default function ScheduleAndCommsPage() {
         data-testid="online-booking-requests-panel"
       >
         <CardHeader className="mb-0">
-          <div className="flex items-center gap-2">
-            <Globe
-              className="h-4 w-4 text-[var(--accent-primary)]"
-              aria-hidden="true"
-            />
-            <CardTitle>
-              Online Booking Requests ({requestedBookings.length})
-            </CardTitle>
+          <div>
+            <div className="flex items-center gap-2">
+              <Globe
+                className="h-4 w-4 text-[var(--accent-primary)]"
+                aria-hidden="true"
+              />
+              <CardTitle>
+                Online Booking Requests ({requestedBookings.length})
+              </CardTitle>
+            </div>
+            <p className="text-xs text-[var(--text-secondary)] mt-0.5">
+              Public booking requests arrive without technician selection — assign bays and technicians internally at shop discretion.
+            </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             {publicSlug && (
@@ -511,11 +516,6 @@ export default function ScheduleAndCommsPage() {
                       {req.is_waiter && (
                         <Badge variant="monitor" solid size="sm">
                           WAITER
-                        </Badge>
-                      )}
-                      {req.preferred_tech_name && (
-                        <Badge variant="accent" size="sm">
-                          Tech Req: {req.preferred_tech_name}
                         </Badge>
                       )}
                       {req.safety_triage_level && (
@@ -773,9 +773,13 @@ export default function ScheduleAndCommsPage() {
                           WAITER
                         </Badge>
                       )}
-                      {appt.preferred_tech_name && (
-                        <Badge variant="accent" size="sm">
-                          Tech Req: {appt.preferred_tech_name}
+                      {appt.tech_name && (
+                        <Badge
+                          variant="outline"
+                          size="sm"
+                          data-testid={`appt-assigned-tech-${appt.id}`}
+                        >
+                          Assigned: {appt.tech_name}
                         </Badge>
                       )}
                       {appt.safety_triage_level && (

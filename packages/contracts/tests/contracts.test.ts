@@ -4,6 +4,10 @@ import {
   ApplyRoPromoBodySchema,
   AuthorizedTeardownMetaSchema,
   CommitCycleCountBodySchema,
+  CommitTimecardScanBodySchema,
+  CommitTimecardScanResponseSchema,
+  ExportTimecardScanBodySchema,
+  TimecardScanResponseSchema,
   CreateCampaignBodySchema,
   CreateJobIntelPlaybookBodySchema,
   CreateMarketplaceOrderBodySchema,
@@ -2025,6 +2029,95 @@ describe('@openmechanic/contracts', () => {
       });
       expect(plateBody.state_code).toBe('CA');
       expect(plateBody.mode).toBe('LIVE');
+    });
+  });
+
+  describe('V1.31 Paper Time Card Scanner & Digital Timecard Contracts', () => {
+    it('validates TimecardScanResponseSchema, CommitTimecardScanBodySchema, and ExportTimecardScanBodySchema', () => {
+      const SCAN_USER_ID = '11111111-1111-4111-8111-111111111111';
+      const scan = TimecardScanResponseSchema.parse({
+        ocr_provider: 'apple_vision',
+        ocr_warnings: [],
+        employee_name_detected: 'Alex Rivera',
+        matched_user_id: SCAN_USER_ID,
+        week_start_date: '2026-11-30',
+        rounding_mode: 'none',
+        overtime_rule: 'ca_daily_8h',
+        days: [
+          {
+            date: '2026-11-30',
+            day_label: 'Mon 11/30',
+            am_in: '08:02',
+            lunch_out: '12:01',
+            lunch_in: '12:31',
+            pm_out: '17:00',
+            confidence: 'high',
+            needs_review: false,
+          },
+        ],
+      });
+      expect(scan.days[0]?.review_reason).toBeNull();
+
+      const commitBody = CommitTimecardScanBodySchema.parse({
+        user_id: SCAN_USER_ID,
+        week_start_date: '2026-11-30',
+        days: [
+          {
+            date: '2026-11-30',
+            am_in: '08:00',
+            lunch_out: '12:00',
+            lunch_in: '12:30',
+            pm_out: '17:00',
+          },
+        ],
+      });
+      expect(commitBody.rounding_mode).toBe('none');
+      expect(commitBody.overtime_rule).toBe('ca_daily_8h');
+      expect(commitBody.replace_existing).toBe(false);
+
+      expect(() =>
+        CommitTimecardScanBodySchema.parse({
+          user_id: SCAN_USER_ID,
+          week_start_date: '2026-11-30',
+          days: [
+            {
+              date: '2026-11-30',
+              am_in: '08:00',
+              lunch_out: '12:30',
+              lunch_in: '12:00',
+              pm_out: '17:00',
+            },
+          ],
+        }),
+      ).toThrow();
+
+      expect(() =>
+        ExportTimecardScanBodySchema.parse({
+          format: 'xlsx',
+          week_start_date: '2026-02-30',
+          days: [
+            {
+              date: '2026-02-30',
+              am_in: null,
+              lunch_out: null,
+              lunch_in: null,
+              pm_out: null,
+            },
+          ],
+        }),
+      ).toThrow();
+
+      const commitResp = CommitTimecardScanResponseSchema.parse({
+        user_id: SCAN_USER_ID,
+        week_start_date: '2026-11-30',
+        committed_days: 1,
+        inserted_entries_count: 3,
+        replaced_entries_count: 0,
+        total_net_minutes: 510,
+        total_lunch_minutes: 30,
+        entry_ids: [SCAN_USER_ID],
+      });
+      expect(commitResp.inserted_entries_count).toBe(3);
     });
   });
 });

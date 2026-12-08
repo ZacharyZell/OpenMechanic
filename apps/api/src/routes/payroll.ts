@@ -6,9 +6,12 @@ import {
   BookkeeperCreateTimeEntryBodySchema,
   BookkeeperPatchTimeEntryBodySchema,
   CommissionTierSchema,
+  CommitTimecardScanBodySchema,
+  CommitTimecardScanResponseSchema,
   CreatePayrollPeriodBodySchema,
   DecisionPtoRequestBodySchema,
   EfficiencyTierSchema,
+  ExportTimecardScanBodySchema,
   PAYROLL_STATUTORY_DISCLAIMER,
   PayPlanTypeSchema,
   PayrollExportFormatSchema,
@@ -25,6 +28,10 @@ import {
   SelfServiceStubJobLineSchema,
   ShopPayrollSettingsSchema,
   ShopPayrollV126SettingsSchema,
+  TimecardCalendarDateSchema,
+  TimecardOvertimeRuleSchema,
+  TimecardRoundingModeSchema,
+  TimecardScanResponseSchema,
   UpdateShopPayrollV126SettingsBodySchema,
   UpsertEmployeePayPlansBodySchema,
   UpsertEmployeePtoProfilesBodySchema,
@@ -49,12 +56,14 @@ import {
 import {
   calculateCommissionMetrics,
   calculateEmployeePayrollLine,
+  calculateTimecardWeek,
   computeJan1SickReset,
   computeMonFriWeekAndPayday,
   computeWeeklyVacationAccrualMinutes,
   formatCentsAsDollars,
   formatHundredthsAsDecimal,
   formatMinutesAsDecimalHours,
+  formatMinutesToHhMm,
   hoursToHundredths,
   maxBigInt,
   mulDivHalfUp,
@@ -69,6 +78,12 @@ import { requireAnyPermission, requirePermission } from '../lib/permissions.js';
 import { runTenantTx, type AppContext } from '../db.js';
 import { toBigInt, toSafeNumber } from '../financial-service.js';
 import { serializeCsvRfc4180 } from '../lib/csv.js';
+import {
+  MAX_TIMECARD_IMAGE_BYTES,
+  scanTimecardImage,
+  validateTimecardImageBuffer,
+} from '../lib/timecard-ocr.js';
+import { buildTimecardCsvString, buildTimecardXlsxBuffer } from '../lib/timecard-xlsx.js';
 import {
   ensureEmployeePtoProfileRow,
   listShopPtoProfiles,
@@ -3820,5 +3835,427 @@ export function registerPayrollRoutes(app: FastifyInstance, ctx: AppContext): vo
     }
 
     return reply.send(out.payload);
+  });
+
+  // ============================================================================
+  // 10. V1.31 Paper Time Card Photo Scanner, Digital Workbook Export & Commit
+  // ============================================================================
+  app.post('/v1/payroll/timecard-scanner/scan', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+    requireAnyPermission(session, ['payroll.run_approve', 'accounting.closeout_tax']);
+
+    let imageBuffer: Buffer | null = null;
+    let rawWeekStart: string | undefined;
+    let rawRoundingMode: string | undefined;
+    let rawOvertimeRule: string | undefined;
+
+    if (request.isMultipart()) {
+      try {
+        for await (const part of request.parts({
+          limits: { fileSize: MAX_TIMECARD_IMAGE_BYTES + 4096, files: 1 },
+        })) {
+          if (part.type === 'file') {
+            if (!imageBuffer) {
+              imageBuffer = await part.toBuffer();
+            } else {
+              await part.toBuffer();
+            }
+          } else if (part.fieldname === 'week_start_date') {
+            rawWeekStart = typeof part.value === 'string' ? part.value.trim() : undefined;
+          } else if (part.fieldname === 'rounding_mode') {
+            rawRoundingMode = typeof part.value === 'string' ? part.value.trim() : undefined;
+          } else if (part.fieldname === 'overtime_rule') {
+            rawOvertimeRule = typeof part.value === 'string' ? part.value.trim() : undefined;
+          }
+        }
+      } catch (err) {
+        const fastifyErr = err as { code?: string; statusCode?: number };
+        if (fastifyErr.code === 'FST_REQ_FILE_TOO_LARGE' || fastifyErr.statusCode === 413) {
+          throw new ApiError(413, 'IMAGE_TOO_LARGE', 'Timecard photo exceeds the 12 MB upload limit');
+        }
+        throw err;
+      }
+    } else {
+      const body = (request.body ?? {}) as {
+        data_url?: string;
+        image_base64?: string;
+        week_start_date?: string;
+        rounding_mode?: string;
+        overtime_rule?: string;
+      };
+      rawWeekStart = typeof body.week_start_date === 'string' ? body.week_start_date.trim() : undefined;
+      rawRoundingMode = typeof body.rounding_mode === 'string' ? body.rounding_mode.trim() : undefined;
+      rawOvertimeRule = typeof body.overtime_rule === 'string' ? body.overtime_rule.trim() : undefined;
+      const rawB64 =
+        typeof body.data_url === 'string' && body.data_url.includes(',')
+          ? body.data_url.split(',').slice(1).join(',')
+          : typeof body.image_base64 === 'string'
+            ? body.image_base64
+            : '';
+      if (rawB64.trim()) {
+        imageBuffer = Buffer.from(rawB64.trim(), 'base64');
+      }
+    }
+
+    if (!imageBuffer) {
+      throw new ApiError(400, 'INVALID_IMAGE', 'Multipart timecard photo file is required');
+    }
+    const detected = validateTimecardImageBuffer(imageBuffer);
+
+    const roundingMode = TimecardRoundingModeSchema.parse(rawRoundingMode || 'none');
+    const overtimeRule = TimecardOvertimeRuleSchema.parse(rawOvertimeRule || 'ca_daily_8h');
+    const explicitWeekStart = rawWeekStart
+      ? TimecardCalendarDateSchema.parse(rawWeekStart)
+      : null;
+
+    const contextMeta = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const clock = await loadShopClock(client, session.shopId);
+      const { settings } = await loadShopPayrollSettings(client, session.shopId);
+      const win = computeMonFriWeekAndPayday(
+        explicitWeekStart || clock.localToday,
+        settings.payday_offset_days,
+      );
+      const users = await listActiveUsersWithPlans(client, session.shopId);
+      return {
+        weekStartYmd: win.periodStartYmd,
+        employees: users.map((u) => ({ user_id: u.user_id, full_name: u.full_name })),
+      };
+    });
+
+    const scanResult = await scanTimecardImage({
+      imageBuf: imageBuffer,
+      detected,
+      weekStartYmd: contextMeta.weekStartYmd,
+      roundingMode,
+      overtimeRule,
+      config: ctx.config,
+      geminiFetchFn: ctx.geminiFetchFn,
+    });
+
+    let matchedUserId: string | null = null;
+    if (scanResult.employee_name_detected) {
+      const needle = scanResult.employee_name_detected.trim().toLowerCase();
+      const exact = contextMeta.employees.find((e) => e.full_name.trim().toLowerCase() === needle);
+      if (exact) {
+        matchedUserId = exact.user_id;
+      } else if (needle.length >= 3) {
+        const partials = contextMeta.employees.filter((e) => {
+          const hay = e.full_name.trim().toLowerCase();
+          return hay.includes(needle) || needle.includes(hay);
+        });
+        if (partials.length === 1) {
+          matchedUserId = partials[0]!.user_id;
+        }
+      }
+    }
+
+    return reply.send(
+      TimecardScanResponseSchema.parse({
+        ocr_provider: scanResult.ocr_provider,
+        ocr_warnings: scanResult.ocr_warnings,
+        employee_name_detected: scanResult.employee_name_detected,
+        matched_user_id: matchedUserId,
+        week_start_date: contextMeta.weekStartYmd,
+        rounding_mode: roundingMode,
+        overtime_rule: overtimeRule,
+        days: scanResult.days,
+      }),
+    );
+  });
+
+  app.post('/v1/payroll/timecard-scanner/export', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+    requireAnyPermission(session, ['payroll.run_approve', 'accounting.closeout_tax']);
+    const body = ExportTimecardScanBodySchema.parse(request.body ?? {});
+
+    const calc = calculateTimecardWeek(body.days, body.rounding_mode, body.overtime_rule);
+    if (calc.hasValidationErrors) {
+      const firstErr = calc.days.find((d) => d.validationError)?.validationError;
+      throw new ApiError(400, 'INVALID_TIMECARD_ROW', firstErr ?? 'Invalid timecard punch timestamps');
+    }
+
+    const safeDate = body.week_start_date.replace(/[^a-zA-Z0-9._-]/g, '');
+    const exportInput = {
+      employeeName: body.employee_name,
+      weekStartDate: body.week_start_date,
+      roundingMode: body.rounding_mode,
+      overtimeRule: body.overtime_rule,
+      days: body.days,
+    };
+
+    if (body.format === 'csv') {
+      const csvText = buildTimecardCsvString(exportInput);
+      return reply
+        .header('Content-Type', 'text/csv; charset=utf-8')
+        .header('Content-Disposition', `attachment; filename="openmechanic-timecard-${safeDate}.csv"`)
+        .send(csvText);
+    }
+
+    const xlsxBuf = buildTimecardXlsxBuffer(exportInput);
+    return reply
+      .header(
+        'Content-Type',
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      )
+      .header('Content-Disposition', `attachment; filename="openmechanic-timecard-${safeDate}.xlsx"`)
+      .send(xlsxBuf);
+  });
+
+  app.post('/v1/payroll/timecard-scanner/commit', async (request, reply) => {
+    const session = requireAuth(request, ctx.config);
+    requireAnyPermission(session, ['payroll.run_approve', 'accounting.closeout_tax']);
+    const body = CommitTimecardScanBodySchema.parse(request.body ?? {});
+
+    const calc = calculateTimecardWeek(body.days, body.rounding_mode, body.overtime_rule);
+    if (calc.hasValidationErrors) {
+      const firstErr = calc.days.find((d) => d.validationError)?.validationError;
+      throw new ApiError(400, 'INVALID_TIMECARD_ROW', firstErr ?? 'Invalid timecard punch timestamps');
+    }
+
+    const workedDays = calc.days.filter(
+      (d) => d.hasWorkedShift && d.amInMinutes !== null && d.pmOutMinutes !== null,
+    );
+
+    const committed = await runTenantTx(ctx, session.shopId, session.userId, async (client) => {
+      const empRes = await client.query<{ user_id: string }>(
+        `SELECT usr.user_id
+         FROM user_shop_roles usr
+         JOIN users u ON u.id = usr.user_id
+         WHERE usr.shop_id = $1 AND usr.user_id = $2 AND u.is_active = true AND usr.is_active = true
+         LIMIT 1`,
+        [session.shopId, body.user_id],
+      );
+      if (!empRes.rows[0]) {
+        throw new ApiError(404, 'EMPLOYEE_NOT_FOUND', 'Employee is not active in this shop');
+      }
+
+      const clock = await loadShopClock(client, session.shopId);
+      const workedDates = Array.from(new Set(workedDays.map((d) => d.date)));
+
+      interface ResolvedDayTimestamps {
+        day: (typeof workedDays)[number];
+        rawNote: string;
+        amInTs: string;
+        lunchOutTs: string | null;
+        lunchInTs: string | null;
+        pmOutTs: string;
+      }
+
+      const resolvedDays: ResolvedDayTimestamps[] = [];
+      for (const day of workedDays) {
+        const amInHhMm = formatMinutesToHhMm(day.amInMinutes!);
+        const pmOutHhMm = formatMinutesToHhMm(day.pmOutMinutes!);
+        const lOutHhMm = day.lunchOutMinutes !== null ? formatMinutesToHhMm(day.lunchOutMinutes) : null;
+        const lInHhMm = day.lunchInMinutes !== null ? formatMinutesToHhMm(day.lunchInMinutes) : null;
+
+        const tsRes = await client.query<{
+          am_in_ts: Date | string;
+          lunch_out_ts: Date | string | null;
+          lunch_in_ts: Date | string | null;
+          pm_out_ts: Date | string;
+        }>(
+          `SELECT
+             (($1::date + $2::time)::timestamp AT TIME ZONE $6) AS am_in_ts,
+             CASE WHEN $3::text IS NOT NULL THEN (($1::date + $3::time)::timestamp AT TIME ZONE $6) ELSE NULL END AS lunch_out_ts,
+             CASE WHEN $4::text IS NOT NULL THEN (($1::date + $4::time)::timestamp AT TIME ZONE $6) ELSE NULL END AS lunch_in_ts,
+             (($1::date + $5::time)::timestamp AT TIME ZONE $6) AS pm_out_ts`,
+          [day.date, amInHhMm, lOutHhMm, lInHhMm, pmOutHhMm, clock.timezone],
+        );
+        const tsRow = tsRes.rows[0]!;
+        const amInTs = toIso(tsRow.am_in_ts);
+        const pmOutTs = toIso(tsRow.pm_out_ts);
+
+        const lockedPeriodRes = await client.query<{ id: string }>(
+          `SELECT id
+           FROM payroll_periods
+           WHERE shop_id = $1
+             AND status = 'LOCKED'
+             AND period_start_at <= $3::timestamptz
+             AND period_end_at > $2::timestamptz
+           LIMIT 1`,
+          [session.shopId, amInTs, pmOutTs],
+        );
+        if (lockedPeriodRes.rows[0]) {
+          throw new ApiError(
+            409,
+            'PAYROLL_ENTRY_LOCKED',
+            'One or more dates fall inside a locked payroll period; void the payroll period before committing punches',
+            { pay_period_id: lockedPeriodRes.rows[0].id, date: day.date },
+          );
+        }
+
+        const srcDay = body.days.find((item) => item.date === day.date);
+        resolvedDays.push({
+          day,
+          rawNote: srcDay?.notes?.trim() ?? '',
+          amInTs,
+          lunchOutTs: tsRow.lunch_out_ts ? toIso(tsRow.lunch_out_ts) : null,
+          lunchInTs: tsRow.lunch_in_ts ? toIso(tsRow.lunch_in_ts) : null,
+          pmOutTs,
+        });
+      }
+
+      if (workedDates.length > 0) {
+        const lockedEntryRes = await client.query<{ id: string }>(
+          `SELECT id
+           FROM tech_time_entries
+           WHERE shop_id = $1
+             AND tech_user_id = $2
+             AND is_locked_for_payroll = true
+             AND to_char((started_at AT TIME ZONE $3)::date, 'YYYY-MM-DD') = ANY($4::text[])
+           LIMIT 1`,
+          [session.shopId, body.user_id, clock.timezone, workedDates],
+        );
+        if (lockedEntryRes.rows[0]) {
+          throw new ApiError(
+            409,
+            'PAYROLL_ENTRY_LOCKED',
+            'Existing time entries on one or more dates are locked for payroll',
+            { entry_id: lockedEntryRes.rows[0].id },
+          );
+        }
+      }
+
+      let replacedEntriesCount = 0;
+      if (workedDates.length > 0) {
+        if (body.replace_existing) {
+          const delRes = await client.query<{ id: string }>(
+            `DELETE FROM tech_time_entries
+             WHERE shop_id = $1
+               AND tech_user_id = $2
+               AND is_locked_for_payroll = false
+               AND entry_kind IN ('SHIFT_CLOCK', 'MEAL_BREAK')
+               AND to_char((started_at AT TIME ZONE $3)::date, 'YYYY-MM-DD') = ANY($4::text[])
+             RETURNING id`,
+            [session.shopId, body.user_id, clock.timezone, workedDates],
+          );
+          replacedEntriesCount = delRes.rowCount ?? 0;
+        } else {
+          const existingRes = await client.query<{ id: string }>(
+            `SELECT id
+             FROM tech_time_entries
+             WHERE shop_id = $1
+               AND tech_user_id = $2
+               AND entry_kind IN ('SHIFT_CLOCK', 'MEAL_BREAK')
+               AND to_char((started_at AT TIME ZONE $3)::date, 'YYYY-MM-DD') = ANY($4::text[])
+             LIMIT 1`,
+            [session.shopId, body.user_id, clock.timezone, workedDates],
+          );
+          if (existingRes.rows[0]) {
+            throw new ApiError(
+              409,
+              'TIMECARD_DAY_ALREADY_EXISTS',
+              'Shift punches already exist on one or more scanned dates; enable "Replace existing day punches" to overwrite unlocked entries',
+            );
+          }
+        }
+      }
+
+      const entryIds: string[] = [];
+      let committedDays = 0;
+      let totalNetMinutes = 0;
+      let totalLunchMinutes = 0;
+
+      const insertSegment = async (
+        entryKind: 'SHIFT_CLOCK' | 'MEAL_BREAK',
+        startedAtIso: string,
+        endedAtIso: string,
+        clockedMinutes: number,
+        reason: string,
+      ) => {
+        if (clockedMinutes <= 0) return;
+        const ins = await client.query<{ id: string }>(
+          `INSERT INTO tech_time_entries (
+             shop_id, tech_user_id, entry_kind, started_at, ended_at,
+             clocked_minutes, flagged_hours, override_reason, adjusted_by_user_id
+           ) VALUES (
+             $1, $2, $3, $4::timestamptz, $5::timestamptz,
+             $6, 0.00, $7, $8
+           ) RETURNING id`,
+          [
+            session.shopId,
+            body.user_id,
+            entryKind,
+            startedAtIso,
+            endedAtIso,
+            clockedMinutes,
+            reason,
+            session.userId,
+          ],
+        );
+        entryIds.push(ins.rows[0]!.id);
+      };
+
+      for (const item of resolvedDays) {
+        const d = item.day;
+        const reasonText = (
+          item.rawNote ? `${body.override_reason} (${item.rawNote})` : body.override_reason
+        ).slice(0, 500);
+        const beforeCount = entryIds.length;
+
+        if (
+          d.lunchOutMinutes !== null &&
+          d.lunchInMinutes !== null &&
+          item.lunchOutTs &&
+          item.lunchInTs &&
+          d.lunchMinutes > 0
+        ) {
+          const morningMins = Math.max(0, d.lunchOutMinutes - d.amInMinutes!);
+          const afternoonMins = Math.max(0, d.pmOutMinutes! - d.lunchInMinutes);
+          await insertSegment('SHIFT_CLOCK', item.amInTs, item.lunchOutTs, morningMins, reasonText);
+          await insertSegment('MEAL_BREAK', item.lunchOutTs, item.lunchInTs, d.lunchMinutes, reasonText);
+          await insertSegment('SHIFT_CLOCK', item.lunchInTs, item.pmOutTs, afternoonMins, reasonText);
+          totalNetMinutes += morningMins + afternoonMins;
+          totalLunchMinutes += d.lunchMinutes;
+        } else if (d.netWorkedMinutes > 0) {
+          await insertSegment('SHIFT_CLOCK', item.amInTs, item.pmOutTs, d.netWorkedMinutes, reasonText);
+          totalNetMinutes += d.netWorkedMinutes;
+        }
+
+        if (entryIds.length > beforeCount) {
+          committedDays += 1;
+        }
+      }
+
+      await appendAuditLog(client, {
+        shopId: session.shopId,
+        actorUserId: session.userId,
+        actorRole: session.roleCode,
+        entityType: 'tech_time_entry',
+        entityId: body.user_id,
+        action: 'TIME_CARD_SCAN_COMMITTED',
+        after: {
+          week_start_date: body.week_start_date,
+          rounding_mode: body.rounding_mode,
+          overtime_rule: body.overtime_rule,
+          committed_days: committedDays,
+          inserted_entries_count: entryIds.length,
+          replaced_entries_count: replacedEntriesCount,
+          total_net_minutes: totalNetMinutes,
+          total_lunch_minutes: totalLunchMinutes,
+          entry_ids: entryIds,
+        },
+        ipAddress: request.ip,
+      });
+
+      return CommitTimecardScanResponseSchema.parse({
+        user_id: body.user_id,
+        week_start_date: body.week_start_date,
+        committed_days: committedDays,
+        inserted_entries_count: entryIds.length,
+        replaced_entries_count: replacedEntriesCount,
+        total_net_minutes: totalNetMinutes,
+        total_lunch_minutes: totalLunchMinutes,
+        entry_ids: entryIds,
+      });
+    });
+
+    ctx.events.publish(session.shopId, 'payroll.updated', {
+      kind: 'timecard_scan_committed',
+      userId: body.user_id,
+      weekStartDate: body.week_start_date,
+    });
+
+    return reply.code(201).send(committed);
   });
 }

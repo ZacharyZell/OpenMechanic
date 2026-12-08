@@ -30,6 +30,8 @@ export interface ApiConfig {
   qboClientSecret: string | null;
   qboEnvironment: 'production' | 'sandbox';
   qboRedirectUri: string | null;
+  geminiApiKey: string | null;
+  geminiVisionModel: string;
 }
 
 const DEV_FALLBACK_SESSION_SECRET =
@@ -123,5 +125,7 @@ export function loadConfig(
     qboEnvironment:
       env['QBO_ENVIRONMENT']?.trim().toLowerCase() === 'sandbox' ? 'sandbox' : 'production',
     qboRedirectUri: env['QBO_REDIRECT_URI']?.trim() || null,
+    geminiApiKey: env['GEMINI_API_KEY']?.trim() || null,
+    geminiVisionModel: env['GEMINI_VISION_MODEL']?.trim() || 'gemini-2.5-flash',
   };
 }

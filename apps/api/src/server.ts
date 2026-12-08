@@ -80,6 +80,7 @@ export interface BuildAppOptions {
   tsbFeedFetcher?: typeof fetch;
   hydrateFetchFn?: typeof fetch;
   qboFetchFn?: typeof fetch;
+  geminiFetchFn?: typeof fetch;
   plateFetchFn?: typeof fetch;
   plateDnsLookupFn?: PlateDnsLookupFn;
   logger?: boolean;
@@ -105,6 +106,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<{
     mediaStore,
     events,
     qboFetchFn: options.qboFetchFn ?? fetch,
+    geminiFetchFn: options.geminiFetchFn ?? fetch,
   };
 
   const app = Fastify({

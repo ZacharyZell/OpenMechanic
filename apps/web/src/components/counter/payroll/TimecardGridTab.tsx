@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertTriangle,
   CalendarDays,
+  Camera,
   CheckCircle2,
   Clock,
   Edit3,
@@ -21,6 +22,7 @@ import {
 } from '@/lib/api-client';
 import { formatEnumDisplayLabel, ROLE_DISPLAY_LABELS } from '@/lib/display-labels';
 import { formatMinutesAsHoursBigInt } from '@/lib/payroll-format';
+import { TimecardScannerModal } from './TimecardScannerModal';
 
 function shiftIsoYmd(ymd: string, deltaDays: number): string {
   const d = new Date(`${ymd}T00:00:00Z`);
@@ -42,12 +44,22 @@ function toDatetimeLocalInput(iso: string | null | undefined, fallbackYmd?: stri
 export interface TimecardGridTabProps {
   onError: (msg: string | null) => void;
   onNotice: (msg: string | null) => void;
+  autoOpenScanner?: boolean;
+  onScannerAutoOpened?: () => void;
+  canUseScanner?: boolean;
 }
 
-export function TimecardGridTab({ onError, onNotice }: TimecardGridTabProps) {
+export function TimecardGridTab({
+  onError,
+  onNotice,
+  autoOpenScanner = false,
+  onScannerAutoOpened,
+  canUseScanner = true,
+}: TimecardGridTabProps) {
   const [selectedWeek, setSelectedWeek] = useState<string>('');
   const [loading, setLoading] = useState(true);
   const [grid, setGrid] = useState<WeeklyTimecardGridResponse | null>(null);
+  const [scannerOpen, setScannerOpen] = useState(false);
 
   // Modal state for editing an existing punch or creating a missed Mon-Fri punch
   const [editingCell, setEditingCell] = useState<{
@@ -87,6 +99,12 @@ export function TimecardGridTab({ onError, onNotice }: TimecardGridTabProps) {
   useEffect(() => {
     void loadGrid(selectedWeek || undefined);
   }, [loadGrid, selectedWeek]);
+
+  useEffect(() => {
+    if (!autoOpenScanner || !canUseScanner) return;
+    setScannerOpen(true);
+    onScannerAutoOpened?.();
+  }, [autoOpenScanner, canUseScanner, onScannerAutoOpened]);
 
   function openCellModal(employee: TimecardGridEmployeeRow, cell: TimecardGridDayCell) {
     setEditingCell({ employee, cell });
@@ -250,6 +268,19 @@ export function TimecardGridTab({ onError, onNotice }: TimecardGridTabProps) {
                   Next Mon–Fri →
                 </Button>
               </>
+            )}
+            {canUseScanner && (
+              <Button
+                type="button"
+                variant="primary"
+                size="compact"
+                className="min-h-[44px] sm:min-h-[34px]"
+                onClick={() => setScannerOpen(true)}
+                leftIcon={<Camera className="h-3.5 w-3.5" aria-hidden="true" />}
+                data-testid="z76-open-timecard-scanner-btn"
+              >
+                Scan Paper Time Card
+              </Button>
             )}
             <Button
               type="button"
@@ -511,6 +542,21 @@ export function TimecardGridTab({ onError, onNotice }: TimecardGridTabProps) {
           </form>
         )}
       </ModalSheet>
+
+      <TimecardScannerModal
+        open={scannerOpen}
+        onClose={() => setScannerOpen(false)}
+        employees={grid?.employees ?? []}
+        defaultWeekStart={selectedWeek || grid?.period_start || ''}
+        onCommitted={async (result, employeeName) => {
+          setSelectedWeek(result.week_start_date);
+          await loadGrid(result.week_start_date);
+          onNotice(
+            `Saved ${result.committed_days} scanned day(s) (${result.inserted_entries_count} punches) to ${employeeName}'s weekly timecard.`,
+          );
+        }}
+        onNotice={onNotice}
+      />
     </section>
   );
 }

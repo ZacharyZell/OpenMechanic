@@ -2,7 +2,7 @@
 
 An all-in-one, self-hostable and cloud-ready open-source **Shop Management System (SMS)**, **Bay Digital Vehicle Inspection (DVI) PWA**, **Customer Approval & Payment Portal**, and **Parts Procurement & Core-Return Ledger** for independent automotive repair shops.
 
-> **Release V1.30 (`v0.30.0`) — Shop-Discretion Dispatch & Private Team Profiles (`Z75`)** — Enforces end-to-end technician privacy across public directories, booking storefronts, and review cards while keeping internal skills and bay dispatch at shop discretion ([Section 30](docs/CROSS-PLATFORM.md#30-shop-discretion-dispatch--private-team-profiles-v0300); `9/9` typecheck + build, `11/11` workspace test tasks incl. `29` API files / `111` tests & `4` RLS files / `51` tests, `31/31` Playwright E2E specs = `82/82` tests): aggregates active team credentials into anonymous **Shop Certifications & Specialties** (`shop_certifications`, `shop_specialties`, `tech_assignment_policy: 'SHOP_DISCRETION'`) in `packages/contracts/src/drivers.ts` with `mechanics: []`, `mechanic_count: 0`, `available_tech_user_ids: []`, and `tech_user_id: null` / `tech_display_name: null` across `/v1/public/drivers/*`, `/v1/public/book/*`, and `/v1/portal/*`; fails closed with **`422 TECH_ASSIGNMENT_SHOP_ONLY`** if `preferred_tech_user_id` is supplied on public bookings (`apps/api/src/routes/booking.ts`); forces `is_public = false, accepting_requests = false` server-side (`apps/api/src/routes/settings.ts`); surfaces **`Verified Customer Reviews`** above **`Internal Technician Skills & Certifications (Private)`** under **Shop Settings -> `Reviews & Team Skills`**; and preserves internal-only technician assignment on `/counter/schedule` — building on V1.29 Multi-Persona UX Overhaul, V1.28 Zero-Config Mobile & HTTPS, V1.27 Team & Bay PIN, V1.26 Bookkeeper Closeout & CDTFA Tax, and V1.25 UX Hardening.
+> **Release V1.31 (`v0.31.0`) — Paper Time Card Photo Scanner & Digital Excel Timecard Workbench (`Z76`)** — Turns a snapped photo of a paper dot-matrix punch card into a side-by-side digital timesheet, `.xlsx`/`.csv` spreadsheet, and committed `Mon–Fri Timecard Grid` entries with zero new npm dependencies ([Section 31](docs/CROSS-PLATFORM.md#31-paper-time-card-photo-scanner--digital-excel-timecard-v0310); `9/9` typecheck + build, `11/11` workspace test tasks incl. `30` API files / `116` tests & `4` RLS files / `51` tests, `32/32` Playwright E2E specs = `83/83` tests): pairs deterministic integer-minute math in `packages/finance/src/timecard-calc.ts` (rounding `none`/`5m`/`6m`/`15m`, `ca_daily_8h` + `>12h` double-time vs `standard_weekly_40h`, CA § 512 meal-break warnings) with a 3-tier hybrid OCR pipeline in `apps/api/src/lib/timecard-ocr.ts` (optional Gemini Vision `GEMINI_API_KEY` -> macOS Apple Vision `execFile('/usr/bin/swift', ...)` / Tesseract fallback -> graceful editable manual workbench), zero-dependency OOXML `.xlsx` (styled formulas + cached numeric values) & formula-safe `.csv` exports (`apps/api/src/lib/timecard-xlsx.ts`), `POST /v1/payroll/timecard-scanner/{scan,export,commit}` (2-`SHIFT_CLOCK` + `MEAL_BREAK` segment storage, `409 PAYROLL_ENTRY_LOCKED` guard, `BOOKKEEPER` parity + `TECH`/`SERVICE_ADVISOR` `403`), and `TimecardScannerModal` with photo zoom/rotate on `/counter/payroll` — building on V1.30 Shop-Discretion Dispatch, V1.29 Multi-Persona UX Overhaul, V1.28 Zero-Config Mobile & HTTPS, V1.27 Team & Bay PIN, and V1.26 Bookkeeper Closeout & CDTFA Tax.
 
 ---
 
@@ -370,6 +370,20 @@ An all-in-one, self-hostable and cloud-ready open-source **Shop Management Syste
 | --- | --- |
 | ![Settings Reviews Skills 1440](docs/screenshots/Z75-settings-reviews-skills-1440.png) | ![Schedule Discretion 1440](docs/screenshots/Z75-schedule-discretion-1440.png) |
 
+### Paper Time Card Photo Scanner & Digital Excel Timecard Workbench (Z76)
+
+| Committed Mon–Fri Timecard Grid (`Daylight Light`, `1440px`) | Live iPhone 17 Simulator Payroll & Scanner (`Z76`) |
+| --- | --- |
+| ![Timecard Grid Light](docs/screenshots/Z76-01-timecard-grid-light.png) | ![iOS Simulator V1.31](docs/screenshots/Z76-07-ios-simulator.png) |
+
+| Scanner Workbench (`Daylight Light`, `1440px`) | Scanner Workbench (`Under-Lift Dark`, `1440px`) |
+| --- | --- |
+| ![Scanner Workbench Light](docs/screenshots/Z76-02-scanner-workbench-light.png) | ![Scanner Workbench Dark](docs/screenshots/Z76-03-scanner-workbench-dark.png) |
+
+| Photo Zoom/Rotate & 9-Column Sheet Close-Up | Mobile Stacked Cards (`390px` Light) | Mobile Stacked Cards (`344px` Light) |
+| --- | --- | --- |
+| ![Scanner Closeup](docs/screenshots/Z76-04-scanner-closeup.png) | ![Scanner Mobile 390](docs/screenshots/Z76-05-scanner-mobile-390.png) | ![Scanner Mobile 344](docs/screenshots/Z76-06-scanner-mobile-344.png) |
+
 ---
 
 ## Quick Start
@@ -395,6 +409,7 @@ Prerequisites for native builds: **Node.js >= 22**, **pnpm >= 10** (`pnpm@12.23.
 | **Zero-Config Mobile, HTTPS & iOS (`v0.28.0`)** | Open **Install on iPhone or Android** on `/`, **Shop Settings -> Mobile Access** offline QRs, or permanent `https://shop.example.com` (`Z73`) | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#28-zero-config-mobile-access-permanent-https--ios-standalone-pwa-v0280) |
 | **Concise Front & Meta Back-Office (`v0.29.0`)** | Zero-401 role-aware `/` Launchpad, grouped `FRONT DESK` / `BOOKS & OFFICE` nav, `BackOfficeNavStrip` & plain-English audit (`Z74`) | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#29-multi-persona-ux-audit-concise-front--meta-back-office-v0290) |
 | **Shop-Discretion Dispatch (`v0.30.0`)** | Anonymous `Shop Certifications & Specialties` on `/drivers*`, `422 TECH_ASSIGNMENT_SHOP_ONLY`, & private `Reviews & Team Skills` (`Z75`) | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#30-shop-discretion-dispatch--private-team-profiles-v0300) |
+| **Paper Time Card Scanner (`v0.31.0`)** | Open `/counter/payroll` -> `Mon–Fri Timecard Grid` -> `Scan Time Card` for 3-tier OCR, `.xlsx`/`.csv`, & punch commit (`Z76`) | [Cross-Platform Guide](docs/CROSS-PLATFORM.md#31-paper-time-card-photo-scanner--digital-excel-timecard-v0310) |
 
 ### Manual Local Development
 

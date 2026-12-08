@@ -27,6 +27,8 @@ import type {
   CloseoutCatchupDayDto,
   CloseoutRoEntryDto,
   CloseoutRoPaymentSplit,
+  CommitTimecardScanBody,
+  CommitTimecardScanResponse,
   ConvertKioskDropoffToRoBody,
   CreateInterShopTransferBody,
   CreateInterShopTransferLineInput,
@@ -42,7 +44,9 @@ import type {
   DecisionPtoRequestBody,
   EmployeePtoProfileDto,
   EnhancedSalesTaxReportResponse,
+  ExportTimecardScanBody,
   InvitePreviewResponse,
+  OcrProvider,
   PermissionCategory,
   PermissionCode,
   PermissionOverrides,
@@ -60,6 +64,7 @@ import type {
   SalesTaxCategoryTotals,
   SalesTaxResellerSummaryDto,
   SalesTaxRoFlatRowDto,
+  ScannedTimecardDay,
   SetPinBody,
   ShopCloseoutSettings,
   ShopPayrollV126Settings,
@@ -70,6 +75,9 @@ import type {
   TimecardGridDayCell,
   TimecardGridEmployeeRow,
   TimecardGridPunch,
+  TimecardOvertimeRule,
+  TimecardRoundingMode,
+  TimecardScanResponse,
   UpdateShopCloseoutSettingsBody,
   UpdateShopPayrollV126SettingsBody,
   UpdateTeamMemberBody,
@@ -4823,6 +4831,8 @@ export type {
   CloseoutCatchupDayDto,
   CloseoutRoEntryDto,
   CloseoutRoPaymentSplit,
+  CommitTimecardScanBody,
+  CommitTimecardScanResponse,
   CreatePtoRequestBody,
   DailyCloseoutBatchDto,
   DailyCloseoutResponse,
@@ -4830,6 +4840,8 @@ export type {
   DecisionPtoRequestBody,
   EmployeePtoProfileDto,
   EnhancedSalesTaxReportResponse,
+  ExportTimecardScanBody,
+  OcrProvider,
   PtoLedgerEntryDto,
   PtoRequestDto,
   PtoRequestStatus,
@@ -4841,12 +4853,16 @@ export type {
   SalesTaxCategoryTotals,
   SalesTaxResellerSummaryDto,
   SalesTaxRoFlatRowDto,
+  ScannedTimecardDay,
   ShopCloseoutSettings,
   ShopPayrollV126Settings,
   TechPtoSummaryResponse,
   TimecardGridDayCell,
   TimecardGridEmployeeRow,
   TimecardGridPunch,
+  TimecardOvertimeRule,
+  TimecardRoundingMode,
+  TimecardScanResponse,
   UpdateShopCloseoutSettingsBody,
   UpdateShopPayrollV126SettingsBody,
   UpsertEmployeePtoProfileItem,
@@ -5071,6 +5087,49 @@ export const payrollApi = {
     apiFetch<SelfServicePayStubDetail>(
       `/v1/payroll/my-stubs/${encodeURIComponent(periodId)}`,
     ),
+  scanTimecard: (formData: FormData) =>
+    apiFetch<TimecardScanResponse>('/v1/payroll/timecard-scanner/scan', {
+      method: 'POST',
+      body: formData,
+    }),
+  exportScannedTimecard: async (
+    body: ExportTimecardScanBody,
+  ): Promise<{ blob: Blob; filename: string }> => {
+    const res = await fetch(buildApiUrl('/v1/payroll/timecard-scanner/export'), {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) {
+      const contentType = res.headers.get('content-type') ?? '';
+      const payload = contentType.includes('application/json')
+        ? ((await res.json().catch(() => null)) as Record<string, unknown> | null)
+        : await res.text().catch(() => '');
+      const errObj = payload && typeof payload === 'object' ? payload : undefined;
+      const code = typeof errObj?.code === 'string' ? errObj.code : `HTTP_${res.status}`;
+      const message =
+        typeof errObj?.message === 'string'
+          ? errObj.message
+          : typeof errObj?.error === 'string'
+            ? errObj.error
+            : typeof payload === 'string' && payload
+              ? payload
+              : `Request failed with status ${res.status}`;
+      throw new ApiError(res.status, code, message, errObj);
+    }
+    const blob = await res.blob();
+    const disposition = res.headers.get('content-disposition') ?? '';
+    const match = /filename="([^"]+)"/i.exec(disposition);
+    const safeDate = body.week_start_date.replace(/[^a-zA-Z0-9._-]/g, '');
+    const filename = match?.[1] ?? `openmechanic-timecard-${safeDate}.${body.format}`;
+    return { blob, filename };
+  },
+  commitScannedTimecard: (body: CommitTimecardScanBody) =>
+    apiFetch<CommitTimecardScanResponse>('/v1/payroll/timecard-scanner/commit', {
+      method: 'POST',
+      body,
+    }),
 };
 
 export const obdApi = {

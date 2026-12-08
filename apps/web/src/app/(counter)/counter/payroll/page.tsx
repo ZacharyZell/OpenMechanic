@@ -7,6 +7,7 @@ import {
   Banknote,
   CalendarDays,
   CalendarPlus,
+  Camera,
   CheckCircle2,
   ClipboardList,
   FileDown,
@@ -192,6 +193,7 @@ export default function CounterPayrollPage() {
   const [adjReason, setAdjReason] = useState('');
   const [voidOpen, setVoidOpen] = useState(false);
   const [voidReason, setVoidReason] = useState('');
+  const [openScannerFromHeader, setOpenScannerFromHeader] = useState(false);
 
   const loadPeriodDetail = useCallback(async (periodId: string) => {
     setSelectedPeriodId(periodId);
@@ -633,6 +635,23 @@ export default function CounterPayrollPage() {
                   Custom Range
                 </Button>
               </>
+            )}
+
+            {canViewShopPayroll && (
+              <Button
+                type="button"
+                variant="secondary"
+                size="compact"
+                className="min-h-[44px] sm:min-h-[34px]"
+                onClick={() => {
+                  setActiveTab('timecard-grid');
+                  setOpenScannerFromHeader(true);
+                }}
+                leftIcon={<Camera className="h-3.5 w-3.5" aria-hidden="true" />}
+                data-testid="z76-header-scan-timecard-btn"
+              >
+                Scan Time Card
+              </Button>
             )}
 
             <Button
@@ -1289,7 +1308,13 @@ export default function CounterPayrollPage() {
 
         {/* TAB 2: Mon-Fri Weekly Timecard Grid */}
         {activeTab === 'timecard-grid' && (
-          <TimecardGridTab onError={setErrorMsg} onNotice={setNoticeMsg} />
+          <TimecardGridTab
+            onError={setErrorMsg}
+            onNotice={setNoticeMsg}
+            autoOpenScanner={openScannerFromHeader}
+            onScannerAutoOpened={() => setOpenScannerFromHeader(false)}
+            canUseScanner={canViewShopPayroll}
+          />
         )}
 
         {/* TAB 3: PTO & Tenure Vacation Milestones */}

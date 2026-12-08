@@ -12,6 +12,7 @@ export interface AppContext {
   mediaStore: MediaStore;
   events: ShopEventBus;
   qboFetchFn: typeof fetch;
+  geminiFetchFn: typeof fetch;
 }
 
 export function createPools(config: ApiConfig): { appPool: Pool; portalPool: Pool } {

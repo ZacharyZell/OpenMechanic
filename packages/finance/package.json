@@ -10,6 +10,11 @@
       "types": "./src/index.ts",
       "import": "./src/index.ts",
       "default": "./src/index.ts"
+    },
+    "./timecard-calc": {
+      "types": "./src/timecard-calc.ts",
+      "import": "./src/timecard-calc.ts",
+      "default": "./src/timecard-calc.ts"
     }
   },
   "scripts": {

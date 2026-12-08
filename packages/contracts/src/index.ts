@@ -29,3 +29,4 @@ export * from './display-labels.js';
 export * from './v125.js';
 export * from './v126.js';
 export * from './v127.js';
+export * from './payroll.js';
